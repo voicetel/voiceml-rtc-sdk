@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { InvalidArgumentError } from '../src/errors.js';
+import { InvalidArgumentError, NotSupportedError } from '../src/errors.js';
 import { AudioHelper } from '../src/media/audio-helper.js';
 import { settled } from './helpers/fake-transport.js';
 
@@ -125,7 +125,7 @@ describe('AudioHelper', () => {
     const { helper, useOutput } = await makeRig(false);
 
     expect(helper.isOutputSelectionSupported).toBe(false);
-    await expect(helper.speakerDevices.set('speaker')).rejects.toThrow('does not support audio output selection');
+    await expect(helper.speakerDevices.set('speaker')).rejects.toBeInstanceOf(NotSupportedError);
     expect(useOutput).not.toHaveBeenCalled();
   });
 

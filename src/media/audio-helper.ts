@@ -3,7 +3,7 @@
 // this SDK does not play, and without audio processors.
 
 import { Emitter } from '../emitter.js';
-import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '../errors.js';
+import { InvalidArgumentError, NotSupportedError, asVoiceMLError } from '../errors.js';
 
 export interface AudioHelperEvents {
   /** Devices were plugged in or taken out. Given the ones in use that are gone. */
@@ -170,7 +170,7 @@ export class AudioHelper extends Emitter<AudioHelperEvents> {
   private setOutput(deviceId: string | string[]): Promise<void> {
     return this.inTurn(async () => {
       if (!this.isOutputSelectionSupported) {
-        throw voiceMLError(ErrorCode.UnknownError, 'This browser does not support audio output selection');
+        throw new NotSupportedError('This browser does not support audio output selection');
       }
 
       const ids = Array.isArray(deviceId) ? deviceId : [deviceId];
@@ -213,7 +213,8 @@ export class AudioHelper extends Emitter<AudioHelperEvents> {
   // that the last one asked for is the one that stays.
   private inTurn(change: () => Promise<void>): Promise<void> {
     const turn = this.last.then(change).catch((error: unknown) => {
-      throw asVoiceMLError(error);
+      const misused = error instanceof InvalidArgumentError || error instanceof NotSupportedError;
+      throw misused ? error : asVoiceMLError(error);
     });
     this.last = turn.catch(() => undefined);
     return turn;
