@@ -277,3 +277,88 @@ describe('requests that overlap', () => {
     expect(headerOf(registers(registrar).at(-1)!, 'contact')).not.toContain('expires=0');
   });
 });
+
+describe('destroy()', () => {
+  const isConnected = (registrar: FakeRegistrar): boolean => registrar.activeTransport!.isConnected();
+  const released = (registrar: FakeRegistrar) =>
+    registers(registrar).filter((message) => headerOf(message, 'contact')?.includes('expires=0'));
+
+  it('has the registrar let the registration go before it closes the socket', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const socket = registrar.activeTransport!;
+    const deliver = socket.onMessage!;
+    let answered: string | undefined;
+    socket.onMessage = (raw) => {
+      answered = raw;
+      deliver(raw);
+    };
+
+    device.destroy();
+    expect(device.state).toBe('destroyed');
+    expect(isConnected(registrar)).toBe(true);
+    await flush(200);
+
+    const requests = released(registrar);
+    expect(requests).toHaveLength(2);
+    expect(headerOf(requests[1], 'authorization')).toContain(`token="${TOKEN}"`);
+    expect(answered).toMatch(/^SIP\/2\.0 200 /);
+    expect(isConnected(registrar)).toBe(false);
+  });
+
+  it('closes the socket at the deadline when the registrar does not answer', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    await device.register();
+    holdRegisters(registrar);
+
+    device.destroy();
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(isConnected(registrar)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(isConnected(registrar)).toBe(false);
+  });
+
+  it('gives up a registration that completes after it', async () => {
+    const { device, registrar } = makeRig();
+    const release = holdRegisters(registrar);
+    void device.register();
+    await flush();
+
+    device.destroy();
+    release();
+    await flush(200);
+
+    expect(released(registrar)).toHaveLength(2);
+    expect(isConnected(registrar)).toBe(false);
+    expect(device.state).toBe('destroyed');
+  });
+
+  it('closes the socket at once when nothing was registered', async () => {
+    const { device, registrar } = makeRig();
+    const call = await device.connect();
+    await flush();
+    expect(call.status()).toBe('open');
+
+    device.destroy();
+    await flush();
+
+    expect(registers(registrar)).toEqual([]);
+    expect(isConnected(registrar)).toBe(false);
+  });
+
+  it('refuses a call that arrives while the registration is being given up', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const release = holdRegisters(registrar);
+
+    device.destroy();
+    registrar.sendIncomingInvite();
+    await flush();
+    expect(registrar.received.some((message) => message.statusCode === 480)).toBe(true);
+
+    release();
+    await flush(200);
+  });
+});
