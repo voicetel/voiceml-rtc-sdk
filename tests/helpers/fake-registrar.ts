@@ -282,11 +282,16 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
     this.remoteDescriptions.push(desc.sdp ?? sdp);
   }
 
+  private pendingTones: ReturnType<typeof setTimeout>[] = [];
+
   sendDtmf(tones: string): boolean {
     if (!this.allowRtpDtmf()) {
       return false;
     }
-    this.dtmfSent.push(tones);
+    this.pendingTones.forEach(clearTimeout);
+    this.pendingTones = [...tones].map((tone, i) =>
+      setTimeout(() => this.dtmfSent.push(tone), i * 170 + 100),
+    );
     return true;
   }
 }

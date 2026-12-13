@@ -532,15 +532,14 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     const call = await device.connect({ params: { To: '+18029886911' } });
     await flushMicrotasks();
 
-    const sending = call.sendDigits('12w3#');
-    await flushMicrotasks();
-
-    expect(registrar.sdhs[0].dtmfSent).toEqual(['1', '2']);
-
-    await vi.advanceTimersByTimeAsync(500);
+    const sending = call.sendDigits('123w456');
+    const next = call.sendDigits('#');
+    await vi.advanceTimersByTimeAsync(1109);
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('123');
+    await vi.advanceTimersByTimeAsync(581);
     await sending;
-
-    expect(registrar.sdhs[0].dtmfSent).toEqual(['1', '2', '3', '#']);
+    await next;
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('123456#');
     expect(registrar.received.some((m) => !m.isResponse && m.method === 'INFO')).toBe(false);
   });
 
