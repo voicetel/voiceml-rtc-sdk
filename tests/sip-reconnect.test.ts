@@ -6,7 +6,7 @@ import { Device } from '../src/device.js';
 import { ErrorCode, VoiceMLError } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
-import { FakeRegistrar } from './helpers/fake-registrar.js';
+import { FakeRegistrar, headerOf, parseDigestHeader } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
@@ -42,6 +42,7 @@ afterEach(() => {
   for (const device of devices.splice(0)) {
     device.destroy();
   }
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -118,5 +119,161 @@ describe('register() after the socket dropped', () => {
     await flush();
 
     expect(device.state).toBe('registered');
+  });
+});
+
+/** The REGISTER requests the registrar received. */
+function registers(registrar: FakeRegistrar) {
+  return registrar.received.filter((message) => message.method === 'REGISTER');
+}
+
+/** Leaves REGISTER requests unanswered until the returned function is called. */
+function holdRegisters(registrar: FakeRegistrar): () => void {
+  const deliver = registrar.handleClientMessage.bind(registrar);
+  const held: string[] = [];
+  const spy = vi.spyOn(registrar, 'handleClientMessage').mockImplementation((raw) => {
+    if (raw.startsWith('REGISTER ')) {
+      held.push(raw);
+    } else {
+      deliver(raw);
+    }
+  });
+
+  return () => {
+    spy.mockRestore();
+    for (const raw of held.splice(0)) {
+      deliver(raw);
+    }
+  };
+}
+
+const tokenOf = (registrar: FakeRegistrar): string | undefined => {
+  const header = headerOf(registers(registrar).at(-1)!, 'authorization');
+  return header === undefined ? undefined : parseDigestHeader(header).token;
+};
+
+describe('requests that overlap', () => {
+  it('makes one REGISTER exchange of two wake-ups', async () => {
+    const { device, transport, registrar, errors } = makeRig({ reconnectMinMs: 60_000 });
+    await device.register();
+    registrar.dropConnection();
+    await flush();
+    errors.length = 0;
+    registrar.received.length = 0;
+
+    transport.reconnectNow();
+    transport.reconnectNow();
+    await flush();
+
+    expect(device.state).toBe('registered');
+    expect(errors).toEqual([]);
+    // One exchange: the request, and the same one answering the challenge.
+    expect(registers(registrar)).toHaveLength(2);
+    expect(registrar.connectCount).toBe(2);
+  });
+
+  it('reports a failed reconnect once when two wake-ups asked for it', async () => {
+    const { device, transport, registrar, errors } = makeRig({ reconnectMinMs: 60_000 });
+    await device.register();
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.dropConnection();
+    await flush();
+    errors.length = 0;
+
+    transport.reconnectNow();
+    transport.reconnectNow();
+    await flush();
+
+    expect(errors).toHaveLength(1);
+  });
+
+  it('leaves a registration under way alone when the page wakes', async () => {
+    const { device, transport, registrar, errors } = makeRig();
+    const release = holdRegisters(registrar);
+    const registering = device.register();
+    await vi.waitFor(() => expect(registrar.connectCount).toBe(1));
+    await flush();
+
+    transport.reconnectNow();
+    await flush();
+    release();
+    await registering;
+    await flush();
+
+    expect(device.state).toBe('registered');
+    expect(errors).toEqual([]);
+    expect(registers(registrar)).toHaveLength(2);
+  });
+
+  it('registers with a token given during a registration', async () => {
+    const { device, registrar, errors } = makeRig();
+    await device.register();
+    const second = tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice');
+    const third = tokenExpiringAt(Math.floor(Date.now() / 1000) + 9000, 'alice');
+    registrar.received.length = 0;
+
+    device.updateToken(second);
+    device.updateToken(third);
+    await flush(200);
+
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('registered');
+    expect(tokenOf(registrar)).toBe(third);
+    // The exchange under way, and one more for however many tokens came.
+    expect(registers(registrar)).toHaveLength(4);
+  });
+
+  it('registers with the new token when the one in use is refused as expired meanwhile', async () => {
+    const { device, registrar } = makeRig();
+    const release = holdRegisters(registrar);
+    const registering = device.register();
+    await flush();
+    const fresh = tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice');
+    device.updateToken(fresh);
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
+    device.once('error', () => {
+      registrar.script.registerReject = undefined;
+    });
+    release();
+    await registering;
+    await flush(200);
+
+    expect(device.state).toBe('registered');
+    expect(tokenOf(registrar)).toBe(fresh);
+  });
+
+  it('unregisters once a refresh under way has settled', async () => {
+    const { device, registrar, errors } = makeRig();
+    await device.register();
+
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    await device.unregister();
+    await flush(200);
+
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('unregistered');
+    expect(headerOf(registers(registrar).at(-1)!, 'contact')).toContain('expires=0');
+  });
+
+  it('gives up a REGISTER whose socket dropped, and does not wait for its answer', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    holdRegisters(registrar);
+    void device.register();
+    await flush();
+    expect(device.state).toBe('registering');
+
+    vi.restoreAllMocks();
+    registrar.dropConnection();
+    await flush();
+    expect(device.state).toBe('unregistered');
+    await vi.advanceTimersByTimeAsync(100);
+    await flush();
+    expect(device.state).toBe('registered');
+
+    // The abandoned request times out long after, and changes nothing.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(device.state).toBe('registered');
+    expect(headerOf(registers(registrar).at(-1)!, 'contact')).not.toContain('expires=0');
   });
 });
