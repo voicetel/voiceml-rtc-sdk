@@ -430,6 +430,28 @@ describe('connect()', () => {
     expect(call.customParameters.size).toBe(0);
   });
 
+  it('checks the UTF-8 size of all keys and values before dialing', async () => {
+    const { device, transport } = makeDevice();
+    const params = { To: 'x', note: 'é'.repeat(396) };
+    await expect(device.connect({ params: { ...params, id: '' } })).rejects.toMatchObject({ code: 31103 });
+    expect(transport.calls).toHaveLength(0);
+    await device.connect({ params: { ...params, a: '' } });
+    expect(transport.calls).toHaveLength(1);
+  });
+
+  it('identifies the call on device errors and releases the relay when it ends', async () => {
+    const made = await registered();
+    const outgoing = await made.device.connect();
+    const error = voiceMLError(31002);
+    made.transport.calls[0].hangUp(error);
+    expect(made.args('error')).toEqual([error, outgoing]);
+    const { call, media } = arrive(made);
+    media.fail(53405);
+    expect(made.args('error', 1)).toEqual([expect.objectContaining({ code: 53405 }), call]);
+    call.ignore();
+    expect(call.listenerCount('error')).toBe(0);
+  });
+
   it('refuses a second call while one is active', async () => {
     const { device, transport } = await registered();
     await device.connect();
