@@ -151,6 +151,7 @@ export function mapSipResponseError(
     // The registrar uses 32202 for all bad credentials, including
     // expired tokens. Only an explicit expiry or the local exp is conclusive.
     if (parsed === 32202) return voiceMLError(ErrorCode.Authorization, detail);
+    if (parsed === 20101 || parsed === 20104) return voiceMLError(parsed);
     if (Number.isFinite(parsed) && parsed > 0) {
       return voiceMLError(parsed, detail);
     }

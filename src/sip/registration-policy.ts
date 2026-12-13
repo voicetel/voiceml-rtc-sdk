@@ -20,13 +20,13 @@ export class RegistrationPolicy {
     const left = tokenLifetimeLeft(token, Date.now());
     if (this.expired || (left !== null && left <= 0)) {
       this.expired = true;
-      throw voiceMLError(ErrorCode.AccessTokenExpired);
+      throw voiceMLError(ErrorCode.AccessTokenExpiredVoice);
     }
     if (this.paused) throw voiceMLError(ErrorCode.Authorization);
   }
 
   rejected(status: number, code: number): void {
-    if (code === ErrorCode.AccessTokenExpired) {
+    if (code === ErrorCode.AccessTokenExpired || code === ErrorCode.AccessTokenExpiredVoice) {
       this.expired = true;
     } else if (status === 401 || status === 403 || status === 407) {
       this.denials++;

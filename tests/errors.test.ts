@@ -12,6 +12,8 @@ import {
 // The name  gives each code, so that a handler matching on a name
 // matches here as it does there.
 const TWILIO_NAMES: Record<number, string> = {
+  20101: 'AccessTokenInvalid',
+  20104: 'AccessTokenExpired',
   31000: 'UnknownError',
   31001: 'ApplicationNotFoundError',
   31002: 'ConnectionDeclinedError',
@@ -56,7 +58,11 @@ describe('VoiceMLError', () => {
     expect(error.explanation).not.toBe('');
     expect(Array.isArray(error.causes)).toBe(true);
     expect(Array.isArray(error.solutions)).toBe(true);
-    expect(error.solutions.length).toBeGreaterThan(0);
+    if (code === 20101 || code === 20104) {
+      expect(error.solutions).toEqual([]);
+    } else {
+      expect(error.solutions.length).toBeGreaterThan(0);
+    }
   });
 
   it('carries the code in its message, with the explanation when it is given nothing else', () => {
