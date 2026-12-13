@@ -30,10 +30,11 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "lint": "eslint src tests scripts"
+    "lint": "eslint src tests scripts demo",
+    "demo": "npm run build && node demo/serve.mjs"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=20.19"
   },
   "peerDependencies": {
     "sip.js": "^0.21.2"
