@@ -75,8 +75,13 @@ export class Call extends Emitter<CallEvents> {
   private codecValue: Codec | undefined;
   private wasConnected = false;
 
-  constructor(media: TransportCall, direction: CallDirection, status: CallStatus,
-    private onClose?: (call: Call) => void) {
+  constructor(
+    media: TransportCall,
+    direction: CallDirection,
+    status: CallStatus,
+    private onClose?: (call: Call) => void,
+    private beforeAccept?: (call: Call) => void,
+  ) {
     super();
 
     this.media = media;
@@ -117,6 +122,8 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.statusValue = 'connecting';
+    this.beforeAccept?.(this);
+    if (this.statusValue !== 'connecting') return;
 
     this.media.accept().catch((error: unknown) => this.onAcceptFailed(error));
   }
@@ -139,6 +146,7 @@ export class Call extends Emitter<CallEvents> {
     this.statusValue = 'closed';
     this.onClose?.(this);
     this.onClose = undefined;
+    this.beforeAccept = undefined;
   }
 
   /**

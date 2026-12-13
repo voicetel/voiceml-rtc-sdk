@@ -440,12 +440,26 @@ describe('connect()', () => {
     expect(transport.calls).toHaveLength(1);
   });
 
-  it('refuses a call while an arriving call is still ringing', async () => {
+  it('ignores all pending invitations when placing a call', async () => {
     const made = await registered();
+    const first = arrive(made);
+    const second = arrive(made);
+    expect(made.device.calls).toEqual([first.call, second.call]);
+    const placed = await made.device.connect();
+    expect(made.device.calls).toEqual([placed]);
+    expect(first.media.ignored).toBe(1);
+    expect(second.media.ignored).toBe(1);
+  });
 
-    arrive(made);
-
-    await expect(made.device.connect()).rejects.toThrow('A Call is already active');
+  it('becomes busy on acceptance and replaces the active call on a second acceptance', async () => {
+    const made = await registered();
+    const first = arrive(made);
+    const second = arrive(made);
+    first.call.accept();
+    expect(made.device.isBusy).toBe(true);
+    second.call.accept();
+    expect(first.media.disconnected).toBe(1);
+    expect(made.device.calls).toEqual([second.call]);
   });
 
   it('releases every ended call on a long-lived device', async () => {
@@ -484,7 +498,7 @@ describe('a call arriving', () => {
     expect(call.status()).toBe('pending');
     expect(call.parameters).toMatchObject(ARRIVING);
     expect(call.customParameters.get('FirstName')).toBe('Jane');
-    expect(made.device.isBusy).toBe(true);
+    expect(made.device.isBusy).toBe(false);
     expect(made.device.calls).toEqual([call]);
 
     // Answering it is the application's to do: the device leaves it alone.
