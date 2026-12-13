@@ -19,6 +19,8 @@ export {
   voiceMLError,
 } from './errors.js';
 export type { ErrorDefinition, KnownErrorCode } from './errors.js';
+export { AudioHelper } from './media/audio-helper.js';
+export type { AudioHelperEvents, OutputDevices } from './media/audio-helper.js';
 export { parseLogLevel } from './logger.js';
 export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
 export {

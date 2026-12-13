@@ -84,8 +84,10 @@ export interface CallSample {
   packetsSent: number;
   codecName: string;
   jitter: number;
-  mos: number;
-  rtt: number;
+  /** The mean opinion score, 1 to about 4.5. Null while a measure it needs is missing. */
+  mos: number | null;
+  /** The round trip in milliseconds. Undefined until the browser has measured one. */
+  rtt: number | undefined;
   totals: {
     bytesReceived: number;
     bytesSent: number;
@@ -104,7 +106,9 @@ export interface WarningData {
   name: string;
   values: number[];
   samples: CallSample[];
-  threshold: { name: 'min' | 'max'; value: number };
+  /** The measure itself, for a warning that is not about single samples. */
+  value?: number;
+  threshold: { name: 'min' | 'max' | 'maxAverage' | 'minStandardDeviation'; value: number };
 }
 
 /**

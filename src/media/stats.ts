@@ -1,0 +1,117 @@
+// What the browser reports about a peer connection, read into the totals a
+// sample is made from.
+
+/**
+ * The state of a call's media at one moment: totals since it began, and the
+ * measures that have no total. `rtt` is undefined until the browser knows.
+ */
+export interface MediaStats {
+  timestamp: number;
+  bytesReceived: number;
+  bytesSent: number;
+  packetsReceived: number;
+  packetsSent: number;
+  packetsLost: number;
+  /** In milliseconds. */
+  jitter: number;
+  /** In milliseconds. */
+  rtt: number | undefined;
+  codecName: string;
+}
+
+// The members read here, of whichever kind of entry has them.
+interface StatsEntry {
+  id: string;
+  type: string;
+  timestamp: number;
+  kind?: string;
+  codecId?: string;
+  mimeType?: string;
+  jitter?: number;
+  packetsLost?: number;
+  packetsReceived?: number;
+  packetsSent?: number;
+  bytesReceived?: number;
+  bytesSent?: number;
+  roundTripTime?: number;
+  currentRoundTripTime?: number;
+  selectedCandidatePairId?: string;
+  nominated?: boolean;
+  selected?: boolean;
+  state?: string;
+}
+
+const SECOND = 1_000;
+
+/**
+ * Reads the statistics of a peer connection. A browser leaves entries out
+ * until there is something to report, so every counter starts at 0.
+ */
+export async function readStats(connection: RTCPeerConnection): Promise<MediaStats> {
+  const report = (await connection.getStats()) as unknown as ReadonlyMap<string, StatsEntry>;
+  const entries = [...report.values()];
+  const audio = (type: string): StatsEntry | undefined =>
+    entries.find((entry) => entry.type === type && (entry.kind === undefined || entry.kind === 'audio'));
+
+  const inbound = audio('inbound-rtp');
+  const outbound = audio('outbound-rtp');
+  const codec = report.get(outbound?.codecId ?? inbound?.codecId ?? '');
+
+  return {
+    timestamp: outbound?.timestamp ?? inbound?.timestamp ?? entries[0]?.timestamp ?? Date.now(),
+    bytesReceived: inbound?.bytesReceived ?? 0,
+    bytesSent: outbound?.bytesSent ?? 0,
+    packetsReceived: inbound?.packetsReceived ?? 0,
+    packetsSent: outbound?.packetsSent ?? 0,
+    packetsLost: inbound?.packetsLost ?? 0,
+    jitter: (inbound?.jitter ?? 0) * SECOND,
+    rtt: roundTrip(report, entries),
+    codecName: codec?.mimeType?.split('/').at(-1)?.toLowerCase() ?? '',
+  };
+}
+
+// The round trip the far side's RTCP reports measured, or else the one ICE
+// measured on the pair of addresses in use.
+function roundTrip(report: ReadonlyMap<string, StatsEntry>, entries: StatsEntry[]): number | undefined {
+  const remote = entries.find((entry) => entry.type === 'remote-inbound-rtp' && entry.roundTripTime);
+  if (remote?.roundTripTime) {
+    return remote.roundTripTime * SECOND;
+  }
+
+  const selected = entries.find((entry) => entry.type === 'transport')?.selectedCandidatePairId;
+  const pair =
+    (selected === undefined ? undefined : report.get(selected)) ??
+    entries.find(
+      (entry) => entry.type === 'candidate-pair' && (entry.selected || (entry.nominated && entry.state === 'succeeded')),
+    );
+
+  return pair?.currentRoundTripTime === undefined ? undefined : pair.currentRoundTripTime * SECOND;
+}
+
+/**
+ * The mean opinion score of a call, 1 to about 4.5: how a listener would
+ * grade it, estimated from its delay and its loss with the simplified
+ * E-model (ITU-T G.107). Null when a measure is missing.
+ *
+ * @param rtt - milliseconds
+ * @param jitter - milliseconds
+ * @param lossPercent - packets lost, 0 to 100
+ */
+export function meanOpinionScore(rtt: number | undefined, jitter: number, lossPercent: number): number | null {
+  if (![rtt, jitter, lossPercent].every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+    return null;
+  }
+
+  const delay = (rtt as number) + jitter * 2 + 10;
+  const base = 94.768;
+  let rating = 0;
+  if (delay < 160) {
+    rating = base - delay / 40;
+  } else if (delay < 1_000) {
+    rating = base - (delay - 120) / 10;
+  }
+
+  rating = lossPercent <= rating / 2.5 ? Math.max(rating - lossPercent * 2.5, 6.52) : 0;
+
+  return 1 + 0.035 * rating + 0.000007 * rating * (rating - 60) * (100 - rating);
+}

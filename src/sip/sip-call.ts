@@ -20,6 +20,7 @@ import { ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
+import { MediaMonitor } from '../media/monitor.js';
 import { mapSipResponseError } from './auth.js';
 
 const SIP_STATE = {
@@ -43,12 +44,24 @@ interface MediaCapableSdh extends SessionDescriptionHandler {
   readonly localMediaStream?: MediaStream;
   readonly remoteMediaStream?: MediaStream;
   readonly peerConnection?: RTCPeerConnection;
+  setLocalMediaStream?(stream: MediaStream): Promise<void>;
 }
 
 export interface SipCallMediaConfig {
   readonly codecModifier: SessionDescriptionHandlerModifier;
-  readonly sdhOptions: SessionDescriptionHandlerOptions;
+  /** How a call that starts now captures. */
+  readonly sdhOptions: () => SessionDescriptionHandlerOptions;
+  /** The speaker to play on. An empty string is the default one. */
+  readonly outputDeviceId: () => string;
   readonly dtmfPauseMs: number;
+}
+
+/** A microphone that was opened for a call and is not in use yet. */
+export interface OpenedInput {
+  /** Sends it in place of the one in use, which is closed. */
+  use(): Promise<void>;
+  /** Closes it. */
+  discard(): void;
 }
 
 /**
@@ -208,6 +221,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly outgoing: boolean;
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
+  // What this call was started with. It stays the same for its life: sip.js
+  // opens the microphone again for an offer whose constraints differ.
+  private sdhOptions: SessionDescriptionHandlerOptions;
+  private readonly monitor = new MediaMonitor();
   private codecValue: Codec | undefined;
   private readonly recordAnswerCodec: SessionDescriptionHandlerModifier = (description) => {
     if (description.type === 'answer') {
@@ -250,6 +267,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.customParameters = customParameters;
     this.callerInfo = callerInfo;
     this.mediaConfig = mediaConfig;
+    this.sdhOptions = mediaConfig.sdhOptions();
+
+    this.monitor.on('sample', (sample) => this.emit('sample', sample));
+    this.monitor.on('volume', (input, output) => this.emit('volume', input, output));
+    this.monitor.on('warning', (name, data) => this.emit('warning', name, data));
+    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name));
   }
 
   /**
@@ -291,13 +314,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
+    this.sdhOptions = this.mediaConfig.sdhOptions();
     this.attachSession(inviter);
     this.setupPending = true;
 
     void inviter
       .invite({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
-        sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
+        sessionDescriptionHandlerOptions: this.sdhOptions,
         requestDelegate: {
           onProgress: (response) => {
             const status = response.message.statusCode ?? 0;
@@ -390,11 +414,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     const invitation = this.session as Invitation;
+    // The microphone may have been chosen while the call rang.
+    this.sdhOptions = this.mediaConfig.sdhOptions();
+    invitation.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
     this.setupPending = true;
     try {
       await invitation.accept({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
-        sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
+        sessionDescriptionHandlerOptions: this.sdhOptions,
       });
     } catch (error) {
       const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
@@ -484,7 +511,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // could not be sent, because the far side's own is being answered, counts
   // as 491: that is what it would have met.
   private async sendIceRestart(session: Session): Promise<number> {
-    const usual = this.mediaConfig.sdhOptions as SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions };
+    const usual = this.sdhOptions as SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions };
     let status: number;
     this.makingOffer = true;
     try {
@@ -510,7 +537,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     } finally {
       this.makingOffer = false;
       // sip.js keeps the options of an offer for those that follow.
-      session.sessionDescriptionHandlerOptionsReInvite = this.mediaConfig.sdhOptions;
+      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
     }
 
     // sip.js asks its media handler to take back an offer that came to
@@ -719,7 +746,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.session = session;
     this.refuseOffersWhileMakingOne(session);
     session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier, this.recordAnswerCodec];
-    session.sessionDescriptionHandlerOptionsReInvite = this.mediaConfig.sdhOptions;
+    session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
 
     session.delegate = {
       onCancel: () => {
@@ -815,6 +842,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       const el = document.createElement('audio');
       el.autoplay = true;
       el.srcObject = remote;
+      const deviceId = this.mediaConfig.outputDeviceId();
+      if (deviceId !== '' && typeof el.setSinkId === 'function') {
+        void el.setSinkId(deviceId).catch(() => undefined);
+      }
       if (typeof el.play === 'function') {
         void Promise.resolve(el.play()).catch(() => undefined);
       }
@@ -831,7 +862,66 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.onIceStateChange = undefined;
   }
 
+  /**
+   * Opens a microphone for this call, to change over to. A call whose media
+   * is not up yet has nothing to change: it starts with what is chosen then.
+   */
+  async openInput(constraints: MediaTrackConstraints): Promise<OpenedInput> {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    if (!sdh?.localMediaStream || typeof sdh.setLocalMediaStream !== 'function' || this.hasEnded()) {
+      return { use: () => Promise.resolve(), discard: () => undefined };
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: Object.keys(constraints).length > 0 ? constraints : true,
+    });
+    const discard = (): void => stream.getTracks().forEach((track) => track.stop());
+
+    return {
+      discard,
+      use: async () => {
+        if (this.hasEnded()) {
+          discard();
+          return;
+        }
+        // Muted before it is sent, not after.
+        stream.getAudioTracks().forEach((track) => {
+          track.enabled = !this.muted;
+        });
+        await sdh.setLocalMediaStream?.(stream);
+        this.applyMuteToTracks();
+        this.monitor.setStreams(sdh.localMediaStream, sdh.remoteMediaStream);
+      },
+    };
+  }
+
+  /** Plays this call on a device. */
+  async useOutput(deviceId: string): Promise<void> {
+    if (this.audioElement && typeof this.audioElement.setSinkId === 'function') {
+      await this.audioElement.setSinkId(deviceId);
+    }
+  }
+
+  private hasEnded(): boolean {
+    return this.closedEmitted || this.locallyEnded || this.ignored;
+  }
+
+  // Measures the media of an open call, where the browser can.
+  private startMonitor(): void {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    const connection = sdh?.peerConnection;
+    if (connection && typeof connection.getStats === 'function' && !this.hasEnded()) {
+      this.monitor.start({
+        connection,
+        local: sdh.localMediaStream,
+        remote: sdh.remoteMediaStream,
+        isMuted: () => this.muted,
+      });
+    }
+  }
+
   private cleanupMediaHandlers(): void {
+    this.monitor.stop();
     this.clearIceRestart();
     this.cleanupIceListener();
     if (this.audioElement) {
@@ -938,6 +1028,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!this.openEmitted && !this.locallyEnded && !this.ignored) {
       this.openEmitted = true;
       this.emit('open');
+      this.startMonitor();
     }
   }
 
@@ -946,6 +1037,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.clearIceRestart();
+    this.monitor.stop();
     this.closedEmitted = true;
     this.onTerminated?.();
     this.emit('closed', end);
