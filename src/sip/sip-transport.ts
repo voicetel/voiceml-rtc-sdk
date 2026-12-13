@@ -76,7 +76,7 @@ export interface SipTransportOptions {
   /** ICE servers passed to WebRTC peer connections. Defaults to public STUN. */
   iceServers?: readonly RTCIceServer[] | undefined;
 
-  /** Preferred audio codecs in priority order. Defaults to `['opus', 'pcmu', 'pcma']`. */
+  /** Preferred audio codecs in priority order. Defaults to `['opus', 'pcmu', 'pcma', 'g729']`; CN and telephone-event follow. */
   codecPreferences?: readonly string[] | undefined;
 
   /** SIP REGISTER expiration interval in seconds. Defaults to 600. */
