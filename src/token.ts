@@ -44,6 +44,11 @@ export function decodeToken(token: string): TokenClaims | null {
   }
 }
 
+/** Voice identity grammar shared with the registrar. */
+export function isClientIdentity(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_]{1,121}$/.test(value);
+}
+
 /**
  * How long a token has left, in milliseconds, or null when it does not say.
  */
