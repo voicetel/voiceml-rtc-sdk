@@ -79,6 +79,9 @@ export interface SipTransportOptions {
   /** Maximum reconnect backoff delay in milliseconds. Defaults to 30000. */
   reconnectMaxMs?: number | undefined;
 
+  /** Randomize each retry between half and all of its backoff. Defaults to true. */
+  reconnectJitter?: boolean | undefined;
+
   /** Pause duration for `w` in sendDigits(), in milliseconds. Defaults to 500. */
   dtmfPauseMs?: number | undefined;
 
@@ -188,6 +191,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly registerExpires: number;
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
+  private readonly reconnectJitter: boolean;
   private readonly dtmfPauseMs: number;
   private readonly userAgentString: string;
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
@@ -234,6 +238,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registerExpires = options.registerExpires ?? DEFAULT_REGISTER_EXPIRES;
     this.reconnectMinMs = options.reconnectMinMs ?? DEFAULT_RECONNECT_MIN_MS;
     this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
+    this.reconnectJitter = options.reconnectJitter ?? true;
     this.dtmfPauseMs = options.dtmfPauseMs ?? DEFAULT_DTMF_PAUSE_MS;
     this.userAgentString = options.userAgentString ?? `VoiceML-RTC-SDK/${VERSION}`;
     this.transportConstructor = options.transportConstructor;
@@ -811,7 +816,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
-    const delay = this.reconnectDelayMs;
+    const delay = this.reconnectJitter
+      ? Math.ceil(this.reconnectDelayMs * (0.5 + Math.random() / 2))
+      : this.reconnectDelayMs;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, this.reconnectMaxMs);
 
     this.reconnectTimer = setTimeout(() => {
