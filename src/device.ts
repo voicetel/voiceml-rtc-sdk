@@ -172,6 +172,7 @@ export class Device extends Emitter<DeviceEvents> {
     this.transport.on('unregistered', () => this.onUnregistered());
     this.transport.on('error', (error) => this.onTransportError(error));
     this.transport.on('incoming', (call) => this.onIncoming(call));
+    this.startExpiryTimer();
 
     if (options.closeProtection) {
       this.armCloseProtection(typeof options.closeProtection === 'string' ? options.closeProtection : DEFAULT_CLOSE_PROTECTION_MESSAGE);
@@ -359,9 +360,9 @@ export class Device extends Emitter<DeviceEvents> {
     this.tokenValue = token;
     this.transport.updateToken(token);
 
+    this.startExpiryTimer();
     if (this.stateValue === 'registered') {
       this.identityValue = this.identityOf(token);
-      this.startExpiryTimer();
     }
   }
 
@@ -390,9 +391,7 @@ export class Device extends Emitter<DeviceEvents> {
           ? options.tokenRefreshMs
           : DEFAULT_TOKEN_REFRESH_MS;
 
-      if (this.stateValue === 'registered') {
-        this.startExpiryTimer();
-      }
+      if (this.expiryTimer !== undefined) this.startExpiryTimer();
     }
 
     if (options.closeProtection !== undefined) {
@@ -444,7 +443,6 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     this.identityValue = this.identityOf(this.tokenValue);
-    this.startExpiryTimer();
     this.setState('registered');
   }
 
@@ -456,7 +454,6 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    this.stopExpiryTimer();
     this.setState('unregistered');
   }
 
@@ -501,27 +498,26 @@ export class Device extends Emitter<DeviceEvents> {
     return decodeToken(token)?.grants?.identity ?? null;
   }
 
-  // `tokenWillExpire` is raised once, tokenRefreshMs before the token
-  // expires. A token that is already within that window, or has expired,
-  // raises nothing: the platform refuses it, and that is reported as an
-  // error.
+  // The notice belongs to the credential, independent of registration.
   private startExpiryTimer(): void {
     this.stopExpiryTimer();
 
     const left = tokenLifetimeLeft(this.tokenValue, Date.now());
-    if (left === null) {
+    if (left === null || left <= 0) {
       return;
     }
 
-    const remaining = left - this.options.tokenRefreshMs;
-    if (remaining <= 0) {
-      return;
-    }
+    const remaining = Math.max(0, left - this.options.tokenRefreshMs);
+    const maxDelay = 0x7fffffff;
 
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = undefined;
+      if (remaining > maxDelay) {
+        this.startExpiryTimer();
+        return;
+      }
       this.emit('tokenWillExpire', this);
-    }, remaining);
+    }, Math.min(remaining, maxDelay));
   }
 
   private stopExpiryTimer(): void {

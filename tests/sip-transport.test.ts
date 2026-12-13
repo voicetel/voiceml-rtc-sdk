@@ -147,7 +147,7 @@ describe('SipTransport registration and token digest auth', () => {
     expect(digest.token).toBe(TOKEN);
   });
 
-  it('halts retries when registrar rejects with expired token (31205) until updateToken() + register()', async () => {
+  it('halts retries on 31205 and resumes automatically with updateToken()', async () => {
     vi.useFakeTimers();
     const { device, registrar } = track(makeRig());
     registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
@@ -165,11 +165,11 @@ describe('SipTransport registration and token digest auth', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length).toBe(countAfterFail);
 
-    // Supplying a fresh token and registering succeeds.
+    // The previous registration intent is still active.
     const freshToken = tokenExpiringAt(FUTURE_EXP + 3600, 'alice');
     registrar.script.registerReject = undefined;
     device.updateToken(freshToken);
-    await device.register();
+    await vi.advanceTimersByTimeAsync(1);
     expect(device.state).toBe('registered');
 
     const latestAuth = [...registrar.received]

@@ -810,7 +810,22 @@ describe('tokenWillExpire', () => {
     expect(events).toEqual(['tokenWillExpire']);
   });
 
-  it.each([5, 0, -5])('is not raised for a token %i seconds from expiring: it is inside the window, or past it', async (seconds) => {
+  it('notifies immediately inside the window and only once across registration', async () => {
+    const { events } = await registered({}, tokenExpiringAt(NOW / 1000 + 5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it('splits long delays without firing early', async () => {
+    const delay = 800 * HOUR;
+    const { events } = makeDevice({}, tokenExpiringAt((NOW + delay) / 1000));
+    await vi.advanceTimersByTimeAsync(delay - 10001);
+    expect(events).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it.each([0, -5])('skips an expired token (%i seconds)', async (seconds) => {
     const { events } = await registered({}, tokenExpiringAt(NOW / 1000 + seconds));
 
     await vi.advanceTimersByTimeAsync(HOUR);
@@ -826,7 +841,7 @@ describe('tokenWillExpire', () => {
     expect(events).toEqual([]);
   });
 
-  it('counts from the registration, not from the device being created', async () => {
+  it('keeps the same deadline across registration', async () => {
     const made = unregistered();
 
     await vi.advanceTimersByTimeAsync(HOUR / 2);
@@ -841,21 +856,21 @@ describe('tokenWillExpire', () => {
     expect(made.events).toEqual(['tokenWillExpire']);
   });
 
-  it('is not raised while the device is not registered', async () => {
+  it('also warns outgoing-only devices', async () => {
     const { events } = unregistered();
 
     await vi.advanceTimersByTimeAsync(HOUR);
 
-    expect(events).toEqual([]);
+    expect(events).toEqual(['tokenWillExpire']);
   });
 
-  it('is not raised once the device unregistered', async () => {
+  it('continues after unregistering', async () => {
     const { device, events } = await registered();
 
     await device.unregister();
     await vi.advanceTimersByTimeAsync(HOUR);
 
-    expect(events).toEqual(['unregistered']);
+    expect(events).toEqual(['unregistered', 'tokenWillExpire']);
   });
 
   it('starts again for a new token', async () => {
