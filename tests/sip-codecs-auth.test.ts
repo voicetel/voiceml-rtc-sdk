@@ -60,7 +60,12 @@ describe('SIP token credentials and digest authentication', () => {
     });
   });
 
-  it('throws AccessTokenInvalid when token lacks grants.identity', () => {
+  it.each([null, 42, {}, '', 'x'.repeat(122), 'bob@host', 'bob\n', 'álîce'])('rejects invalid identity %j', (identity) => {
+    const payload = Buffer.from(JSON.stringify({ grants: { identity } })).toString('base64url');
+    expect(() => resolveTokenCredentials(`header.${payload}.sig`, 'example.org')).toThrowError(/31105/);
+  });
+
+  it('throws AccessTokenInvalid when token cannot be decoded', () => {
     expect(() => resolveTokenCredentials('not-a-jwt', 'example.vml.voice.tel')).toThrowError(/31204/);
   });
 
