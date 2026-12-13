@@ -166,6 +166,7 @@ export class Device extends Emitter<DeviceEvents> {
     };
     this.log = new Logger('Device', parseLogLevel(options.logLevel));
 
+    this.transport.setLogger?.(this.log);
     this.transport.updateToken(token);
     this.transport.on('registered', () => this.onRegistered());
     this.transport.on('unregistered', () => this.onUnregistered());

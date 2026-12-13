@@ -19,6 +19,7 @@ import type {
 import { Emitter } from '../emitter.js';
 import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
+import { Logger } from '../logger.js';
 import type { Transport, TransportCall, TransportEvents } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
@@ -27,6 +28,7 @@ import {
   resolveTokenCredentials,
 } from './auth.js';
 import type { CredentialsResolver, SipCredentials } from './auth.js';
+import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -199,6 +201,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
   private readonly calls = new Set<SipTransportCall>();
 
+  // Silent until a Device gives its own.
+  private log = new Logger('SipTransport', 'silent');
+  private sipLog = this.log.named('sip.js');
   private token = '';
   private currentCredentials: SipCredentials | undefined;
   private sip: SipModule | undefined;
@@ -246,6 +251,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.extraTransportOptions = options.transportOptions;
     this.sessionDescriptionHandlerFactory = options.sessionDescriptionHandlerFactory;
     this.reconnectDelayMs = this.reconnectMinMs;
+  }
+
+  setLogger(logger: Logger): void {
+    this.log = logger.named('SipTransport');
+    this.sipLog = logger.named('sip.js');
   }
 
   updateToken(token: string): void {
@@ -364,6 +374,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
             onAccept: () => {
               clearRegistererAuthHeaders(reg);
               this.registered = false;
+              this.log.debug('Unregistered');
               this.emit('unregistered');
               resolve();
             },
@@ -500,6 +511,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         sessionDescriptionHandlerOptions: this.sdhOptions,
       });
 
+      logCall(this.log, call, inviter, 'outgoing');
       call.startOutgoing(inviter);
     } catch (error) {
       this.failPlacing(call, asVoiceMLError(error, ErrorCode.SignalingConnectionError));
@@ -511,6 +523,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // made, and a fault found before then would be raised to nobody. A timer
   // runs after every microtask that is due.
   private failPlacing(call: SipTransportCall, error: VoiceMLError): void {
+    this.log.error(`Call not placed: ${error.message}`);
     setTimeout(() => call.failOutgoing(error), 0);
   }
 
@@ -541,7 +554,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       // whose socket dropped, or whose first connection failed, it returns
       // without connecting, and reconnect() is what opens the socket.
       const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
+      this.log.debug(`Connecting to ${this.server}`);
       this.startPromise = opening
+        .then(() => this.log.debug('Connected'))
         .catch((error: unknown) => {
           throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
         })
@@ -573,9 +588,20 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       gracefulShutdown: false,
       logBuiltinEnabled: false,
       logConfiguration: false,
-      logLevel: 'error',
+      // sip.js's own log, for a fault this one does not explain: what it
+      // warns of at debug, the rest and every message at trace. What it
+      // calls an error is reported by this transport when it is one.
+      logConnector: (level, category, label, content) => {
+        const line = `${category}${label ? ` ${label}` : ''}: ${String(content)}`;
+        if (level === 'error' || level === 'warn') {
+          this.sipLog.debug(line);
+        } else {
+          this.sipLog.trace(line);
+        }
+      },
       transportOptions: {
         server: this.server,
+        traceSip: true,
         ...(this.extraTransportOptions ?? {}),
       },
       sessionDescriptionHandlerFactoryOptions: {
@@ -662,6 +688,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
+        this.log.debug(`Registered${wasRegistered ? ' again' : ''}`);
         if (!wasRegistered) {
           this.emit('registered');
         }
@@ -669,6 +696,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       };
       const refused = (error: VoiceMLError): void => {
         done = true;
+        this.log.error(`REGISTER refused: ${error.message}`);
         if (this.registered) {
           this.registered = false;
           this.emit('unregistered');
@@ -709,6 +737,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         clearRegistererAuthHeaders(reg);
         reg.stateChange.addListener(onChange);
         onWaitingChange(reg, onChange);
+        this.log.debug('REGISTER sent');
         return reg.register({
           requestDelegate: {
             onAccept: () => {
@@ -803,6 +832,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
+    this.log.warn(`Disconnected${error ? `: ${error.message}` : ''}`);
     this.giveUpRegister();
 
     if (this.registered) {
@@ -832,6 +862,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       dtmfPauseMs: this.dtmfPauseMs,
     });
     this.trackCall(call);
+    logCall(this.log, call, invitation, 'incoming');
     this.emit('incoming', call);
   }
 
@@ -845,6 +876,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       : this.reconnectDelayMs;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, this.reconnectMaxMs);
 
+    this.log.debug(`Reconnecting in ${delay} ms`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       void this.attemptReconnect();
