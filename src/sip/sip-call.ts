@@ -16,7 +16,7 @@ import type {
   SessionDescriptionHandlerOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
+import { ClientRejectionError, ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
@@ -272,6 +272,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private ignored = false;
   private closedEmitted = false;
   private setupPending = false;
+  private readonly clientTarget: boolean;
   private openEmitted = false;
   private pendingDisconnect = false;
   /** How the far side ended the call, when its final response carried the reason. */
@@ -297,6 +298,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.outgoing = outgoing;
     this.parameters = parameters;
     this.customParameters = customParameters;
+    this.clientTarget = outgoing && /^client:.+/i.test(customParameters.get('To') ?? '');
     this.callerInfo = callerInfo;
     this.mediaConfig = mediaConfig;
     this.sdhOptions = mediaConfig.sdhOptions();
@@ -350,6 +352,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.attachSession(inviter);
     this.setupPending = true;
 
+    let rang = false;
     void inviter
       .invite({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
@@ -358,6 +361,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onProgress: (response) => {
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
+              if (status === 180) rang = true;
               readCallHeaders(response.message, this.parameters);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
               this.emit('ringing', hasEarlyMedia);
@@ -383,12 +387,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             if (this.locallyEnded) {
               return;
             }
-            const err = mapSipResponseError(
-              response.message.statusCode ?? 500,
-              response.message.reasonPhrase,
-              readHeader(response.message, 'X-Twilio-Error'),
-            );
-            this.pendingEnd = { cause: 'hangup', error: err };
+            const status = response.message.statusCode ?? 500;
+            const code = readHeader(response.message, 'X-Twilio-Error');
+            const err = mapSipResponseError(status, response.message.reasonPhrase, code);
+            // reject() sends 486 after ringing. An immediate busy response or
+            // an explicit platform error is a signalling failure instead.
+            const declined = this.clientTarget && rang && status === 486 && !code;
+            this.pendingEnd = { cause: 'hangup', error: declined ? new ClientRejectionError(err) : err };
             this.emitClosed(this.pendingEnd);
           },
           onRedirect: (response) => {

@@ -321,6 +321,14 @@ export class VoiceMLError extends Error {
   }
 }
 
+// A receiver declining a ringing client call is reported by the Call alone.
+// Keep the SIP failure available for diagnostics without changing the public code.
+export class ClientRejectionError extends VoiceMLError {
+  constructor(cause: VoiceMLError) {
+    super(definitions[ErrorCode.UnknownError], undefined, cause);
+  }
+}
+
 // The three below are faults of the code that calls the SDK, not of a call or
 // a connection. They are thrown, or reject a promise, and no `error` event
 // carries them. As in 's SDK they are plain errors: no code, and the
