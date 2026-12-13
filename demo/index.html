@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>VoiceML RTC SDK demo</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "@voicetel/voiceml-rtc-sdk": "/dist/esm/index.js",
+          "sip.js": "/node_modules/sip.js/lib/index.js"
+        }
+      }
+    </script>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin: 0 0 1rem; border: 1px solid #bbb; border-radius: 6px; }
+      label { display: block; margin: 0.5rem 0; }
+      input { display: block; width: 100%; box-sizing: border-box; padding: 0.4rem; font: inherit; }
+      button { font: inherit; padding: 0.4rem 0.9rem; margin: 0.25rem 0.25rem 0.25rem 0; }
+      #log { background: #f4f4f4; color: #111; padding: 0.75rem; height: 16rem; overflow: auto; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <h1>VoiceML RTC SDK demo</h1>
+
+    <fieldset>
+      <legend>Device: <output id="device-state">none</output></legend>
+      <label>Edge (secure WebSocket) <input id="server" placeholder="wss://edge.example.com/ws" /></label>
+      <label>Client domain <input id="domain" placeholder="example.vml.voice.tel" /></label>
+      <label>Access token <input id="token" type="password" autocomplete="off" /></label>
+      <button id="register">Register</button>
+      <button id="unregister">Unregister</button>
+      <button id="update-token">Update token</button>
+      <button id="destroy">Destroy</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Call: <output id="call-state">none</output></legend>
+      <label>To <input id="to" placeholder="+15550001111 or client:alice" /></label>
+      <button id="call">Call</button>
+      <button id="accept">Accept</button>
+      <button id="reject">Reject</button>
+      <button id="hangup">Hang up</button>
+      <button id="mute">Mute / unmute</button>
+      <label>Digits <input id="digits" placeholder="123w456#" /></label>
+      <button id="send-digits">Send digits</button>
+    </fieldset>
+
+    <h2>Events</h2>
+    <pre id="log" role="log"></pre>
+
+    <script type="module" src="./demo.js"></script>
+  </body>
+</html>
