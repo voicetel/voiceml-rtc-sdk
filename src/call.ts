@@ -1,0 +1,411 @@
+// Call: a call to or from the platform, as the application holds it.
+//
+// A Call is never constructed by the application. One placed with
+// device.connect() is returned by it; an arriving one is passed to the
+// device's `incoming` event.
+//
+// The Call holds the rules of a call's life: which status follows which,
+// what each method does in each status, and which event announces each
+// change. The transport underneath reports what happens on the wire
+// (ringing, answered, ended) and carries the media; it does not decide
+// what those mean. Every rule here is the behaviour of 's own Call.
+
+import type { VoiceMLError } from './errors.js';
+import { InvalidArgumentError, InvalidStateError, asVoiceMLError } from './errors.js';
+import { Emitter } from './emitter.js';
+import { voiceEventSid } from './sid.js';
+import type { TransportCall, TransportCallEnd } from './transport.js';
+import { CallDirection, CallStatus } from './types.js';
+import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+
+/**
+ * The events a Call raises.
+ */
+export interface CallEvents {
+  /** An incoming call was accepted, or the media of an outgoing call is set up. */
+  accept: (call: Call) => void;
+  /** The element playing the remote audio was created. */
+  audio: (audio: HTMLAudioElement) => void;
+  /** The caller gave up on an incoming call this device had not answered. */
+  cancel: () => void;
+  /** The media of the call is disconnected. */
+  disconnect: (call: Call) => void;
+  /** The call failed, in a way that may or may not end it. */
+  error: (error: VoiceMLError) => void;
+  /** A message arrived from the application. */
+  messageReceived: (message: CallMessage) => void;
+  /** A message reached the platform. */
+  messageSent: (message: CallMessage) => void;
+  /** The audio this device sends was muted or unmuted. */
+  mute: (isMuted: boolean, call: Call) => void;
+  /** The media connection is back. */
+  reconnected: () => void;
+  /** The media connection was lost and is being restored. */
+  reconnecting: (error: VoiceMLError) => void;
+  /** An incoming call was declined from this device. */
+  reject: () => void;
+  /** The callee is being notified of the call. */
+  ringing: (hasEarlyMedia: boolean) => void;
+  /** A sample of the call's media: once a second while it is open. */
+  sample: (sample: CallSample) => void;
+  /** The input and output volumes: about twenty times a second while it is open. */
+  volume: (inputVolume: number, outputVolume: number) => void;
+  /** A quality measure crossed a threshold. */
+  warning: (warningName: string, warningData: WarningData) => void;
+  /** A quality measure is back within its threshold. */
+  'warning-cleared': (warningName: string) => void;
+}
+
+// The statuses a call can be ended from. A pending call is declined or
+// ignored instead, and a closed call is already over.
+const CAN_DISCONNECT: readonly CallStatus[] = ['connecting', 'ringing', 'open', 'reconnecting'];
+
+export class Call extends Emitter<CallEvents> {
+  /** The statuses a call passes through, as .Call.State has them. */
+  static readonly State = CallStatus;
+
+  /** The ways a call can go, as .Call.CallDirection has them. */
+  static readonly CallDirection = CallDirection;
+
+  /** One placed from this device, or one placed to it. */
+  readonly direction: CallDirection;
+
+  private readonly media: TransportCall;
+  private statusValue: CallStatus;
+  private codecValue: Codec | undefined;
+  private wasConnected = false;
+
+  constructor(media: TransportCall, direction: CallDirection, status: CallStatus) {
+    super();
+
+    this.media = media;
+    this.direction = direction;
+    this.statusValue = status;
+    this.codecValue = media.codec;
+
+    media.on('ringing', (hasEarlyMedia) => this.onRinging(hasEarlyMedia));
+    media.on('open', () => this.onOpen());
+    media.on('closed', (end) => this.onRemoteEnd(end));
+    media.on('error', (error) => this.relay('error', error));
+    media.on('reconnecting', (error) => this.onReconnecting(error));
+    media.on('reconnected', () => this.onReconnected());
+    media.on('sample', (sample) => this.onSample(sample));
+    media.on('volume', (inputVolume, outputVolume) => this.relay('volume', inputVolume, outputVolume));
+    media.on('warning', (name, data) => this.relay('warning', name, data));
+    media.on('warningCleared', (name) => this.relay('warning-cleared', name));
+    media.on('audio', (audio) => this.relay('audio', audio));
+    media.on('messageReceived', (message) => this.relay('messageReceived', message));
+  }
+
+  /**
+   * The status of the call: pending, connecting, ringing, open,
+   * reconnecting or closed.
+   */
+  status(): CallStatus {
+    return this.statusValue;
+  }
+
+  /**
+   * Accepts an incoming call and sets its media up. Nothing happens unless
+   * the call is pending. `accept` is raised when the media is up; if it
+   * cannot be set up, `error` is raised with the reason and the call ends.
+   */
+  accept(): void {
+    if (this.statusValue !== 'pending') {
+      return;
+    }
+
+    this.statusValue = 'connecting';
+
+    this.media.accept().catch((error: unknown) => this.onAcceptFailed(error));
+  }
+
+  /**
+   * Declines an incoming call, and tells the caller. `reject` is raised.
+   * Nothing happens unless the call is pending.
+   */
+  reject(): void {
+    if (this.statusValue !== 'pending') {
+      return;
+    }
+
+    this.media.reject();
+    this.statusValue = 'closed';
+    this.emit('reject');
+  }
+
+  /**
+   * Stops an incoming call from ringing here, without telling the caller,
+   * who keeps hearing ringing until another device answers or the call
+   * times out. Nothing happens unless the call is pending. No event is
+   * raised: as far as the caller knows, nothing changed.
+   */
+  ignore(): void {
+    if (this.statusValue !== 'pending') {
+      return;
+    }
+
+    this.media.ignore();
+    this.statusValue = 'closed';
+  }
+
+  /**
+   * Ends the call. `disconnect` is raised. Nothing happens once the call
+   * is over, or while an incoming call is still pending.
+   */
+  disconnect(): void {
+    if (!CAN_DISCONNECT.includes(this.statusValue)) {
+      return;
+    }
+
+    this.media.disconnect();
+    this.statusValue = 'closed';
+    this.emit('disconnect', this);
+  }
+
+  /**
+   * Mutes or unmutes the audio this device sends: muted when not told
+   * otherwise. `mute` is raised when the state changed, and only then.
+   */
+  mute(shouldMute = true): void {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    const wasMuted = this.media.isMuted();
+
+    this.media.mute(shouldMute);
+
+    const isMuted = this.media.isMuted();
+
+    if (wasMuted !== isMuted) {
+      this.emit('mute', isMuted, this);
+    }
+  }
+
+  /**
+   * Whether the audio this device sends is muted.
+   */
+  isMuted(): boolean {
+    return this.media.isMuted();
+  }
+
+  /**
+   * Sends digits as DTMF tones: 0 to 9, *, #, and w for a pause of half a
+   * second. A digit outside these throws. The SDK sends tones; it raises
+   * no event for digits that arrive in the audio. A tone that cannot be
+   * sent is reported with `error`, and the promise still resolves.
+   */
+  sendDigits(digits: string): Promise<void> {
+    if (/[^0-9*#w]/.test(digits)) {
+      throw new InvalidArgumentError('Illegal character passed into sendDigits');
+    }
+
+    return this.send((media) => media.sendDigits(digits));
+  }
+
+  /**
+   * Sends a message to the application. `messageSent` is raised once the
+   * platform took it, with the message and its voiceEventSid; `error` is
+   * raised if it could not be sent, and the promise still resolves.
+   *
+   * Throws if the message has no content or no message type, if the call
+   * is over, or if it has no CallSid yet: an outgoing call has none until
+   * the platform has it.
+   */
+  sendMessage(message: CallMessage): Promise<void> {
+    const { content, messageType } = message;
+
+    if (content === undefined || content === null) {
+      throw new InvalidArgumentError('`content` is empty');
+    }
+
+    if (typeof messageType !== 'string') {
+      throw new InvalidArgumentError('`messageType` must be a string.');
+    }
+
+    if (messageType.length === 0) {
+      throw new InvalidArgumentError('`messageType` must be a non-empty string.');
+    }
+
+    if (this.statusValue === 'closed') {
+      throw new InvalidStateError('Could not send CallMessage; Signaling channel is disconnected');
+    }
+
+    if (this.media.parameters.CallSid === undefined) {
+      throw new InvalidStateError('Could not send CallMessage; Call has no CallSid');
+    }
+
+    const sent: CallMessage = { ...message, voiceEventSid: voiceEventSid() };
+
+    return this.send(async (media) => {
+      await media.sendMessage(sent);
+      this.emit('messageSent', sent);
+    });
+  }
+
+  /**
+   * The audio this device captures, once there is any.
+   */
+  getLocalStream(): MediaStream | undefined {
+    return this.media.getLocalStream();
+  }
+
+  /**
+   * The audio this device receives, once there is any.
+   */
+  getRemoteStream(): MediaStream | undefined {
+    return this.media.getRemoteStream();
+  }
+
+  /**
+   * The parameters the platform sent with the call. For an incoming call:
+   * From, CallSid, To, AccountSid. For an outgoing call they are empty
+   * until the platform has the call, which is when `accept` is raised.
+   */
+  get parameters(): Record<string, string> {
+    return { ...this.media.parameters };
+  }
+
+  /**
+   * The parameters passed to device.connect(), or those the application
+   * attached to an incoming call.
+   */
+  get customParameters(): Map<string, string> {
+    return new Map(this.media.customParameters);
+  }
+
+  /**
+   * The codec the media settled on: "opus" or "pcmu". Set once it has.
+   */
+  get codec(): Codec | undefined {
+    return this.codecValue;
+  }
+
+  /**
+   * Whether the caller's identity was verified, when the call carries the
+   * verification. Null when it carries none.
+   */
+  get callerInfo(): CallerInfo | null {
+    return this.media.callerInfo;
+  }
+
+  // --- what the transport reports, and what it means for the call ---
+  //
+  // A closed call raises nothing more: whatever the wire says about a call
+  // that is over is not news of the call.
+
+  // Passes an event of the transport on as it is.
+  private relay<K extends keyof CallEvents>(event: K, ...args: Parameters<CallEvents[K]>): void {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    this.emit(event, ...args);
+  }
+
+  // Ringing counts only while the call is being set up: once it is open, a
+  // late ringing from the far side is nothing new.
+  private onRinging(hasEarlyMedia: boolean): void {
+    if (this.statusValue !== 'connecting' && this.statusValue !== 'ringing') {
+      return;
+    }
+
+    this.statusValue = 'ringing';
+    this.emit('ringing', hasEarlyMedia);
+  }
+
+  // The media is up: the call is open. `accept` is raised for the first
+  // time only, so that a call that reconnected does not announce itself
+  // accepted again.
+  private onOpen(): void {
+    if (this.statusValue === 'open' || this.statusValue === 'closed') {
+      return;
+    }
+
+    this.statusValue = 'open';
+
+    if (!this.wasConnected) {
+      this.wasConnected = true;
+      this.emit('accept', this);
+    }
+  }
+
+  // The far side ended the call. A call that was cancelled was never
+  // answered here, so it is not disconnected: `cancel` alone is raised. A
+  // call that was answered is disconnected, after the error that ended it
+  // when there was one.
+  private onRemoteEnd(end: TransportCallEnd): void {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    if (end.cause === 'cancel') {
+      this.statusValue = 'closed';
+      this.emit('cancel');
+
+      return;
+    }
+
+    if (end.error) {
+      this.emit('error', end.error);
+    }
+
+    this.statusValue = 'closed';
+    this.emit('disconnect', this);
+  }
+
+  // The media could not be set up for an accepted call: the reason is
+  // reported and the call ends.
+  private onAcceptFailed(error: unknown): void {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    this.emit('error', asVoiceMLError(error));
+    this.statusValue = 'closed';
+    this.emit('disconnect', this);
+  }
+
+  private onReconnecting(error: VoiceMLError): void {
+    if (this.statusValue !== 'open') {
+      return;
+    }
+
+    this.statusValue = 'reconnecting';
+    this.emit('reconnecting', error);
+  }
+
+  private onReconnected(): void {
+    if (this.statusValue !== 'reconnecting') {
+      return;
+    }
+
+    this.statusValue = 'open';
+    this.emit('reconnected');
+  }
+
+  private onSample(sample: CallSample): void {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    this.codecValue = sample.codecName;
+    this.emit('sample', sample);
+  }
+
+  // Runs a send against the transport and reports a failure as an error
+  // event rather than a rejected promise: a caller that does not await the
+  // send still learns that it failed, from the event, as with 's.
+  private async send(operation: (media: TransportCall) => Promise<void>): Promise<void> {
+    if (this.statusValue === 'closed') {
+      return;
+    }
+
+    try {
+      await operation(this.media);
+    } catch (error) {
+      this.emit('error', asVoiceMLError(error));
+    }
+  }
+}

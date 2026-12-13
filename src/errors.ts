@@ -1,0 +1,352 @@
+// The errors the SDK raises, in the shape of the errors 's Voice SDKs
+// raise: a numeric code, the name of the fault, a description of what it
+// means, an explanation of when it is seen, the likely causes and the
+// remedies.
+//
+// The codes and names are 's, so that code written to handle one of
+// its errors handles ours without change. The descriptions here are our
+// own words for the same faults.
+
+/**
+ * What an error is: everything a handler may want to know, and all that
+ * an error of the SDK carries besides a message.
+ */
+export interface ErrorDefinition {
+  readonly code: number;
+  readonly name: string;
+  readonly description: string;
+  readonly explanation: string;
+  readonly causes: readonly string[];
+  readonly solutions: readonly string[];
+}
+
+const GENERAL = 'A general error. The message carries what is known.';
+const SIGNALLING = 'Signalling is the connection the SDK keeps with the platform to set calls up and take them down.';
+
+const SIGNALLING_SOLUTIONS = ['Check the network connection.', 'Register again; the SDK reconnects on its own.'];
+
+/**
+ * The error codes, by name. Each is the `code` of the error it names.
+ */
+export const ErrorCode = {
+  UnknownError: 31000,
+  ApplicationNotFound: 31001,
+  ConnectionDeclined: 31002,
+  ConnectionTimeout: 31003,
+  SignalingConnectionClosed: 31005,
+  TransportError: 31009,
+  MalformedRequest: 31100,
+  MissingParameterArray: 31101,
+  AuthorizationTokenMissing: 31102,
+  MaxParameterLengthExceeded: 31103,
+  InvalidBridgeToken: 31104,
+  InvalidClientName: 31105,
+  Authorization: 31201,
+  AccessTokenSignatureValidationFailed: 31202,
+  NoValidAccount: 31203,
+  AccessTokenInvalid: 31204,
+  AccessTokenExpired: 31205,
+  RateExceeded: 31206,
+  AccessTokenExpirationTooLong: 31207,
+  MicrophonePermissionDenied: 31208,
+  SignalingConnectionError: 53000,
+  MediaConnectionFailed: 53405,
+} as const;
+
+/**
+ * A map from error code to everything known about the error.
+ */
+export type ErrorCodeMap = typeof ErrorCode;
+
+/**
+ * Every code the SDK raises.
+ */
+export type KnownErrorCode = ErrorCodeMap[keyof ErrorCodeMap];
+
+const TOKEN_SOLUTIONS = [
+  'Mint the token on your server, with the account, an API key of that account and its secret.',
+  'Mint a fresh token and pass it to device.updateToken().',
+];
+
+// The names a browser gives the failure of getUserMedia when the user, or
+// the page's origin, is not allowed the microphone.
+const PERMISSION_DENIED = ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'];
+
+const definitions: Record<KnownErrorCode, ErrorDefinition> = {
+  [ErrorCode.UnknownError]: {
+    code: 31000,
+    name: 'UnknownError',
+    description: GENERAL,
+    explanation: 'Raised when no more precise error applies.',
+    causes: [],
+    solutions: ['Read the message, and the original error if there is one.'],
+  },
+  [ErrorCode.ApplicationNotFound]: {
+    code: 31001,
+    name: 'ApplicationNotFoundError',
+    description: 'The application the token names does not exist.',
+    explanation: 'Raised when a call is placed with a token whose outgoing application cannot be found.',
+    causes: ['The application was deleted.', 'The token was minted with a wrong application SID.'],
+    solutions: ['Check the application SID the token is minted with.'],
+  },
+  [ErrorCode.ConnectionDeclined]: {
+    code: 31002,
+    name: 'ConnectionDeclinedError',
+    description: 'The call was declined.',
+    explanation: 'Raised when the party being called, or the platform on its behalf, declines the call.',
+    causes: ['The callee declined.', 'The destination refuses the call.'],
+    solutions: ['Try the call again later, or with another destination.'],
+  },
+  [ErrorCode.ConnectionTimeout]: {
+    code: 31003,
+    name: 'ConnectionTimeoutError',
+    description: 'The connection timed out.',
+    explanation: 'Raised when the call is not answered, or the media connection is not established, in time.',
+    causes: ['The callee did not answer.', 'A firewall or a NAT blocked the media.'],
+    solutions: ['Try the call again.', 'Check the network, and any firewall between the client and the platform.'],
+  },
+  [ErrorCode.SignalingConnectionClosed]: {
+    code: 31005,
+    name: 'ConnectionError',
+    description: 'The connection to the signaling server closed unexpectedly.',
+    explanation: `${SIGNALLING} Raised when that connection closes before the SDK closed it.`,
+    causes: ['The network dropped.', 'The signaling server restarted or closed the connection.'],
+    solutions: SIGNALLING_SOLUTIONS,
+  },
+  [ErrorCode.TransportError]: {
+    code: 31009,
+    name: 'TransportError',
+    description: 'No transport is available to send or receive messages.',
+    explanation: 'Raised when the SDK has no connection to send on.',
+    causes: ['The network is down.', 'The browser blocked the connection.'],
+    solutions: SIGNALLING_SOLUTIONS,
+  },
+  [ErrorCode.MalformedRequest]: {
+    code: 31100,
+    name: 'MalformedRequestError',
+    description: 'The request was malformed.',
+    explanation: 'Raised for a signaling request the platform could not read.',
+    causes: ['The client sent a request the platform does not recognise.'],
+    solutions: ['Update the SDK.'],
+  },
+  [ErrorCode.MissingParameterArray]: {
+    code: 31101,
+    name: 'MissingParameterArrayError',
+    description: 'The request is missing its parameters.',
+    explanation: 'Raised when a request reaches the platform without the parameters it needs.',
+    causes: ['The client sent an incomplete request.'],
+    solutions: ['Update the SDK.'],
+  },
+  [ErrorCode.AuthorizationTokenMissing]: {
+    code: 31102,
+    name: 'AuthorizationTokenMissingError',
+    description: 'The access token is missing from the request.',
+    explanation: 'Raised when a request reaches the platform with no token.',
+    causes: ['No token was given to the SDK.'],
+    solutions: TOKEN_SOLUTIONS,
+  },
+  [ErrorCode.MaxParameterLengthExceeded]: {
+    code: 31103,
+    name: 'MaxParameterLengthExceededError',
+    description: 'The parameters are too long.',
+    explanation: 'Raised when the parameters given to connect() together exceed 800 bytes.',
+    causes: ['Too much, or too long, data was passed as parameters.'],
+    solutions: ['Pass a short identifier and let the application look the rest up.'],
+  },
+  [ErrorCode.InvalidBridgeToken]: {
+    code: 31104,
+    name: 'InvalidBridgeTokenError',
+    description: 'The call could not be rejoined.',
+    explanation: 'Raised when a call is rejoined with a token that no longer admits it.',
+    causes: ['The call has ended.', 'The token belongs to another call.'],
+    solutions: ['Place the call again.'],
+  },
+  [ErrorCode.InvalidClientName]: {
+    code: 31105,
+    name: 'InvalidClientNameError',
+    description: 'The identity is not valid.',
+    explanation: 'Raised when the token carries an identity that is empty, longer than 121 characters, or has a character other than a letter, a digit or an underscore.',
+    causes: ['The token was minted with an invalid identity.'],
+    solutions: ['Mint the token with an identity of letters, digits and underscores only.'],
+  },
+  [ErrorCode.Authorization]: {
+    code: 31201,
+    name: 'AuthorizationError',
+    description: 'The request was not authorized.',
+    explanation: 'Raised when the platform refuses a request for a reason it does not state more precisely.',
+    causes: ['The token does not grant what the request needs.'],
+    solutions: TOKEN_SOLUTIONS,
+  },
+  [ErrorCode.AccessTokenSignatureValidationFailed]: {
+    code: 31202,
+    name: 'AccessTokenSignatureValidationFailed',
+    description: 'The signature of the access token failed validation.',
+    explanation: 'Raised when the token was not signed with the secret of the key it names, or was changed after it was signed.',
+    causes: ['The token was minted with a wrong secret.', 'The token was altered.'],
+    solutions: TOKEN_SOLUTIONS,
+  },
+  [ErrorCode.NoValidAccount]: {
+    code: 31203,
+    name: 'NoValidAccountError',
+    description: 'The account is not valid.',
+    explanation: 'Raised when the token is for an account that does not exist, is disabled, or does not own the endpoint the client reached.',
+    causes: ['The token was minted for the wrong account.', 'The account is disabled.'],
+    solutions: ['Check the account the token is minted for.'],
+  },
+  [ErrorCode.AccessTokenInvalid]: {
+    code: 31204,
+    name: 'InvalidJWTTokenError',
+    description: 'The access token is not valid.',
+    explanation: 'Raised when the token cannot be read, is not yet valid, or lacks a grant a client needs.',
+    causes: ['The token is not a token this platform issued.', 'The token has no identity grant, or no voice grant.'],
+    solutions: TOKEN_SOLUTIONS,
+  },
+  [ErrorCode.AccessTokenExpired]: {
+    code: 31205,
+    name: 'JWTTokenExpiredError',
+    description: 'The access token has expired.',
+    explanation: 'Raised when the token is past its expiry. The SDK stops trying to register until it is given a new token.',
+    causes: ['The token expired before it was replaced.'],
+    solutions: ['Mint a fresh token and pass it to device.updateToken(), before or after a call rather than during one.'],
+  },
+  [ErrorCode.RateExceeded]: {
+    code: 31206,
+    name: 'RateExceededError',
+    description: 'Too many requests.',
+    explanation: 'Raised when the client sends more requests than it is allowed to in the time.',
+    causes: ['The application is retrying too quickly.'],
+    solutions: ['Slow the requests down, and retry with backoff.'],
+  },
+  [ErrorCode.AccessTokenExpirationTooLong]: {
+    code: 31207,
+    name: 'JWTTokenExpirationTooLongError',
+    description: 'The access token lives too long.',
+    explanation: 'Raised when the token expires more than 24 hours after it was issued.',
+    causes: ['The token was minted with too long a lifetime.'],
+    solutions: ['Mint the token with a lifetime of 24 hours or less, and the shortest that serves.'],
+  },
+  [ErrorCode.MicrophonePermissionDenied]: {
+    code: 31208,
+    name: 'PermissionDeniedError',
+    description: 'The microphone could not be used.',
+    explanation: 'Raised when the browser did not let the SDK use the microphone.',
+    causes: ['The user denied access to the microphone.', 'The page is not served over HTTPS, which a browser requires for the microphone.'],
+    solutions: ['Ask the user to allow the microphone for the page.', 'Serve the page over HTTPS, or from localhost.'],
+  },
+  [ErrorCode.SignalingConnectionError]: {
+    code: 53000,
+    name: 'ConnectionError',
+    description: 'The signaling connection could not be established.',
+    explanation: `${SIGNALLING} Raised when it cannot be opened, or is not answered, in time.`,
+    causes: ['The network is down or blocks the connection.', 'A proxy or a firewall closes secure WebSockets.'],
+    solutions: SIGNALLING_SOLUTIONS,
+  },
+  [ErrorCode.MediaConnectionFailed]: {
+    code: 53405,
+    name: 'ConnectionError',
+    description: 'The media connection failed.',
+    explanation: 'Raised when the audio could not flow, or stopped flowing, between the client and the platform.',
+    causes: ['A firewall or a NAT blocked the media.', 'The network dropped.'],
+    solutions: ['Check the network, and any firewall between the client and the platform.'],
+  },
+};
+
+const invalidState: ErrorDefinition = {
+  code: ErrorCode.UnknownError,
+  name: 'InvalidStateError',
+  description: 'The object was not in a state that allows what was asked of it.',
+  explanation: 'Raised when a method is called on a Device or a Call whose state does not allow it.',
+  causes: ['The method was called too early, too late, or twice.'],
+  solutions: ['Check the state before calling: device.state, or call.status().'],
+};
+
+const invalidArgument: ErrorDefinition = {
+  code: ErrorCode.UnknownError,
+  name: 'InvalidArgumentError',
+  description: 'An argument was not what the method takes.',
+  explanation: 'Raised when a method is called with an argument of the wrong type or value.',
+  causes: ['The argument is missing, of the wrong type, or out of range.'],
+  solutions: ['Check the argument against the method\'s documentation.'],
+};
+
+/**
+ * An error of the SDK, with the shape of 's.
+ */
+export class VoiceMLError extends Error {
+  readonly code: number;
+  readonly description: string;
+  readonly explanation: string;
+  readonly causes: readonly string[];
+  readonly solutions: readonly string[];
+  declare readonly originalError?: unknown | undefined;
+
+  constructor(definition: ErrorDefinition, message?: string, originalError?: unknown) {
+    const text = typeof message === 'string' && message !== '' ? message : definition.explanation;
+
+    super(`${definition.name} (${definition.code}): ${text}`);
+    this.name = definition.name;
+    this.code = definition.code;
+    this.description = definition.description;
+    this.explanation = definition.explanation;
+    this.causes = definition.causes;
+    this.solutions = definition.solutions;
+
+    if (originalError !== undefined) {
+      this.originalError = originalError;
+    }
+  }
+}
+
+/**
+ * A method was called on an object whose state does not allow it.
+ */
+export class InvalidStateError extends VoiceMLError {
+  constructor(message: string) {
+    super(invalidState, message);
+  }
+}
+
+/**
+ * A method was called with an argument it does not take.
+ */
+export class InvalidArgumentError extends VoiceMLError {
+  constructor(message: string) {
+    super(invalidArgument, message);
+  }
+}
+
+/**
+ * Builds the error for a code. A code that is not known gives the general
+ * error, carrying the message, so that a fault the platform reports with a
+ * code this SDK has not seen is still reported and not lost.
+ */
+export function voiceMLError(code: number, message?: string, originalError?: unknown): VoiceMLError {
+  const definition: ErrorDefinition = code in definitions ? definitions[code as KnownErrorCode] : definitions[ErrorCode.UnknownError];
+
+  return new VoiceMLError(definition, message, originalError);
+}
+
+/**
+ * Reports whether error is one of this SDK's.
+ */
+export function isVoiceMLError(error: unknown): error is VoiceMLError {
+  return error instanceof VoiceMLError;
+}
+
+/**
+ * Turns anything a transport or a browser threw into an error of the SDK,
+ * leaving one that already is as it is.
+ */
+export function asVoiceMLError(error: unknown, fallbackCode: number = ErrorCode.UnknownError): VoiceMLError {
+  if (isVoiceMLError(error)) {
+    return error;
+  }
+
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException && PERMISSION_DENIED.includes(error.name)) {
+    return voiceMLError(ErrorCode.MicrophonePermissionDenied, error.message, error);
+  }
+
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
+
+  return voiceMLError(fallbackCode, message, error);
+}

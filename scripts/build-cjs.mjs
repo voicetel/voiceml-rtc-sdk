@@ -78,7 +78,7 @@ for (const file of await collect(outDir, (name) => name.endsWith('.js'))) {
   const renamed = `${file.slice(0, -3)}.cjs`;
   let source = await readFile(file, 'utf8');
 
-  source = source.replace(/(require\((["']))(\.\.?\/[^"']+?)\.js\2\)/g, '$1$3.cjs$2');
+  source = source.replace(/(require\((["']))(\.\.?\/[^"']+?)\.js\2\)/g, '$1$3.cjs$2)');
   source = source.replace(/\/\/# sourceMappingURL=(\S+)\.js\.map$/, '//# sourceMappingURL=$1.cjs.map');
 
   await writeFile(renamed, source);

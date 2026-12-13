@@ -1,0 +1,116 @@
+// The values a call and a device carry, in the terms 's references
+// use. Each set of states is one constant object, and its type is read
+// from it, so the two cannot differ.
+
+/**
+ * The statuses a call passes through, as .Call.State has them.
+ *
+ * - `pending`: the call is incoming and has not been accepted.
+ * - `connecting`: the call was accepted by, or placed from, this device, and its media is being set up.
+ * - `ringing`: the callee has been notified of the call and has not responded.
+ * - `open`: the media of the call is established.
+ * - `reconnecting`: the media connection was lost and a reconnection is under way.
+ * - `closed`: the call is over.
+ */
+export const CallStatus = {
+  Pending: 'pending',
+  Connecting: 'connecting',
+  Ringing: 'ringing',
+  Open: 'open',
+  Reconnecting: 'reconnecting',
+  Closed: 'closed',
+} as const;
+
+export type CallStatus = (typeof CallStatus)[keyof typeof CallStatus];
+
+/**
+ * The ways a call can go, as .Call.CallDirection has them: one
+ * placed from this device, or one placed to it.
+ */
+export const CallDirection = { Incoming: 'INCOMING', Outgoing: 'OUTGOING' } as const;
+
+export type CallDirection = (typeof CallDirection)[keyof typeof CallDirection];
+
+/**
+ * The states of a device, as .Device.State has them.
+ *
+ * - `unregistered`: not registered, and cannot take calls.
+ * - `registering`: registering, to take calls.
+ * - `registered`: registered, and can take calls.
+ * - `destroyed`: destroyed, and can neither place nor take calls.
+ */
+export const DeviceState = {
+  Unregistered: 'unregistered',
+  Registering: 'registering',
+  Registered: 'registered',
+  Destroyed: 'destroyed',
+} as const;
+
+export type DeviceState = (typeof DeviceState)[keyof typeof DeviceState];
+
+/**
+ * A codec by name, as the browser reports it: "opus", "pcmu", "pcma".
+ */
+export type Codec = string;
+
+/**
+ * A message exchanged with the application during a call, in either
+ * direction. `voiceEventSid` identifies the message; the SDK fills it in
+ * on a message it sends or delivers.
+ */
+export interface CallMessage {
+  /** What the application and the client say to each other. A JSON value. */
+  content: unknown;
+  /** The type of `content`: "application/json". */
+  contentType: string;
+  /** The kind of message: "user-defined-message". */
+  messageType: string;
+  /** The identifier of the message, for logging and tracking. */
+  voiceEventSid?: string | undefined;
+}
+
+/**
+ * What the browser reports about the media of a call, once a second.
+ */
+export interface CallSample {
+  timestamp: number;
+  audioInputLevel: number;
+  audioOutputLevel: number;
+  bytesReceived: number;
+  bytesSent: number;
+  packetsLost: number;
+  packetsLostFraction: number;
+  packetsReceived: number;
+  packetsSent: number;
+  codecName: string;
+  jitter: number;
+  mos: number;
+  rtt: number;
+  totals: {
+    bytesReceived: number;
+    bytesSent: number;
+    packetsLost: number;
+    packetsLostFraction: number;
+    packetsReceived: number;
+    packetsSent: number;
+  };
+}
+
+/**
+ * What a quality warning carries: the measure that crossed its threshold,
+ * the values that did, the samples they came from, and the threshold.
+ */
+export interface WarningData {
+  name: string;
+  values: number[];
+  samples: CallSample[];
+  threshold: { name: 'min' | 'max'; value: number };
+}
+
+/**
+ * Whether the caller's identity was verified, for a call that carries the
+ * verification of its caller. Null when the call carries none.
+ */
+export interface CallerInfo {
+  isVerified: boolean;
+}

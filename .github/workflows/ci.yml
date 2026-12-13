@@ -30,6 +30,8 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Test the built package
+        run: npx vitest run tests/package.test.ts
       - name: The package packs only what a consumer needs
         run: |
           npm pack --dry-run --json > pack.json

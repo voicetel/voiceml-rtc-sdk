@@ -1,0 +1,69 @@
+# State machines
+
+`Device` and `Call` hold their state rules independently of any network transport.
+Each table below specifies the legal transitions, the events emitted, and the
+behaviour of every method in every state. Every row is covered by unit tests
+against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`).
+
+## Device
+
+States (`Device.State` / `DeviceState`): `unregistered`, `registering`, `registered`, `destroyed`.
+
+A newly constructed `Device` starts in `unregistered` and opens no signalling channel until `register()` or `connect()` is called.
+
+| Current state | Action / trigger | Next state | Events emitted | Return / error |
+| --- | --- | --- | --- | --- |
+| `unregistered` | `register()` succeeds | `registering` → `registered` | `registering`, then `registered` | resolves |
+| `unregistered` | `register()` fails | `registering` → `unregistered` | `registering`, then `unregistered`, then `error(err)` | resolves (does not reject) |
+| `registering` | `register()` | unchanged | none | rejects `InvalidStateError` |
+| `registered` | `register()` | unchanged | none | rejects `InvalidStateError` |
+| `destroyed` | `register()` | unchanged | none | rejects `InvalidStateError` |
+| `unregistered` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
+| `registering` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
+| `registered` | `unregister()` succeeds | `unregistered` | `unregistered` | resolves |
+| `registered` | `unregister()` fails | unchanged | `error(err)` | resolves (does not reject) |
+| `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
+| `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire` if `registered`) | returns; throws `InvalidArgumentError` on non-string |
+| `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
+| `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules `tokenWillExpire` if `registered` and `tokenRefreshMs` changes) | returns |
+| `destroyed` | `updateOptions(opts)` | unchanged | none | throws `InvalidStateError` |
+| `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
+| `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
+| `destroyed` | `destroy()` | `destroyed` | none | no-op |
+| `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` (stops expiry timer) | — |
+| `registered` | transport `error(31205)` | unchanged | `error(err)` (stops expiry timer until `updateToken`) | — |
+| `registered` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once) | — |
+| non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
+| non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
+| `destroyed` | transport `incoming` | unchanged | none | transport call ignored |
+
+## Call
+
+States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`.
+
+- Incoming calls start in `pending` (`direction: "INCOMING"`).
+- Outgoing calls start in `connecting` (`direction: "OUTGOING"`).
+- A `closed` call is terminal: no further state changes or events are emitted.
+
+| Current state | Action / trigger | Next state | Events emitted | Notes |
+| --- | --- | --- | --- | --- |
+| `pending` | `accept()` | `connecting` | none (awaits media) | `accept(call)` emits once media opens |
+| `pending` | `accept()` media failure | `closed` | `error(err)`, `disconnect(call)` | — |
+| `pending` | `reject()` | `closed` | `reject` | notifies caller |
+| `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
+| `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
+| `pending` | remote cancel | `closed` | `cancel` | — |
+| `connecting` / `ringing` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | ignored once `open` or `closed` |
+| `connecting` / `ringing` | media opens | `open` | `accept(call)` | emitted only on first open |
+| `connecting` / `ringing` / `open` / `reconnecting` | `disconnect()` | `closed` | `disconnect(call)` | — |
+| `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |
+| `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | ignored outside `open` |
+| `reconnecting` | media restored (`reconnected`) | `open` | `reconnected` | does not re-emit `accept` |
+| non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
+| any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
+| non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` or `error(err)` | throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |
+| `closed` | `accept()` / `reject()` / `ignore()` / `disconnect()` / `mute()` | `closed` | none | no-op |
+| `closed` | any transport event | `closed` | none | ignored |

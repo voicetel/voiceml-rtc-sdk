@@ -1,0 +1,66 @@
+// Reading an access token, for what the SDK needs to know about its own
+// credential: when it expires, so that `tokenWillExpire` can be raised in
+// time, and which identity it grants, which is who the device is.
+//
+// A token is read, never trusted: everything it says is checked by the
+// platform when it is presented. Here it only tells the SDK when to ask
+// for a new one.
+
+/**
+ * The claims of a token the SDK reads.
+ */
+export interface TokenClaims {
+  /** When the token expires, in seconds since the epoch. */
+  exp?: number;
+  /** When the token begins to be valid, in seconds since the epoch. */
+  nbf?: number;
+  /** When the token was issued, in seconds since the epoch. */
+  iat?: number;
+  /** The key that signed the token. */
+  iss?: string;
+  /** The account the token is for. */
+  sub?: string;
+  grants?: {
+    /** Who the client is. */
+    identity?: string;
+  };
+}
+
+/**
+ * Decodes the claims of a token. Answers null for anything that is not a
+ * token with a readable payload: the token is the server's to verify, and
+ * an unreadable one here is one the platform will refuse there.
+ */
+export function decodeToken(token: string): TokenClaims | null {
+  const part = token.split('.')[1];
+  if (!part) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(base64UrlDecode(part)) as TokenClaims;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How long a token has left, in milliseconds, or null when it does not say.
+ */
+export function tokenLifetimeLeft(token: string, now: number): number | null {
+  const exp = decodeToken(token)?.exp;
+  if (typeof exp !== 'number' || Number.isNaN(exp)) {
+    return null;
+  }
+
+  return exp * 1000 - now;
+}
+
+function base64UrlDecode(part: string): string {
+  const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+
+  return new TextDecoder().decode(bytes);
+}

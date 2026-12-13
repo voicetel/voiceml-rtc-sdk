@@ -1,0 +1,256 @@
+// A transport with no network, for driving a Device and its Calls through
+// every transition. The tests tell it what happened on "the wire"; the SDK
+// under test decides what that means.
+
+import { Emitter } from '../../src/emitter';
+import { voiceMLError } from '../../src/errors';
+import type {
+  Transport,
+  TransportCall,
+  TransportCallEnd,
+  TransportCallEvents,
+  TransportEvents,
+} from '../../src/transport';
+import type { CallMessage, CallerInfo, Codec } from '../../src/types';
+
+export class FakeTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
+  parameters: Record<string, string> = {};
+  customParameters = new Map<string, string>();
+  codec: Codec | undefined;
+  callerInfo: CallerInfo | null = null;
+
+  // What the SDK asked of this call.
+  accepted = 0;
+  rejected = 0;
+  ignored = 0;
+  disconnected = 0;
+  muted = false;
+  digits: string[] = [];
+  messages: CallMessage[] = [];
+
+  // What the tests make go wrong.
+  acceptError: unknown;
+  sendError: unknown;
+
+  constructor(parameters: Record<string, string> = {}, custom: Record<string, string> = {}) {
+    super();
+    this.parameters = { ...parameters };
+    this.customParameters = new Map(Object.entries(custom));
+  }
+
+  async accept(): Promise<void> {
+    this.accepted += 1;
+    if (this.acceptError !== undefined) {
+      throw this.acceptError;
+    }
+  }
+
+  reject(): void {
+    this.rejected += 1;
+  }
+
+  ignore(): void {
+    this.ignored += 1;
+  }
+
+  disconnect(): void {
+    this.disconnected += 1;
+  }
+
+  mute(shouldMute = true): void {
+    this.muted = shouldMute;
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  async sendDigits(digits: string): Promise<void> {
+    if (this.sendError !== undefined) {
+      throw this.sendError;
+    }
+
+    this.digits.push(digits);
+  }
+
+  async sendMessage(message: CallMessage): Promise<void> {
+    if (this.sendError !== undefined) {
+      throw this.sendError;
+    }
+
+    this.messages.push(message);
+  }
+
+  getLocalStream(): MediaStream | undefined {
+    return undefined;
+  }
+
+  getRemoteStream(): MediaStream | undefined {
+    return undefined;
+  }
+
+  // --- what the far side did ---
+
+  ring(hasEarlyMedia = false): void {
+    this.emit('ringing', hasEarlyMedia);
+  }
+
+  answer(): void {
+    // The platform takes the call as it answers: an outgoing call has no
+    // CallSid until then.
+    this.parameters.CallSid ??= 'CA44444444444444444444444444444444';
+    this.emit('open');
+  }
+
+  end(end: TransportCallEnd): void {
+    this.emit('closed', end);
+  }
+
+  hangUp(error?: ReturnType<typeof voiceMLError>): void {
+    this.emit('closed', { cause: 'hangup', error });
+  }
+
+  cancel(): void {
+    this.emit('closed', { cause: 'cancel' });
+  }
+
+  fail(code: number, message?: string): void {
+    this.emit('error', voiceMLError(code, message));
+  }
+
+  reconnect(): void {
+    this.emit('reconnecting', voiceMLError(53405));
+    this.emit('reconnected');
+  }
+}
+
+export class FakeTransport extends Emitter<TransportEvents> implements Transport {
+  token = '';
+  calls: FakeTransportCall[] = [];
+  registered = false;
+  destroyed = false;
+  registerError: unknown;
+  unregisterError: unknown;
+  // Set by the tests: the registration completes without the transport
+  // announcing it, which the transport is not to do.
+  silentRegistration = false;
+
+  private gate: Promise<void> | undefined;
+
+  updateToken(token: string): void {
+    this.token = token;
+  }
+
+  async register(): Promise<void> {
+    if (this.gate) {
+      await this.gate;
+    }
+
+    if (this.registerError !== undefined) {
+      throw this.registerError;
+    }
+
+    this.registered = true;
+
+    if (!this.silentRegistration) {
+      this.emit('registered');
+    }
+  }
+
+  async unregister(): Promise<void> {
+    if (this.unregisterError !== undefined) {
+      throw this.unregisterError;
+    }
+
+    this.registered = false;
+    this.emit('unregistered');
+  }
+
+  connect(params: Record<string, string>): FakeTransportCall {
+    const call = new FakeTransportCall({}, params);
+
+    this.calls.push(call);
+
+    return call;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+  }
+
+  // --- what the platform did ---
+
+  // Holds the next registration open until the returned function is called.
+  holdRegistration(): () => void {
+    let release = (): void => undefined;
+    this.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    return release;
+  }
+
+  goOffline(): void {
+    this.registered = false;
+    this.emit('unregistered');
+  }
+
+  refuse(code: number, message?: string): void {
+    this.emit('error', voiceMLError(code, message));
+  }
+
+  deliver(parameters: Record<string, string> = {}, custom: Record<string, string> = {}): FakeTransportCall {
+    const call = new FakeTransportCall(parameters, custom);
+
+    this.calls.push(call);
+    this.emit('incoming', call);
+
+    return call;
+  }
+}
+
+/**
+ * A token that expires at exp, for identity: the shape of a real one, with
+ * no signature to check.
+ */
+export function tokenExpiringAt(exp: number, identity = 'alice'): string {
+  const header = { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' };
+  const payload = {
+    iss: 'SK22222222222222222222222222222222',
+    sub: 'AC11111111111111111111111111111111',
+    exp,
+    grants: { identity, voice: { incoming: { allow: true } } },
+  };
+  const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+  return `${part(header)}.${part(payload)}.signature`;
+}
+
+/**
+ * Records every event it is hooked to: each with its arguments, by name,
+ * and all of them in the order they were raised.
+ */
+export function recorder(): {
+  log: Record<string, unknown[][]>;
+  sequence: string[];
+  on: (event: string, ...args: unknown[]) => void;
+} {
+  const log: Record<string, unknown[][]> = {};
+  const sequence: string[] = [];
+
+  return {
+    log,
+    sequence,
+    on: (event, ...args) => {
+      sequence.push(event);
+      (log[event] ??= []).push(args);
+    },
+  };
+}
+
+/**
+ * The tick it takes for a promise the SDK made to settle.
+ */
+export async function settled(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}

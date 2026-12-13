@@ -1,8 +1,245 @@
-import { describe, expect, it } from 'vitest';
-import { VERSION } from '../src/index';
+// Imports the package through its public entry and exercises every exported
+// class, helper, constant and type, so the surface cannot drift unnoticed.
+// Also pins the closed event set at compile time: misspelt event names and
+// mismatched listener signatures fail typecheck.
 
-describe('the package entry', () => {
-  it('exports its version', () => {
+import { describe, expect, it } from 'vitest';
+import {
+  asVoiceMLError,
+  Call,
+  CallDirection,
+  CallStatus,
+  decodeToken,
+  Device,
+  DeviceState,
+  Emitter,
+  ErrorCode,
+  InvalidArgumentError,
+  InvalidStateError,
+  isVoiceMLError,
+  parseLogLevel,
+  VERSION,
+  VoiceMLError,
+  voiceMLError,
+} from '../src/index.js';
+import type {
+  CallerInfo,
+  CallEvents,
+  CallMessage,
+  CallSample,
+  Codec,
+  ConnectOptions,
+  DeviceEvents,
+  DeviceOptions,
+  ErrorDefinition,
+  EventMap,
+  KnownErrorCode,
+  LogLevel,
+  LogLevelName,
+  LogLevelNumber,
+  TokenClaims,
+  Transport,
+  TransportCall,
+  TransportCallEnd,
+  TransportCallEvents,
+  TransportEvents,
+  UpdateDeviceOptions,
+  WarningData,
+} from '../src/index.js';
+import { FakeTransport, tokenExpiringAt } from './helpers/fake-transport.js';
+
+describe('the public API surface', () => {
+  it('exports the version, state constants and error codes', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(Device.version).toBe(VERSION);
+    expect(Device.packageName).toBe('@voicetel/voiceml-rtc-sdk');
+    expect(typeof Device.isSupported).toBe('boolean');
+    expect(Device.State).toBe(DeviceState);
+    expect(Call.State).toBe(CallStatus);
+    expect(Call.CallDirection).toBe(CallDirection);
+
+    const code: KnownErrorCode = ErrorCode.AccessTokenExpired;
+    const err = voiceMLError(code);
+    expect(err).toBeInstanceOf(VoiceMLError);
+    expect(isVoiceMLError(err)).toBe(true);
+    expect(asVoiceMLError(new Error('boom'))).toBeInstanceOf(VoiceMLError);
+    expect(new InvalidArgumentError('bad')).toBeInstanceOf(VoiceMLError);
+    expect(new InvalidStateError('wrong')).toBeInstanceOf(VoiceMLError);
+
+    const level: LogLevel = 1;
+    const name: LogLevelName = parseLogLevel(level);
+    const num: LogLevelNumber = 1;
+    expect(name).toBe('debug');
+    expect(parseLogLevel(num)).toBe('debug');
+  });
+
+  it('runs a Device and Call through every public member', async () => {
+    const token = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
+    const claims: TokenClaims | null = decodeToken(token);
+    expect(claims?.grants?.identity).toBe('alice');
+
+    const transport = new FakeTransport();
+    const options: DeviceOptions = {
+      transport,
+      allowIncomingWhileBusy: false,
+      closeProtection: false,
+      logLevel: 'silent',
+      tokenRefreshMs: 10_000,
+    };
+    const device = new Device(token, options);
+
+    const seen: string[] = [];
+    const onRegistered: DeviceEvents['registered'] = () => {
+      seen.push('registered');
+    };
+    device.on('registered', onRegistered);
+    device.once('registering', () => {
+      seen.push('registering');
+    });
+    device.prependListener('unregistered', () => {
+      seen.push('unregistered');
+    });
+    device.prependOnceListener('destroyed', () => {
+      seen.push('destroyed');
+    });
+    expect(device.eventNames()).toContain('registered');
+    expect(device.listenerCount('registered')).toBe(1);
+    expect(device.listeners('registered')).toHaveLength(1);
+    expect(device.rawListeners('registered')).toHaveLength(1);
+    expect(device.getMaxListeners()).toBeGreaterThan(0);
+    device.setMaxListeners(20);
+    expect(device.getMaxListeners()).toBe(20);
+    device.addListener('error', () => undefined);
+    device.removeListener('error', () => undefined);
+    device.off('registered', onRegistered);
+    device.on('registered', onRegistered);
+
+    expect(device.state).toBe('unregistered');
+    expect(device.token).toBe(token);
+    expect(device.identity).toBeNull();
+    expect(device.isBusy).toBe(false);
+    expect(device.calls).toEqual([]);
+
+    await device.register();
+    expect(device.state).toBe('registered');
+    expect(device.identity).toBe('alice');
+
+    const updated: UpdateDeviceOptions = { allowIncomingWhileBusy: true, logLevel: 'error' };
+    device.updateOptions(updated);
+    device.updateToken(token);
+
+    // Outgoing call
+    const connectOptions: ConnectOptions = { params: { To: '+15550001111' } };
+    const outgoing = await device.connect(connectOptions);
+    expect(outgoing).toBeInstanceOf(Call);
+    expect(outgoing.direction).toBe(CallDirection.Outgoing);
+    expect(outgoing.status()).toBe(CallStatus.Connecting);
+    expect(outgoing.parameters).toEqual({});
+    expect(outgoing.customParameters.get('To')).toBe('+15550001111');
+    expect(outgoing.codec).toBeUndefined();
+    expect(outgoing.callerInfo).toBeNull();
+    expect(outgoing.getLocalStream()).toBeUndefined();
+    expect(outgoing.getRemoteStream()).toBeUndefined();
+
+    const onRinging: CallEvents['ringing'] = () => undefined;
+    outgoing.on('ringing', onRinging);
+    outgoing.off('ringing', onRinging);
+
+    transport.calls[0].ring(false);
+    expect(outgoing.status()).toBe(CallStatus.Ringing);
+    transport.calls[0].answer();
+    expect(outgoing.status()).toBe(CallStatus.Open);
+
+    outgoing.mute(true);
+    expect(outgoing.isMuted()).toBe(true);
+    outgoing.mute(false);
+    expect(outgoing.isMuted()).toBe(false);
+    await outgoing.sendDigits('123#');
+    const message: CallMessage = {
+      content: { hello: 'world' },
+      contentType: 'application/json',
+      messageType: 'user-defined-message',
+    };
+    await outgoing.sendMessage(message);
+
+    // Incoming call while busy (enabled above)
+    let incoming: Call | undefined;
+    device.once('incoming', (call) => {
+      incoming = call;
+    });
+    transport.deliver({ CallSid: 'CA11111111111111111111111111111111' });
+    expect(incoming).toBeInstanceOf(Call);
+    incoming!.ignore();
+    expect(incoming!.status()).toBe(CallStatus.Closed);
+
+    // Another incoming call: reject
+    let rejected: Call | undefined;
+    device.once('incoming', (call) => {
+      rejected = call;
+    });
+    transport.deliver({ CallSid: 'CA22222222222222222222222222222222' });
+    rejected!.reject();
+    expect(rejected!.status()).toBe(CallStatus.Closed);
+
+    // Another incoming call: accept, then end via disconnectAll
+    let accepted: Call | undefined;
+    device.once('incoming', (call) => {
+      accepted = call;
+    });
+    transport.deliver({ CallSid: 'CA33333333333333333333333333333333' });
+    accepted!.accept();
+    device.disconnectAll();
+    expect(outgoing.status()).toBe(CallStatus.Closed);
+    expect(accepted!.status()).toBe(CallStatus.Closed);
+
+    await device.unregister();
+    expect(device.state).toBe('unregistered');
+    device.destroy();
+    expect(device.state).toBe('destroyed');
+    expect(seen).toEqual(['registering', 'registered', 'unregistered', 'destroyed']);
+  });
+
+  it('exposes the typed Emitter directly', () => {
+    interface SampleEvents extends EventMap {
+      ping: (value: number) => void;
+    }
+    const emitter = new Emitter<SampleEvents>();
+    let got = 0;
+    emitter.on('ping', (value) => {
+      got = value;
+    });
+    emitter.emit('ping', 7);
+    emitter.removeAllListeners();
+    expect(got).toBe(7);
   });
 });
+
+// Compile-time checks: never executed at runtime, always verified by `npm run typecheck`.
+export function _compileTimeSurfaceChecks(
+  device: Device,
+  call: Call,
+  transport: Transport,
+  transportCall: TransportCall,
+  def: ErrorDefinition,
+  sample: CallSample,
+  warning: WarningData,
+  caller: CallerInfo,
+  codec: Codec,
+  end: TransportCallEnd,
+  _transportEvents: TransportEvents,
+  _transportCallEvents: TransportCallEvents,
+): void {
+  void [transport, transportCall, def, sample, warning, caller, codec, end, _transportEvents, _transportCallEvents];
+
+  // @ts-expect-error misspelt Device event name must not compile
+  device.on('notAnEvent', () => undefined);
+
+  // @ts-expect-error Device registered event carries no arguments
+  device.on('registered', (_unexpected: string) => undefined);
+
+  // @ts-expect-error misspelt Call event name must not compile
+  call.on('notAnEvent', () => undefined);
+
+  // @ts-expect-error Call ringing event carries a boolean, not a number
+  call.on('ringing', (_wrong: number) => undefined);
+}

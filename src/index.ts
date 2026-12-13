@@ -1,7 +1,35 @@
-// VoiceML RTC SDK.
+// The public surface of the VoiceML RTC SDK.
 //
-// This entry is the package's public surface. Release S1 (the package
-// foundation) exports the version only; the Device and Call types arrive
-// with S1-b and the transport with S2, each through this same file.
+// Device and Call are what an application holds. Everything else here is
+// a type they use, an error they raise, or the seam a transport meets.
 
-export const VERSION = '0.1.0' as const;
+export { Call } from './call.js';
+export type { CallEvents } from './call.js';
+export { Device } from './device.js';
+export type { ConnectOptions, DeviceEvents, DeviceOptions, UpdateDeviceOptions } from './device.js';
+export { Emitter } from './emitter.js';
+export type { EventMap } from './emitter.js';
+export {
+  asVoiceMLError,
+  ErrorCode,
+  InvalidArgumentError,
+  InvalidStateError,
+  isVoiceMLError,
+  VoiceMLError,
+  voiceMLError,
+} from './errors.js';
+export type { ErrorDefinition, KnownErrorCode } from './errors.js';
+export { parseLogLevel } from './logger.js';
+export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
+export { decodeToken } from './token.js';
+export type { TokenClaims } from './token.js';
+export type {
+  Transport,
+  TransportCall,
+  TransportCallEnd,
+  TransportCallEvents,
+  TransportEvents,
+} from './transport.js';
+export { CallDirection, CallStatus, DeviceState } from './types.js';
+export type { CallerInfo, CallMessage, CallSample, Codec, WarningData } from './types.js';
+export { VERSION } from './version.js';

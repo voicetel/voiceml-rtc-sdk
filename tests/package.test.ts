@@ -1,13 +1,16 @@
 // Verifies that the package a consumer installs is complete: after a build,
 // the ESM entry, the CommonJS entry and the type declarations all exist and
-// agree, the CommonJS build is really CommonJS, and its source maps lead
-// back to the repository's source. Skipped when there is no build, so a
-// plain test run stays independent of the build step.
+// agree, both built entries load cleanly in real Node processes (where
+// Vitest's own resolver cannot hide missing extensions), the CommonJS build
+// is really CommonJS, and its source maps lead back to the repository's
+// source. Skipped when there is no build, so a plain test run stays
+// independent of the build step.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -27,13 +30,47 @@ describe('the built package', () => {
   it.skipIf(!built)('answers the same from import and from require', async () => {
     const esm = await import(entry('esm', 'index.js'));
     const cjs = require(entry('cjs', 'index.cjs'));
-    expect(cjs).toEqual({ ...esm, default: cjs.default ?? esm.default });
+    expect(Object.keys(cjs).sort()).toEqual(Object.keys(esm).sort());
     expect(cjs.VERSION).toBe(esm.VERSION);
+    expect(typeof cjs.Device).toBe('function');
+    expect(typeof cjs.Call).toBe('function');
+  });
+
+  it.skipIf(!built)('loads cleanly in native Node ESM and CommonJS processes', () => {
+    const esmUrl = pathToFileURL(entry('esm', 'index.js')).href;
+    const cjsPath = entry('cjs', 'index.cjs');
+
+    const esmOut = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import * as m from ${JSON.stringify(esmUrl)}; console.log(JSON.stringify(Object.keys(m).sort()));`,
+      ],
+      { encoding: 'utf8' },
+    );
+    const cjsOut = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `const m = require(${JSON.stringify(cjsPath)}); console.log(JSON.stringify(Object.keys(m).sort()));`,
+      ],
+      { encoding: 'utf8' },
+    );
+
+    const esmKeys = JSON.parse(esmOut) as string[];
+    const cjsKeys = JSON.parse(cjsOut) as string[];
+
+    expect(esmKeys).toEqual(cjsKeys);
+    expect(esmKeys).toEqual(expect.arrayContaining(['Call', 'Device', 'Emitter', 'ErrorCode', 'VERSION', 'VoiceMLError']));
   });
 
   it.skipIf(!built)('ships type declarations for the entry', () => {
     const declarations = readFileSync(entry('types', 'index.d.ts'), 'utf8');
     expect(declarations).toContain('VERSION');
+    expect(declarations).toContain('Device');
+    expect(declarations).toContain('Call');
+    expect(declarations).toContain('VoiceMLError');
   });
 
   it.skipIf(!built)('compiles the CommonJS build as CommonJS, not as an ES module', () => {
@@ -60,5 +97,39 @@ describe('the built package', () => {
     expect(manifest.files).toEqual(['dist', 'README.md', 'LICENSE']);
     expect(manifest.peerDependencies).toHaveProperty('sip.js');
     expect(manifest.dependencies).toBeUndefined();
+  });
+
+  it('writes explicit .js extensions on every relative import in src/', () => {
+    // Node ESM rejects extensionless relative specifiers, and the CJS build
+    // rewrites `.js` require targets to `.cjs`. Pin the convention directly so
+    // a bare specifier fails with the exact file and line even before a build.
+    const srcDir = resolve(root, 'src');
+    const bare: string[] = [];
+    const relativeSpecifier = /\bfrom\s+(['"])(\.\.?\/[^'"]+)\1/g;
+
+    function scan(dir: string): void {
+      for (const item of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, item.name);
+        if (item.isDirectory()) {
+          scan(full);
+          continue;
+        }
+        if (!item.name.endsWith('.ts')) {
+          continue;
+        }
+        const lines = readFileSync(full, 'utf8').split('\n');
+        lines.forEach((line, index) => {
+          for (const match of line.matchAll(relativeSpecifier)) {
+            const spec = match[2];
+            if (!spec.endsWith('.js')) {
+              bare.push(`${full.slice(root.length + 1)}:${index + 1}: ${spec}`);
+            }
+          }
+        });
+      }
+    }
+
+    scan(srcDir);
+    expect(bare).toEqual([]);
   });
 });

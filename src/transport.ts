@@ -1,0 +1,156 @@
+// The seam between the SDK and the network.
+//
+// A Device and its Calls hold the public surface and the state rules. A
+// Transport is what reaches the platform: it registers the identity of the
+// token, places calls, delivers incoming ones, and carries each call's
+// media. The SDK is written against this interface and takes a transport
+// at construction, so that the rules can be tested without a network and
+// so that another transport can be given.
+//
+// Everything here is what a transport must do. What a transport must not
+// do is raise an event the Device did not ask for: a transport call reports
+// what happened to the call, and the Call decides what that means.
+
+import type { Emitter } from './emitter.js';
+import type { VoiceMLError } from './errors.js';
+import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+
+/**
+ * The events of a transport.
+ */
+export interface TransportEvents {
+  /** The identity is registered: the device can be reached for calls. */
+  registered: () => void;
+  /** The registration is gone: the connection dropped, or the platform ended it. */
+  unregistered: () => void;
+  /** The platform refused a request, or the connection failed. */
+  error: (error: VoiceMLError) => void;
+  /** A call is arriving. */
+  incoming: (call: TransportCall) => void;
+}
+
+/**
+ * A transport: the platform as the SDK sees it.
+ */
+export interface Transport extends Emitter<TransportEvents> {
+  /**
+   * Gives the transport its credential: the access token. Called when the
+   * device is created and whenever its token is updated, before anything
+   * else is asked of the transport.
+   */
+  updateToken(token: string): void;
+
+  /**
+   * Registers the identity of the token so that it can be reached for
+   * calls. Resolves once it is registered; rejects when it cannot be.
+   */
+  register(): Promise<void>;
+
+  /**
+   * Unregisters the identity. Resolves once it is no longer registered.
+   */
+  unregister(): Promise<void>;
+
+  /**
+   * Places a call that runs the application the token grants, passing
+   * params to it. The connection is opened if it is not open: a device
+   * need not be registered to place a call.
+   */
+  connect(params: Record<string, string>): TransportCall;
+
+  /**
+   * Releases everything the transport holds: the calls, the registration
+   * and the connection.
+   */
+  destroy(): void;
+}
+
+/**
+ * How a call ended from the far side.
+ *
+ * - `cancel`: the caller gave up on a call this device had not answered.
+ * - `hangup`: the call ended after it was answered, with the error that
+ *   ended it when one did: declined, busy, not answered, failed.
+ */
+export type TransportCallEnd = { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined };
+
+/**
+ * The events of a transport call.
+ */
+export interface TransportCallEvents {
+  /** The callee is being notified of the call. Early media is there to play when hasEarlyMedia. */
+  ringing: (hasEarlyMedia: boolean) => void;
+  /** The call is answered and its media is established. */
+  open: () => void;
+  /** The call ended from the far side. */
+  closed: (end: TransportCallEnd) => void;
+  /** The transport failed, in a way that does not end the call. */
+  error: (error: VoiceMLError) => void;
+  /** The media connection was lost and is being restored. */
+  reconnecting: (error: VoiceMLError) => void;
+  /** The media connection is back. */
+  reconnected: () => void;
+  /** A quality measure crossed a threshold. */
+  warning: (name: string, data: WarningData) => void;
+  /** A quality measure is back within its threshold. */
+  warningCleared: (name: string) => void;
+  /** A sample of the call's media. */
+  sample: (sample: CallSample) => void;
+  /** The input and output volumes, as fractions of the maximum. */
+  volume: (inputVolume: number, outputVolume: number) => void;
+  /** The audio element playing the remote audio was created. */
+  audio: (audio: HTMLAudioElement) => void;
+  /** A message arrived from the application. */
+  messageReceived: (message: CallMessage) => void;
+}
+
+/**
+ * A call as the transport holds it.
+ */
+export interface TransportCall extends Emitter<TransportCallEvents> {
+  /** The parameters the platform sent with the call: From, CallSid, To, and the rest. */
+  readonly parameters: Record<string, string>;
+
+  /** The parameters the application attached to the call. */
+  readonly customParameters: ReadonlyMap<string, string>;
+
+  /** The codec the media settled on, once it has. */
+  readonly codec: Codec | undefined;
+
+  /** The verification of the caller, when the call carries it. */
+  readonly callerInfo: CallerInfo | null;
+
+  /** Answers an incoming call and sets its media up. Resolves when it is up. */
+  accept(): Promise<void>;
+
+  /** Declines an incoming call, and tells the caller. */
+  reject(): void;
+
+  /** Stops an incoming call locally, without telling the caller. */
+  ignore(): void;
+
+  /** Ends the call. */
+  disconnect(): void;
+
+  /** Mutes or unmutes the audio this device sends. Mutes when not told otherwise. */
+  mute(shouldMute?: boolean): void;
+
+  /** Whether the audio this device sends is muted. */
+  isMuted(): boolean;
+
+  /** Sends digits as DTMF tones: 0 to 9, *, #, and w for a pause of half a second. */
+  sendDigits(digits: string): Promise<void>;
+
+  /**
+   * Sends a message to the application. Resolves once the platform took
+   * it; rejects when it could not be sent. The message carries the
+   * voiceEventSid the Call gave it, which the platform is to quote back.
+   */
+  sendMessage(message: CallMessage): Promise<void>;
+
+  /** The audio this device captures, once there is any. */
+  getLocalStream(): MediaStream | undefined;
+
+  /** The audio this device receives, once there is any. */
+  getRemoteStream(): MediaStream | undefined;
+}

@@ -1,0 +1,544 @@
+// Device: a softphone in a page or an app, as the application holds it.
+//
+// A Device is created with an access token and holds a transport. It
+// registers the identity the token grants, so that it can be reached for
+// calls; it places calls; and it raises an event for each call that
+// arrives. No connection is opened when a Device is created: one is opened
+// by register(), or by the first connect().
+//
+// The Device holds the rules of its own life, which are the behaviour of
+// 's own Device: which state follows which, what each method does in
+// each state, and which event announces each change. The transport
+// underneath reaches the platform and reports what happened there.
+
+import { Call } from './call.js';
+import { Emitter } from './emitter.js';
+import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError } from './errors.js';
+import type { VoiceMLError } from './errors.js';
+import { Logger, parseLogLevel } from './logger.js';
+import type { LogLevel } from './logger.js';
+import { decodeToken, tokenLifetimeLeft } from './token.js';
+import type { Transport, TransportCall } from './transport.js';
+import { DeviceState } from './types.js';
+import type { DeviceState as DeviceStateName } from './types.js';
+import { VERSION } from './version.js';
+
+/**
+ * The events a Device raises.
+ */
+export interface DeviceEvents {
+  /** The device was destroyed: it can no longer place or take calls. */
+  destroyed: () => void;
+  /** The platform refused a request, a connection failed, or a call failed. The call is given when one was involved. */
+  error: (error: VoiceMLError, call?: Call) => void;
+  /** A call is arriving. */
+  incoming: (call: Call) => void;
+  /** The device is registered, and can take calls. */
+  registered: () => void;
+  /** The device is registering. */
+  registering: () => void;
+  /** The token is about to expire: fetch a new one and pass it to updateToken(). */
+  tokenWillExpire: (device: Device) => void;
+  /** The device is no longer registered: it unregistered, or lost its registration. */
+  unregistered: () => void;
+}
+
+/**
+ * What device.connect() takes.
+ */
+export interface ConnectOptions {
+  /**
+   * The parameters the application receives with the call: `To` and
+   * whatever else it reads. Together they may be at most 800 bytes, and
+   * nothing in them is to be trusted: anyone can pass anything.
+   */
+  params?: Record<string, string>;
+}
+
+/**
+ * What a Device is created with.
+ */
+export interface DeviceOptions {
+  /**
+   * Whether an `incoming` event is raised while the device is already on a
+   * call. Default false: the arriving call is ignored here, and goes on
+   * ringing wherever else the identity is registered.
+   */
+  allowIncomingWhileBusy?: boolean;
+
+  /**
+   * Asks the user to confirm leaving or reloading the page while on a
+   * call. `true` uses the SDK's message; a string is the message. Default
+   * false.
+   */
+  closeProtection?: boolean | string;
+
+  /**
+   * How much the SDK logs: a level by name or by number, 0 (trace) to 5
+   * (silent). Default "error".
+   */
+  logLevel?: LogLevel;
+
+  /**
+   * How long before the token expires that `tokenWillExpire` is raised, in
+   * milliseconds. Default 10000.
+   */
+  tokenRefreshMs?: number;
+
+  /**
+   * What carries the device's signalling and its calls' media. The SDK
+   * takes the network through this and nothing else.
+   */
+  transport: Transport;
+}
+
+/**
+ * The options that may be changed after a Device is created.
+ */
+export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport'>;
+
+interface ResolvedOptions {
+  allowIncomingWhileBusy: boolean;
+  tokenRefreshMs: number;
+}
+
+const DEFAULT_TOKEN_REFRESH_MS = 10_000;
+const DEFAULT_CLOSE_PROTECTION_MESSAGE = 'A call is currently in progress. Leaving or reloading the page will end the call.';
+const INVALID_TOKEN_MESSAGE = 'Parameter "token" must be of type "string".';
+
+export class Device extends Emitter<DeviceEvents> {
+  /** The states of a device, as .Device.State has them. */
+  static readonly State = DeviceState;
+
+  /** The name of this package. */
+  static readonly packageName = '@voicetel/voiceml-rtc-sdk';
+
+  /** The version of this package. */
+  static readonly version = VERSION;
+
+  /**
+   * Whether this SDK runs in the current browser: it needs a peer
+   * connection and a microphone.
+   */
+  static get isSupported(): boolean {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+      return false;
+    }
+
+    return typeof window.RTCPeerConnection === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function';
+  }
+
+  private readonly log: Logger;
+  private readonly transport: Transport;
+  private readonly options: ResolvedOptions;
+  private readonly callsList: Call[] = [];
+  private tokenValue: string;
+  private stateValue: DeviceStateName = 'unregistered';
+  private identityValue: string | null = null;
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  private onBeforeUnload: ((event: BeforeUnloadEvent) => void) | undefined;
+
+  constructor(token: string, options: DeviceOptions) {
+    super();
+
+    if (typeof token !== 'string') {
+      throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
+    }
+
+    if (!options || !options.transport) {
+      throw new InvalidArgumentError('A `transport` is required: new Device(token, { transport })');
+    }
+
+    this.tokenValue = token;
+    this.transport = options.transport;
+    this.options = {
+      allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
+      tokenRefreshMs: typeof options.tokenRefreshMs === 'number' && options.tokenRefreshMs >= 0 ? options.tokenRefreshMs : DEFAULT_TOKEN_REFRESH_MS,
+    };
+    this.log = new Logger('Device', parseLogLevel(options.logLevel));
+
+    this.transport.updateToken(token);
+    this.transport.on('registered', () => this.onRegistered());
+    this.transport.on('unregistered', () => this.onUnregistered());
+    this.transport.on('error', (error) => this.onTransportError(error));
+    this.transport.on('incoming', (call) => this.onIncoming(call));
+
+    if (options.closeProtection) {
+      this.armCloseProtection(typeof options.closeProtection === 'string' ? options.closeProtection : DEFAULT_CLOSE_PROTECTION_MESSAGE);
+    }
+  }
+
+  /**
+   * The state of the device: unregistered, registering, registered or
+   * destroyed.
+   */
+  get state(): DeviceStateName {
+    return this.stateValue;
+  }
+
+  /**
+   * The token the device connects with.
+   */
+  get token(): string {
+    return this.tokenValue;
+  }
+
+  /**
+   * The identity the token grants: who the device is. Null until the
+   * device has registered.
+   */
+  get identity(): string | null {
+    return this.identityValue;
+  }
+
+  /**
+   * Whether the device is on a call.
+   */
+  get isBusy(): boolean {
+    return this.activeCall() !== undefined;
+  }
+
+  /**
+   * The calls the device is on. A call leaves the list when it is over.
+   */
+  get calls(): Call[] {
+    return this.callsList.filter((call) => call.status() !== 'closed');
+  }
+
+  /**
+   * Registers the device, so that it can take calls. `registering` is
+   * raised at once and `registered` once the platform has it. A failure is
+   * reported with `error` and leaves the device unregistered; the promise
+   * resolves all the same, so that a caller that does not await it never
+   * sees a rejection.
+   *
+   * Throws unless the device is unregistered. Call it from a user gesture,
+   * such as a click: browsers let only a gesture start the audio a call
+   * plays.
+   */
+  async register(): Promise<void> {
+    if (!this.inState('unregistered')) {
+      throw new InvalidStateError(`Attempt to register when device is in state "${this.stateValue}". Must be "unregistered".`);
+    }
+
+    this.setState('registering');
+
+    try {
+      await this.transport.register();
+    } catch (error) {
+      // The device may have changed state while the transport worked: a
+      // destroyed device is left alone, and one unregistered by the way is
+      // not unregistered again. The state is read through inState, which
+      // keeps the type of the state whole across the await.
+      if (this.inState('destroyed')) {
+        return;
+      }
+
+      if (this.inState('registering')) {
+        this.setState('unregistered');
+      }
+
+      this.emit('error', asVoiceMLError(error));
+
+      return;
+    }
+
+    // A transport that resolves without having reported the registration
+    // has still registered: its promise is the contract.
+    this.onRegistered();
+  }
+
+  /**
+   * Unregisters the device, so that it no longer takes calls. `unregistered`
+   * is raised once the platform has let the registration go. A call in
+   * progress is not ended.
+   *
+   * Throws unless the device is registered.
+   */
+  async unregister(): Promise<void> {
+    if (!this.inState('registered')) {
+      throw new InvalidStateError(`Attempt to unregister when device is in state "${this.stateValue}". Must be "registered".`);
+    }
+
+    try {
+      await this.transport.unregister();
+    } catch (error) {
+      if (!this.inState('destroyed')) {
+        this.emit('error', asVoiceMLError(error));
+      }
+
+      return;
+    }
+
+    this.onUnregistered();
+  }
+
+  /**
+   * Places a call, and resolves at once with it: its status is
+   * `connecting`, and its parameters are empty until the platform has the
+   * call, which is when the call raises `accept`. The device need not be
+   * registered to place a call.
+   *
+   * Throws if the device is destroyed, or is already on a call.
+   */
+  async connect(options: ConnectOptions = {}): Promise<Call> {
+    this.throwIfDestroyed();
+
+    if (this.activeCall()) {
+      throw new InvalidStateError('A Call is already active');
+    }
+
+    const media = this.transport.connect({ ...(options.params ?? {}) });
+    const call = new Call(media, 'OUTGOING', 'connecting');
+
+    this.callsList.push(call);
+
+    return call;
+  }
+
+  /**
+   * Ends every call the device is on.
+   */
+  disconnectAll(): void {
+    for (const call of this.callsList) {
+      call.disconnect();
+    }
+  }
+
+  /**
+   * Destroys the device. Incoming calls that were not answered are
+   * declined, every call is ended, the registration is given up, and
+   * `destroyed` is raised. Then every listener is removed. The device can
+   * neither place nor take calls afterwards.
+   */
+  destroy(): void {
+    for (const call of this.callsList) {
+      call.reject();
+    }
+
+    this.disconnectAll();
+    this.stopExpiryTimer();
+    this.disarmCloseProtection();
+
+    if (this.stateValue === 'registering' || this.stateValue === 'registered') {
+      this.setState('unregistered');
+    }
+
+    this.transport.destroy();
+    this.setState('destroyed');
+    this.callsList.length = 0;
+    this.removeAllListeners();
+  }
+
+  /**
+   * Replaces the token, for one about to expire. Do it before or after a
+   * call rather than during one: the change can cost a moment of audio.
+   *
+   * Throws if the device is destroyed, or the token is not a string.
+   */
+  updateToken(token: string): void {
+    if (this.stateValue === 'destroyed') {
+      throw new InvalidStateError('Attempt to "updateToken" when device is in state "destroyed".');
+    }
+
+    if (typeof token !== 'string') {
+      throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
+    }
+
+    this.tokenValue = token;
+    this.transport.updateToken(token);
+
+    if (this.stateValue === 'registered') {
+      this.identityValue = this.identityOf(token);
+      this.startExpiryTimer();
+    }
+  }
+
+  /**
+   * Updates the device's options without recreating it. Only the options
+   * supplied are changed; omitted options keep their current values.
+   *
+   * Throws if the device is destroyed.
+   */
+  updateOptions(options: UpdateDeviceOptions = {}): void {
+    if (this.stateValue === 'destroyed') {
+      throw new InvalidStateError('Attempt to "updateOptions" when device is in state "destroyed".');
+    }
+
+    if (options.allowIncomingWhileBusy !== undefined) {
+      this.options.allowIncomingWhileBusy = options.allowIncomingWhileBusy === true;
+    }
+
+    if (options.logLevel !== undefined) {
+      this.log.setLevel(parseLogLevel(options.logLevel));
+    }
+
+    if (options.tokenRefreshMs !== undefined) {
+      this.options.tokenRefreshMs =
+        typeof options.tokenRefreshMs === 'number' && options.tokenRefreshMs >= 0
+          ? options.tokenRefreshMs
+          : DEFAULT_TOKEN_REFRESH_MS;
+
+      if (this.stateValue === 'registered') {
+        this.startExpiryTimer();
+      }
+    }
+
+    if (options.closeProtection !== undefined) {
+      this.disarmCloseProtection();
+
+      if (options.closeProtection) {
+        this.armCloseProtection(
+          typeof options.closeProtection === 'string'
+            ? options.closeProtection
+            : DEFAULT_CLOSE_PROTECTION_MESSAGE,
+        );
+      }
+    }
+  }
+
+  private throwIfDestroyed(): void {
+    if (this.stateValue === 'destroyed') {
+      throw new InvalidStateError('Device has been destroyed.');
+    }
+  }
+
+  // Whether the device is in one of these states. A guard through this
+  // method does not narrow the type of the state at the call site, which
+  // matters after an await: the state can have changed by then, and a
+  // direct comparison would be judged against what it was before.
+  private inState(...states: DeviceStateName[]): boolean {
+    return states.includes(this.stateValue);
+  }
+
+  private activeCall(): Call | undefined {
+    return this.callsList.find((call) => call.status() !== 'closed');
+  }
+
+  private setState(state: DeviceStateName): void {
+    if (state === this.stateValue) {
+      return;
+    }
+
+    this.stateValue = state;
+    this.log.debug(`State change: ${state}`);
+    this.emit(state);
+  }
+
+  // --- what the transport reports, and what it means for the device ---
+
+  private onRegistered(): void {
+    if (this.stateValue === 'destroyed') {
+      return;
+    }
+
+    this.identityValue = this.identityOf(this.tokenValue);
+    this.startExpiryTimer();
+    this.setState('registered');
+  }
+
+  // The registration is gone, whether the connection dropped or the
+  // platform ended it. The device is unregistered until the transport
+  // registers it again, which it does on its own.
+  private onUnregistered(): void {
+    if (this.stateValue === 'destroyed') {
+      return;
+    }
+
+    this.stopExpiryTimer();
+    this.setState('unregistered');
+  }
+
+  private onTransportError(error: VoiceMLError): void {
+    // An expired token ends the registration for good: nothing the
+    // transport retries can succeed until a new token is given, so the
+    // expiry notice is not left to fire at a token already gone.
+    if (error.code === ErrorCode.AccessTokenExpired) {
+      this.stopExpiryTimer();
+    }
+
+    this.emit('error', error);
+  }
+
+  private onIncoming(media: TransportCall): void {
+    if (this.stateValue === 'destroyed') {
+      media.ignore();
+
+      return;
+    }
+
+    if (this.activeCall() && !this.options.allowIncomingWhileBusy) {
+      this.log.info('Device busy; ignoring incoming call');
+      media.ignore();
+
+      return;
+    }
+
+    const call = new Call(media, 'INCOMING', 'pending');
+
+    this.callsList.push(call);
+    this.emit('incoming', call);
+  }
+
+  // --- the token's expiry ---
+
+  private identityOf(token: string): string | null {
+    return decodeToken(token)?.grants?.identity ?? null;
+  }
+
+  // `tokenWillExpire` is raised once, tokenRefreshMs before the token
+  // expires. A token that is already within that window, or has expired,
+  // raises nothing: the platform refuses it, and that is reported as an
+  // error.
+  private startExpiryTimer(): void {
+    this.stopExpiryTimer();
+
+    const left = tokenLifetimeLeft(this.tokenValue, Date.now());
+    if (left === null) {
+      return;
+    }
+
+    const remaining = left - this.options.tokenRefreshMs;
+    if (remaining <= 0) {
+      return;
+    }
+
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = undefined;
+      this.emit('tokenWillExpire', this);
+    }, remaining);
+  }
+
+  private stopExpiryTimer(): void {
+    if (this.expiryTimer !== undefined) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
+  }
+
+  // --- leaving the page on a call ---
+
+  private armCloseProtection(message: string): void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+
+    this.onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!this.activeCall()) {
+        return;
+      }
+
+      event.preventDefault();
+      event.returnValue = message;
+    };
+
+    window.addEventListener('beforeunload', this.onBeforeUnload);
+  }
+
+  private disarmCloseProtection(): void {
+    if (this.onBeforeUnload && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('beforeunload', this.onBeforeUnload);
+      this.onBeforeUnload = undefined;
+    }
+  }
+}

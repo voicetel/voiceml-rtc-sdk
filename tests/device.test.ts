@@ -1,0 +1,1055 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import { Call } from '../src/call';
+import { Device } from '../src/device';
+import type { DeviceEvents, DeviceOptions } from '../src/device';
+import { InvalidArgumentError, InvalidStateError, VoiceMLError, voiceMLError } from '../src/errors';
+import { VERSION } from '../src/version';
+import { FakeTransport, recorder, tokenExpiringAt } from './helpers/fake-transport';
+
+const DEVICE_EVENTS = [
+  'destroyed',
+  'error',
+  'incoming',
+  'registered',
+  'registering',
+  'tokenWillExpire',
+  'unregistered',
+] as const satisfies readonly (keyof DeviceEvents)[];
+
+// A fixed instant the tests run at, so that none depends on the day.
+const NOW = 1_800_000_000_000;
+const HOUR = 3_600_000;
+const TOKEN = tokenExpiringAt((NOW + HOUR) / 1000, 'alice');
+const DEFAULT_CLOSE_PROTECTION = 'A call is currently in progress. Leaving or reloading the page will end the call.';
+const ARRIVING = { From: '+15550001111', CallSid: 'CA11111111111111111111111111111111', To: 'client:alice' };
+
+type Made = {
+  device: Device;
+  transport: FakeTransport;
+  /** Every event raised, in order. */
+  events: string[];
+  /** The arguments the index-th raising of an event took. */
+  args: (event: string, index?: number) => unknown[];
+};
+
+function makeDevice(options: Partial<DeviceOptions> = {}, token = TOKEN): Made {
+  const transport = new FakeTransport();
+  const device = new Device(token, { transport, ...options });
+  const { log, sequence, on } = recorder();
+
+  for (const name of DEVICE_EVENTS) {
+    device.on(name, ((...args: unknown[]) => on(name, ...args)) as never);
+  }
+
+  return { device, transport, events: sequence, args: (event, index = 0) => log[event]?.[index] ?? [] };
+}
+
+/** A device that has not registered. */
+function unregistered(): Made {
+  return makeDevice();
+}
+
+/** A device whose registration is in flight, held open until finish is called. */
+function registering(): Made & { pending: Promise<void>; finish: () => void } {
+  const made = makeDevice();
+  const finish = made.transport.holdRegistration();
+
+  return { ...made, pending: made.device.register(), finish };
+}
+
+/**
+ * A device that has registered. The events of registering are cleared: a
+ * test is about what happens from here on.
+ */
+async function registered(options: Partial<DeviceOptions> = {}, token = TOKEN): Promise<Made> {
+  const made = makeDevice(options, token);
+  await made.device.register();
+  made.events.length = 0;
+
+  return made;
+}
+
+/** A device that has been destroyed. */
+function destroyed(): Made {
+  const made = makeDevice();
+  made.device.destroy();
+
+  return made;
+}
+
+/** Has the platform deliver a call, and answers with it and its transport call. */
+function arrive(made: Made): { call: Call; media: ReturnType<FakeTransport['deliver']> } {
+  let raised: Call | undefined;
+
+  made.device.once('incoming', (call) => {
+    raised = call;
+  });
+
+  const media = made.transport.deliver(ARRIVING, { FirstName: 'Jane' });
+
+  return { call: raised as Call, media };
+}
+
+const codeOf = (args: unknown[]): number => (args[0] as VoiceMLError).code;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('a device as it is created', () => {
+  it('is unregistered, and opens nothing: no connection is made until asked', () => {
+    const { device, transport, events } = unregistered();
+
+    expect(device.state).toBe('unregistered');
+    expect(device.isBusy).toBe(false);
+    expect(device.calls).toEqual([]);
+    expect(device.identity).toBeNull();
+    expect(transport.registered).toBe(false);
+    expect(transport.calls).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('holds its token, and gives it to the transport at once', () => {
+    const { device, transport } = unregistered();
+
+    expect(device.token).toBe(TOKEN);
+    expect(transport.token).toBe(TOKEN);
+  });
+
+  it.each([undefined, null, 42, {}])('refuses a token that is not a string: %j', (token) => {
+    expect(() => new Device(token as never, { transport: new FakeTransport() })).toThrow(InvalidArgumentError);
+    expect(() => new Device(token as never, { transport: new FakeTransport() })).toThrow('Parameter "token" must be of type "string".');
+  });
+
+  it('refuses to be made without a transport, and says what is needed', () => {
+    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow(InvalidArgumentError);
+    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow('A `transport` is required: new Device(token, { transport })');
+  });
+});
+
+// The table of a device's life: from each state, what each method does.
+// Every row is the behaviour of 's own Device.
+describe.each([
+  ['unregistered', async (): Promise<Made> => unregistered()],
+  ['registering', async (): Promise<Made> => registering()],
+  ['registered', async (): Promise<Made> => registered()],
+  ['destroyed', async (): Promise<Made> => destroyed()],
+] as const)('a device that is %s', (state, make) => {
+  const isUnregistered = state === 'unregistered';
+  const isRegistered = state === 'registered';
+  const isDestroyed = state === 'destroyed';
+
+  it('is in that state', async () => {
+    expect((await make()).device.state).toBe(state);
+  });
+
+  it(`register(): ${isUnregistered ? 'registers it: registering, then registered' : 'refuses, naming the state'}`, async () => {
+    const { device, transport, events } = await make();
+
+    if (isUnregistered) {
+      await expect(device.register()).resolves.toBeUndefined();
+
+      expect(device.state).toBe('registered');
+      expect(transport.registered).toBe(true);
+      expect(events).toEqual(['registering', 'registered']);
+    } else {
+      await expect(device.register()).rejects.toBeInstanceOf(InvalidStateError);
+      await expect(device.register()).rejects.toThrow(`Attempt to register when device is in state "${state}". Must be "unregistered".`);
+    }
+  });
+
+  it(`unregister(): ${isRegistered ? 'unregisters it' : 'refuses, naming the state'}`, async () => {
+    const { device, transport, events } = await make();
+
+    if (isRegistered) {
+      await expect(device.unregister()).resolves.toBeUndefined();
+
+      expect(device.state).toBe('unregistered');
+      expect(transport.registered).toBe(false);
+      expect(events).toEqual(['unregistered']);
+    } else {
+      await expect(device.unregister()).rejects.toBeInstanceOf(InvalidStateError);
+      await expect(device.unregister()).rejects.toThrow(`Attempt to unregister when device is in state "${state}". Must be "registered".`);
+    }
+  });
+
+  it(`connect(): ${isDestroyed ? 'refuses: the device is destroyed' : 'places a call, whatever state it is in'}`, async () => {
+    const { device, events } = await make();
+
+    // What is asserted is what connect raises, not how the state was reached.
+    events.length = 0;
+
+    if (isDestroyed) {
+      await expect(device.connect()).rejects.toBeInstanceOf(InvalidStateError);
+      await expect(device.connect()).rejects.toThrow('Device has been destroyed.');
+    } else {
+      const call = await device.connect({ params: { To: '+15550001234' } });
+
+      expect(call).toBeInstanceOf(Call);
+      expect(call.direction).toBe('OUTGOING');
+      expect(call.status()).toBe('connecting');
+      expect(call.customParameters.get('To')).toBe('+15550001234');
+      expect(device.state).toBe(state);
+      expect(device.isBusy).toBe(true);
+      expect(device.calls).toEqual([call]);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it(`updateToken(): ${isDestroyed ? 'refuses: the device is destroyed' : 'takes the token'}`, async () => {
+    const { device, transport } = await make();
+    const fresh = tokenExpiringAt((NOW + 2 * HOUR) / 1000, 'alice');
+
+    if (isDestroyed) {
+      expect(() => device.updateToken(fresh)).toThrow(InvalidStateError);
+      expect(() => device.updateToken(fresh)).toThrow('Attempt to "updateToken" when device is in state "destroyed".');
+    } else {
+      device.updateToken(fresh);
+
+      expect(device.token).toBe(fresh);
+      expect(transport.token).toBe(fresh);
+      expect(device.state).toBe(state);
+    }
+  });
+
+  it(`destroy(): ${isDestroyed ? 'raises nothing more' : `destroys it${isUnregistered ? '' : ', raising unregistered first'}`}`, async () => {
+    const { device, transport, events } = await make();
+
+    // What is asserted is what destroy raises, not how the state was reached.
+    events.length = 0;
+
+    device.destroy();
+
+    expect(device.state).toBe('destroyed');
+    expect(transport.destroyed).toBe(true);
+    expect(events).toEqual(isDestroyed ? [] : isUnregistered ? ['destroyed'] : ['unregistered', 'destroyed']);
+  });
+});
+
+describe('register()', () => {
+  it('raises registering at once, with no argument, and before anything is known', () => {
+    const { device, events, args } = registering();
+
+    expect(device.state).toBe('registering');
+    expect(events).toEqual(['registering']);
+    expect(args('registering')).toEqual([]);
+    expect(device.identity).toBeNull();
+  });
+
+  it('raises registered, with no argument, once the transport has it', async () => {
+    const { device, transport, events, args, pending, finish } = registering();
+
+    finish();
+    await pending;
+
+    expect(device.state).toBe('registered');
+    expect(transport.registered).toBe(true);
+    expect(events).toEqual(['registering', 'registered']);
+    expect(args('registered')).toEqual([]);
+  });
+
+  it('is the identity of the token once registered, and null until then', async () => {
+    const { device } = await registered();
+
+    expect(device.identity).toBe('alice');
+  });
+
+  it('takes a transport that resolves without announcing the registration as registered', async () => {
+    const { device, transport, events } = unregistered();
+    transport.silentRegistration = true;
+
+    await device.register();
+
+    expect(device.state).toBe('registered');
+    // The device announces its own change of state, however it learned of it.
+    expect(events).toEqual(['registering', 'registered']);
+  });
+
+  it('reports a failure with error, has the device unregistered by then, and resolves all the same', async () => {
+    const { device, transport, events, args } = unregistered();
+    transport.registerError = new Error('no route to the platform');
+
+    await expect(device.register()).resolves.toBeUndefined();
+
+    expect(device.state).toBe('unregistered');
+    expect(transport.registered).toBe(false);
+    expect(events).toEqual(['registering', 'unregistered', 'error']);
+    expect(codeOf(args('error'))).toBe(31000);
+    expect((args('error')[0] as VoiceMLError).message).toBe('UnknownError (31000): no route to the platform');
+  });
+
+  it('lets the error handler register the device again', async () => {
+    const { device, transport } = unregistered();
+    const seen: string[] = [];
+
+    // A fault that is over by the time the handler runs. One that lasted
+    // would be retried forever by a handler that retries on every error: a
+    // handler is to back off, as it is with any SDK.
+    transport.registerError = voiceMLError(53000);
+    device.on('error', () => {
+      seen.push(device.state);
+      transport.registerError = undefined;
+      void device.register();
+    });
+
+    await device.register();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(seen).toEqual(['unregistered']);
+    expect(device.state).toBe('registered');
+  });
+
+  it('reports a refusal the platform gives by its error', async () => {
+    const { device, transport, args } = unregistered();
+    const refused = voiceMLError(31202, 'signature');
+
+    transport.registerError = refused;
+    await device.register();
+
+    expect(args('error')).toEqual([refused]);
+  });
+
+  it('is not put through when the device was destroyed while the transport worked', async () => {
+    const { device, events, pending, finish, transport } = registering();
+
+    device.destroy();
+    events.length = 0;
+    finish();
+    await pending;
+
+    expect(device.state).toBe('destroyed');
+    expect(events).toEqual([]);
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('raises no failure when the device was destroyed while the transport worked, and it failed', async () => {
+    const { device, events, pending, finish, transport } = registering();
+
+    transport.registerError = new Error('too late');
+    device.destroy();
+    events.length = 0;
+    finish();
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(device.state).toBe('destroyed');
+    expect(events).toEqual([]);
+  });
+});
+
+describe('unregister()', () => {
+  it('reports a failure with error, and leaves the device registered', async () => {
+    const { device, transport, events } = await registered();
+    vi.spyOn(transport, 'unregister').mockRejectedValue(new Error('the platform did not answer'));
+
+    await expect(device.unregister()).resolves.toBeUndefined();
+
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['error']);
+  });
+
+  it('does not end a call in progress', async () => {
+    const { device } = await registered();
+    const call = await device.connect();
+
+    await device.unregister();
+
+    expect(call.status()).toBe('connecting');
+  });
+
+  it('keeps the identity it had', async () => {
+    const { device } = await registered();
+
+    await device.unregister();
+
+    expect(device.identity).toBe('alice');
+  });
+});
+
+describe('the registration dropping', () => {
+  it('has the device unregistered, and registered again when the transport recovers', async () => {
+    const { device, transport, events } = await registered();
+
+    transport.goOffline();
+
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual(['unregistered']);
+
+    transport.registered = true;
+    transport.emit('registered');
+
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['unregistered', 'registered']);
+  });
+
+  it('takes a registration away that was still being set up', () => {
+    const { device, transport, events } = registering();
+
+    transport.goOffline();
+
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual(['registering', 'unregistered']);
+  });
+});
+
+describe('connect()', () => {
+  it('resolves at once with the call connecting, and with no parameters from the platform yet', async () => {
+    const { device } = await registered();
+
+    const call = await device.connect({ params: { To: '+15550001234', agent: 'Smith' } });
+
+    expect(call.parameters).toEqual({});
+    expect([...call.customParameters]).toEqual([
+      ['To', '+15550001234'],
+      ['agent', 'Smith'],
+    ]);
+  });
+
+  it('passes the transport a copy of the parameters', async () => {
+    const { device, transport } = await registered();
+    const params = { To: '+15550001234' };
+
+    await device.connect({ params });
+    params.To = 'changed afterwards';
+
+    expect(transport.calls[0].customParameters.get('To')).toBe('+15550001234');
+  });
+
+  it('places a call without parameters', async () => {
+    const { device } = await registered();
+
+    const call = await device.connect();
+
+    expect(call.customParameters.size).toBe(0);
+  });
+
+  it('refuses a second call while one is active', async () => {
+    const { device, transport } = await registered();
+    await device.connect();
+
+    await expect(device.connect()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(device.connect()).rejects.toThrow('A Call is already active');
+
+    expect(transport.calls).toHaveLength(1);
+  });
+
+  it('refuses a call while an arriving call is still ringing', async () => {
+    const made = await registered();
+
+    arrive(made);
+
+    await expect(made.device.connect()).rejects.toThrow('A Call is already active');
+  });
+
+  it('takes another call once the last is over', async () => {
+    const { device, transport } = await registered();
+    const first = await device.connect();
+
+    first.disconnect();
+
+    expect(device.isBusy).toBe(false);
+    expect(device.calls).toEqual([]);
+
+    const second = await device.connect();
+
+    expect(second).not.toBe(first);
+    expect(device.calls).toEqual([second]);
+    expect(transport.calls).toHaveLength(2);
+  });
+});
+
+describe('a call arriving', () => {
+  it('raises incoming with the call: pending, incoming, carrying what the platform and the application sent', async () => {
+    const made = await registered();
+
+    const { media, call } = arrive(made);
+
+    expect(made.events).toEqual(['incoming']);
+    expect(made.args('incoming')).toEqual([call]);
+    expect(call).toBeInstanceOf(Call);
+    expect(call.direction).toBe('INCOMING');
+    expect(call.status()).toBe('pending');
+    expect(call.parameters).toMatchObject(ARRIVING);
+    expect(call.customParameters.get('FirstName')).toBe('Jane');
+    expect(made.device.isBusy).toBe(true);
+    expect(made.device.calls).toEqual([call]);
+
+    // Answering it is the application's to do: the device leaves it alone.
+    expect(media.accepted).toBe(0);
+    expect(media.ignored).toBe(0);
+    expect(media.rejected).toBe(0);
+  });
+
+  it('is the application\'s to answer: accepting it is no concern of the device', async () => {
+    const made = await registered();
+
+    const { call, media } = arrive(made);
+
+    call.accept();
+
+    expect(made.events).toEqual(['incoming']);
+    expect(call.status()).toBe('connecting');
+    expect(media.accepted).toBe(1);
+    expect(made.device.calls).toEqual([call]);
+  });
+
+  it('is ignored while the device is on a call, and goes on ringing wherever else it may', async () => {
+    const made = await registered();
+    await made.device.connect();
+    made.events.length = 0;
+
+    const { media } = arrive(made);
+
+    expect(made.events).toEqual([]);
+    expect(media.ignored).toBe(1);
+    expect(made.device.calls).toHaveLength(1);
+  });
+
+  it('is raised while the device is on a call when told to', async () => {
+    const made = await registered({ allowIncomingWhileBusy: true });
+    await made.device.connect();
+    made.events.length = 0;
+
+    const { media } = arrive(made);
+
+    expect(made.events).toEqual(['incoming']);
+    expect(made.device.calls).toHaveLength(2);
+    expect(media.ignored).toBe(0);
+  });
+
+  it.each([
+    ['declined', (call: Call): void => call.reject()],
+    ['ignored', (call: Call): void => call.ignore()],
+    ['cancelled by the caller', (_call: Call, media: ReturnType<FakeTransport['deliver']>): void => media.cancel()],
+    // A call that was not answered is not disconnected: it is declined or
+    // ignored. Disconnecting ends a call that was answered.
+    ['answered, then disconnected', (call: Call): void => {
+      call.accept();
+      call.disconnect();
+    }],
+  ] as const)('frees the device once it is %s', async (_, end) => {
+    const made = await registered();
+    const { call, media } = arrive(made);
+
+    (end as (call: Call, media: ReturnType<FakeTransport['deliver']>) => void)(call, media);
+
+    expect(call.status()).toBe('closed');
+    expect(made.device.isBusy).toBe(false);
+    expect(made.device.calls).toEqual([]);
+  });
+
+  it('is ignored by a destroyed device', () => {
+    const made = destroyed();
+    made.events.length = 0;
+
+    const { media } = arrive(made);
+
+    expect(media.ignored).toBe(1);
+  });
+});
+
+describe('disconnectAll()', () => {
+  it('ends every call the device is on', async () => {
+    const made = await registered({ allowIncomingWhileBusy: true });
+    const placed = await made.device.connect();
+    const { call: arrivedCall } = arrive(made);
+    arrivedCall.accept();
+
+    made.device.disconnectAll();
+
+    expect(placed.status()).toBe('closed');
+    expect(arrivedCall.status()).toBe('closed');
+    expect(made.transport.calls.map((call) => call.disconnected)).toEqual([1, 1]);
+    expect(made.device.calls).toEqual([]);
+  });
+
+  it('does not touch a call that was not answered', async () => {
+    const made = await registered();
+
+    const { media } = arrive(made);
+    made.device.disconnectAll();
+
+    expect(media.disconnected).toBe(0);
+  });
+});
+
+describe('destroy()', () => {
+  it('declines the calls not answered, and ends the others, before raising destroyed', async () => {
+    const made = await registered({ allowIncomingWhileBusy: true });
+    const placed = await made.device.connect();
+    const { call: pending } = arrive(made);
+    made.events.length = 0;
+
+    made.device.destroy();
+
+    expect(placed.status()).toBe('closed');
+    expect(pending.status()).toBe('closed');
+    expect(made.transport.calls[0].disconnected).toBe(1);
+    expect(made.transport.calls[1].rejected).toBe(1);
+    expect(made.events).toEqual(['unregistered', 'destroyed']);
+    expect(made.device.calls).toEqual([]);
+  });
+
+  it('removes every listener, and raises nothing afterwards', async () => {
+    const { device, transport, events } = await registered();
+
+    device.destroy();
+    events.length = 0;
+    transport.emit('error', voiceMLError(31005));
+    transport.emit('registered');
+    transport.deliver();
+
+    expect(device.eventNames()).toEqual([]);
+    expect(device.listenerCount('error')).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  it('is over for good: nothing more can be asked of the device', async () => {
+    const { device } = destroyed();
+
+    await expect(device.register()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(device.unregister()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(device.connect()).rejects.toBeInstanceOf(InvalidStateError);
+    expect(() => device.updateToken(TOKEN)).toThrow(InvalidStateError);
+    expect(() => device.updateOptions({})).toThrow(InvalidStateError);
+    expect(device.isBusy).toBe(false);
+    expect(device.calls).toEqual([]);
+  });
+
+  it('destroys nothing twice: a second destroy raises nothing and throws nothing', () => {
+    const { device, transport } = destroyed();
+    const { sequence, on } = recorder();
+
+    device.on('destroyed', (() => on('destroyed')) as never);
+
+    expect(() => device.destroy()).not.toThrow();
+
+    expect(sequence).toEqual([]);
+    expect(transport.destroyed).toBe(true);
+  });
+});
+
+describe('updateToken()', () => {
+  it.each([undefined, null, 42])('refuses a token that is not a string: %j', async (token) => {
+    const { device, transport } = await registered();
+
+    expect(() => device.updateToken(token as never)).toThrow(InvalidArgumentError);
+    expect(() => device.updateToken(token as never)).toThrow('Parameter "token" must be of type "string".');
+    expect(transport.token).toBe(TOKEN);
+  });
+
+  it('is the identity of the new token once registered', async () => {
+    const { device } = await registered();
+
+    device.updateToken(tokenExpiringAt((NOW + HOUR) / 1000, 'bob'));
+
+    expect(device.identity).toBe('bob');
+  });
+
+  it('changes no state', async () => {
+    const { device } = await registered();
+
+    device.updateToken(tokenExpiringAt((NOW + HOUR) / 1000));
+
+    expect(device.state).toBe('registered');
+  });
+});
+
+describe('updateOptions()', () => {
+  it('throws when the device is destroyed', () => {
+    const { device } = destroyed();
+
+    expect(() => device.updateOptions({ allowIncomingWhileBusy: true })).toThrow(InvalidStateError);
+    expect(() => device.updateOptions({ allowIncomingWhileBusy: true })).toThrow(
+      'Attempt to "updateOptions" when device is in state "destroyed".',
+    );
+  });
+
+  it('toggles allowIncomingWhileBusy without recreating the device', async () => {
+    const made = await registered();
+    await made.device.connect();
+    made.events.length = 0;
+
+    made.device.updateOptions({ allowIncomingWhileBusy: true });
+    const first = arrive(made);
+
+    expect(made.events).toEqual(['incoming']);
+    expect(first.media.ignored).toBe(0);
+
+    made.events.length = 0;
+    made.device.updateOptions({ allowIncomingWhileBusy: false });
+    const second = arrive(made);
+
+    expect(made.events).toEqual([]);
+    expect(second.media.ignored).toBe(1);
+  });
+
+  it('reschedules tokenWillExpire when tokenRefreshMs changes while registered', async () => {
+    const { device, events } = await registered({}, tokenExpiringAt(NOW / 1000 + 60));
+
+    device.updateOptions({ tokenRefreshMs: 20_000 });
+    await vi.advanceTimersByTimeAsync(39_999);
+
+    expect(events).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it('changes the log level at runtime', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+    const { device } = await registered();
+
+    expect(debug).not.toHaveBeenCalled();
+
+    device.updateOptions({ logLevel: 'debug' });
+    await device.unregister();
+
+    expect(debug).toHaveBeenCalledWith('[Device] State change: unregistered');
+  });
+
+  it('arms, replaces and disarms closeProtection', async () => {
+    type Listener = (event: { preventDefault: () => void; returnValue: unknown }) => void;
+    const listeners = new Set<Listener>();
+    vi.stubGlobal('window', {
+      addEventListener: (_name: string, handler: Listener): void => {
+        listeners.add(handler);
+      },
+      removeEventListener: (_name: string, handler: Listener): void => {
+        listeners.delete(handler);
+      },
+    });
+
+    const { device } = await registered();
+    await device.connect();
+
+    device.updateOptions({ closeProtection: 'Hold on' });
+    expect(listeners.size).toBe(1);
+
+    const firstEvent = { preventDefault: vi.fn<() => void>(), returnValue: undefined as unknown };
+    for (const listener of listeners) {
+      listener(firstEvent);
+    }
+    expect(firstEvent.returnValue).toBe('Hold on');
+
+    device.updateOptions({ closeProtection: true });
+    expect(listeners.size).toBe(1);
+
+    const secondEvent = { preventDefault: vi.fn<() => void>(), returnValue: undefined as unknown };
+    for (const listener of listeners) {
+      listener(secondEvent);
+    }
+    expect(secondEvent.returnValue).toBe(DEFAULT_CLOSE_PROTECTION);
+
+    device.updateOptions({ closeProtection: false });
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe('tokenWillExpire', () => {
+  const IN_A_MINUTE = tokenExpiringAt(NOW / 1000 + 60);
+
+  it('is raised ten seconds before the token expires, with the device', async () => {
+    const { device, events, args } = await registered({}, IN_A_MINUTE);
+
+    await vi.advanceTimersByTimeAsync(49_999);
+
+    expect(events).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(events).toEqual(['tokenWillExpire']);
+    expect(args('tokenWillExpire')).toEqual([device]);
+  });
+
+  it('is raised once', async () => {
+    const { events } = await registered({}, IN_A_MINUTE);
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it('takes its lead from tokenRefreshMs', async () => {
+    const { events } = await registered({ tokenRefreshMs: 30_000 }, IN_A_MINUTE);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+
+    expect(events).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it.each([5, 0, -5])('is not raised for a token %i seconds from expiring: it is inside the window, or past it', async (seconds) => {
+    const { events } = await registered({}, tokenExpiringAt(NOW / 1000 + seconds));
+
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual([]);
+  });
+
+  it('is not raised for a token that does not say when it expires', async () => {
+    const { events } = await registered({}, 'not-a-token');
+
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual([]);
+  });
+
+  it('counts from the registration, not from the device being created', async () => {
+    const made = unregistered();
+
+    await vi.advanceTimersByTimeAsync(HOUR / 2);
+    await made.device.register();
+    made.events.length = 0;
+    await vi.advanceTimersByTimeAsync(HOUR / 2 - 10_000 - 1);
+
+    expect(made.events).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(made.events).toEqual(['tokenWillExpire']);
+  });
+
+  it('is not raised while the device is not registered', async () => {
+    const { events } = unregistered();
+
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual([]);
+  });
+
+  it('is not raised once the device unregistered', async () => {
+    const { device, events } = await registered();
+
+    await device.unregister();
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual(['unregistered']);
+  });
+
+  it('starts again for a new token', async () => {
+    const { device, events } = await registered();
+    await vi.advanceTimersByTimeAsync(HOUR - 10_000);
+
+    expect(events).toEqual(['tokenWillExpire']);
+
+    // The new token expires two hours from the start and is given at
+    // 59m50s, so its notice is due at 1h59m50s: an hour after it was given.
+    device.updateToken(tokenExpiringAt((NOW + 2 * HOUR) / 1000));
+    events.length = 0;
+    await vi.advanceTimersByTimeAsync(HOUR - 1);
+
+    expect(events).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it('is not left to fire once the platform has said the token expired', async () => {
+    const { transport, events } = await registered();
+
+    transport.refuse(31205);
+    events.length = 0;
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual([]);
+  });
+
+  it('is still raised after another error', async () => {
+    const { transport, events } = await registered();
+
+    transport.refuse(31005);
+    events.length = 0;
+    await vi.advanceTimersByTimeAsync(HOUR - 10_000);
+
+    expect(events).toEqual(['tokenWillExpire']);
+  });
+
+  it('is not raised once the device is destroyed', async () => {
+    const { device, events } = await registered();
+
+    device.destroy();
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(events).toEqual(['unregistered', 'destroyed']);
+  });
+});
+
+describe('error', () => {
+  it('is raised with what the transport reports, and nothing else changes', async () => {
+    const { device, transport, events, args } = await registered();
+    const refused = voiceMLError(31204, 'no voice grant');
+
+    transport.refuse(31204, 'no voice grant');
+
+    expect(events).toEqual(['error']);
+    expect(args('error')).toEqual([refused]);
+    expect(device.state).toBe('registered');
+  });
+
+  it('is not raised for a device that has no listener left', async () => {
+    const { device, transport } = await registered();
+    const heard = vi.fn();
+
+    device.once('error', heard);
+    device.off('error', heard);
+
+    transport.refuse(31005);
+
+    expect(heard).not.toHaveBeenCalled();
+  });
+});
+
+describe('closeProtection', () => {
+  type Listener = (event: { preventDefault: () => void; returnValue: unknown }) => void;
+
+  function stubWindow(): { added: Array<[string, Listener]>; removed: Array<[string, Listener]>; leave: () => { preventDefault: Mock<() => void>; returnValue: unknown } } {
+    const added: Array<[string, Listener]> = [];
+    const removed: Array<[string, Listener]> = [];
+    let listener: Listener | undefined;
+
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, handler: Listener): void => {
+        added.push([name, handler]);
+        listener = handler;
+      },
+      removeEventListener: (name: string, handler: Listener): void => {
+        removed.push([name, handler]);
+      },
+    });
+
+    return {
+      added,
+      removed,
+      leave: () => {
+        const event = { preventDefault: vi.fn<() => void>(), returnValue: undefined as unknown };
+        listener?.(event);
+
+        return event;
+      },
+    };
+  }
+
+  it('is off by default: leaving the page on a call is not questioned', async () => {
+    const window = stubWindow();
+    const { device } = await registered();
+    await device.connect();
+
+    expect(window.added).toEqual([]);
+  });
+
+  it('with true, asks to confirm leaving while on a call, in the SDK\'s words', async () => {
+    const window = stubWindow();
+    const { device } = await registered({ closeProtection: true });
+    await device.connect();
+
+    const event = window.leave();
+
+    expect(window.added.map(([name]) => name)).toEqual(['beforeunload']);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.returnValue).toBe(DEFAULT_CLOSE_PROTECTION);
+  });
+
+  it('with a string, asks in those words', async () => {
+    const window = stubWindow();
+    const { device } = await registered({ closeProtection: 'Stay: the caller is still on the line.' });
+    await device.connect();
+
+    expect(window.leave().returnValue).toBe('Stay: the caller is still on the line.');
+  });
+
+  it('does not ask when there is no call', async () => {
+    const window = stubWindow();
+    await registered({ closeProtection: true });
+
+    const event = window.leave();
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.returnValue).toBeUndefined();
+  });
+
+  it('stops asking once the call is over', async () => {
+    const window = stubWindow();
+    const { device } = await registered({ closeProtection: true });
+    const call = await device.connect();
+
+    call.disconnect();
+
+    expect(window.leave().preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('is taken down when the device is destroyed', async () => {
+    const window = stubWindow();
+    const { device } = await registered({ closeProtection: true });
+
+    device.destroy();
+
+    expect(window.removed.map(([name]) => name)).toEqual(['beforeunload']);
+  });
+});
+
+describe('logging', () => {
+  it('says nothing by default', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+
+    await registered();
+
+    expect(debug).not.toHaveBeenCalled();
+  });
+
+  it('names each change of state at the debug level', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+
+    await registered({ logLevel: 'debug' });
+
+    expect(debug).toHaveBeenCalledWith('[Device] State change: registering');
+    expect(debug).toHaveBeenCalledWith('[Device] State change: registered');
+  });
+});
+
+describe('the statics', () => {
+  it('name the states as  names them', () => {
+    expect(Device.State).toEqual({
+      Unregistered: 'unregistered',
+      Registering: 'registering',
+      Registered: 'registered',
+      Destroyed: 'destroyed',
+    });
+  });
+
+  it('give the package name and the version', () => {
+    expect(Device.packageName).toBe('@voicetel/voiceml-rtc-sdk');
+    expect(Device.version).toBe(VERSION);
+    expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  it('is not supported where there is no browser', () => {
+    expect(Device.isSupported).toBe(false);
+  });
+
+  it('is supported where the browser has a peer connection and a microphone', () => {
+    vi.stubGlobal('window', { RTCPeerConnection: class {} });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async (): Promise<MediaStream> => ({}) as MediaStream } });
+
+    expect(Device.isSupported).toBe(true);
+  });
+
+  it('is not supported where the browser has no microphone', () => {
+    vi.stubGlobal('window', { RTCPeerConnection: class {} });
+    vi.stubGlobal('navigator', {});
+
+    expect(Device.isSupported).toBe(false);
+  });
+});
