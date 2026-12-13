@@ -3,7 +3,9 @@
 `Device` and `Call` hold their state rules independently of any network transport.
 Each table below specifies the legal transitions, the events emitted, and the
 behaviour of every method in every state. Every row is covered by unit tests
-against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`).
+against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`),
+and every row a wire can carry is driven the same way through the real SIP
+transport against the fake registrar (`tests/sip-state-machine.test.ts`).
 
 ## Device
 

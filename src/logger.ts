@@ -4,6 +4,8 @@
 // same: errors only. Every message goes to the browser's console through
 // the method of its level, so that a console can filter by it.
 
+import { redactPushToken } from './push/contact-params.js';
+
 /**
  * A log level: by name, or by number, 0 the most verbose and 5 silent.
  */
@@ -38,7 +40,7 @@ export function parseLogLevel(level: LogLevel | undefined, fallback: LogLevelNam
  * wherever it stands, and so does the whole of an Authorization header.
  */
 export function redact(message: string): string {
-  return message
+  return redactPushToken(message)
     .replace(/^((?:Proxy-)?Authorization:).*$/gim, '$1 [redacted]')
     .replace(/\b(token|response)="[^"]*"/gi, '$1="[redacted]"')
     .replace(/\beyJ[\w-]*\.[\w-]+(?:\.[\w-]*)?/g, '[redacted]');
