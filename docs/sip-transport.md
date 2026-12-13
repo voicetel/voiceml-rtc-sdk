@@ -31,6 +31,7 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 
 - **Codecs**: `createCodecModifier()` orders SDP audio payloads to `['opus', 'pcmu', 'pcma']` by default (keeping `CN` and `telephone-event`), strips unsupported codecs, and sets `useinbandfec=1` on Opus `a=fmtp`.
 - **ICE**: defaults to `stun:stun.l.google.com:19302` (`DEFAULT_ICE_SERVERS`); callers may pass platform TURN/STUN servers via `iceServers`.
+- **ICE recovery**: ICE `disconnected` raises `reconnecting` but is allowed to recover on its own. ICE `failed`, or a signalling socket reconnection with an established dialog, sends one re-INVITE with `sessionDescriptionHandlerOptions.offerOptions.iceRestart: true`; repeated triggers share the same restart. ICE `connected` / `completed` raises `reconnected`. If media does not recover within 10 seconds, the call ends with `MediaConnectionFailed` (53405).
 - **DTMF**: sends digits over RFC 4733 RTP (`SessionDescriptionHandler.sendDtmf`), pausing `dtmfPauseMs` (default 500 ms) on `w`, and falling back to RFC 2976 SIP `INFO` (`application/dtmf-relay`) when RTP DTMF is unavailable.
 - **In-dialog messaging**: `sendMessage()` sends in-dialog SIP `MESSAGE` with JSON `CallMessage` payloads; incoming in-dialog `MESSAGE` requests are accepted and emitted as `messageReceived`.
 
