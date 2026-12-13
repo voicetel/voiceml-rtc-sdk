@@ -136,39 +136,68 @@ export function extractCustomParameters(headers: Record<string, Array<{ raw: str
   return result;
 }
 
+// The headers the platform names a call with, on every INVITE to a client.
+// They are 's, as on a call to any SIP endpoint.
+const CALL_SID_HEADER = 'X-Twilio-CallSid';
+const ACCOUNT_SID_HEADER = 'X-Twilio-AccountSid';
+const VERSTAT_HEADER = 'X-Twilio-VerStat';
+
+/**
+ * A party of a call as  names it: a number as it is, and a client as
+ * `client:<identity>`. The SIP address has the bare identity. An identity of
+ * digits alone cannot be told from a number there, and is taken for one.
+ */
+function partyOf(user: string): string {
+  return /^\+?\d+$/.test(user) || user === 'anonymous' ? user : `client:${user}`;
+}
+
 function extractIncomingParameters(invitation: Invitation): Record<string, string> {
   const req = invitation.request;
   const params: Record<string, string> = {};
 
   const fromUser = req.from?.uri?.user;
   if (fromUser) {
-    params.From = fromUser;
+    params.From = partyOf(fromUser);
   }
 
+  // The call came to this client, so its user is an identity, digits or not.
   const toUser = req.to?.uri?.user;
   if (toUser) {
-    params.To = toUser;
+    params.To = `client:${toUser}`;
   }
 
-  const callSid = readHeader(req, 'X-Call-Sid') ?? req.callId;
-  if (callSid) {
-    params.CallSid = callSid;
-  }
+  readCallHeaders(req, params);
 
-  const accountSid = readHeader(req, 'X-Account-Sid');
-  if (accountSid) {
-    params.AccountSid = accountSid;
+  const stirStatus = readHeader(req, VERSTAT_HEADER);
+  if (stirStatus) {
+    params.StirStatus = stirStatus;
   }
 
   return params;
 }
 
-function extractCallerInfo(invitation: Invitation): CallerInfo | null {
-  const verified = readHeader(invitation.request, 'X-Caller-Verified');
-  if (verified === undefined) {
-    return null;
+// Without its header a call has no CallSid. The SIP Call-ID is not one: an
+// application that looked it up would find nothing.
+function readCallHeaders(
+  source: { getHeader(name: string): string | undefined },
+  params: Record<string, string>,
+): void {
+  const callSid = readHeader(source, CALL_SID_HEADER);
+  if (callSid) {
+    params.CallSid = callSid;
   }
-  return { isVerified: verified.toLowerCase() === 'true' || verified === '1' };
+
+  const accountSid = readHeader(source, ACCOUNT_SID_HEADER);
+  if (accountSid) {
+    params.AccountSid = accountSid;
+  }
+}
+
+function extractCallerInfo(invitation: Invitation): CallerInfo | null {
+  const stirStatus = readHeader(invitation.request, VERSTAT_HEADER);
+
+  // Only full attestation says that the caller may use the number.
+  return stirStatus ? { isVerified: stirStatus === 'TN-Validation-Passed-A' } : null;
 }
 
 function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
@@ -329,30 +358,20 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onProgress: (response) => {
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
-              const callSid = readHeader(response.message, 'X-Call-Sid');
-              if (callSid) {
-                this.parameters.CallSid = callSid;
-              }
+              readCallHeaders(response.message, this.parameters);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
               this.emit('ringing', hasEarlyMedia);
             }
           },
           onAccept: (response) => {
-            const callSid = readHeader(response.message, 'X-Call-Sid') ?? response.message.callId;
-            if (callSid) {
-              this.parameters.CallSid = callSid;
-            }
-            const accountSid = readHeader(response.message, 'X-Account-Sid');
-            if (accountSid) {
-              this.parameters.AccountSid = accountSid;
-            }
+            readCallHeaders(response.message, this.parameters);
             const toUser = response.message.to?.uri?.user;
             if (toUser && !this.parameters.To) {
               this.parameters.To = toUser;
             }
             const fromUser = response.message.from?.uri?.user;
             if (fromUser && !this.parameters.From) {
-              this.parameters.From = fromUser;
+              this.parameters.From = `client:${fromUser}`;
             }
             const negotiated = extractPrimaryCodec(response.message.body);
             if (negotiated) {
