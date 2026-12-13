@@ -177,7 +177,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 ## 🚨 Error Handling
 
-Every transport, authorization, media, and state failure is represented as a `VoiceMLError` (or its subclasses `InvalidStateError` and `InvalidArgumentError`) with -compatible numeric `code`, `description`, `explanation`, `causes`, and `solutions`:
+Every transport, authorization, and media failure is represented as a `VoiceMLError` with -compatible numeric `code`, `description`, `explanation`, `causes`, and `solutions`:
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
@@ -214,6 +214,8 @@ call.on('error', (err: VoiceMLError) => {
   }
 });
 ```
+
+Misuse of the API is different: a call the code should not have made throws, or rejects with, `InvalidStateError`, `InvalidArgumentError` or `NotSupportedError`. As in 's SDK these are plain errors with a `name` and a `message`, no `code`, and no `error` event.
 
 ## 🔁 Migration from `the reference SDK`
 
