@@ -197,6 +197,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
   private readonly extraTransportOptions: Record<string, unknown> | undefined;
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
+  private readonly calls = new Set<SipTransportCall>();
 
   private token = '';
   private currentCredentials: SipCredentials | undefined;
@@ -390,6 +391,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       sdhOptions: this.sdhOptions,
       dtmfPauseMs: this.dtmfPauseMs,
     });
+    this.trackCall(call);
 
     if (this.destroyed) {
       this.failPlacing(call, voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
@@ -400,12 +402,29 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return call;
   }
 
+  private trackCall(call: SipTransportCall): void {
+    this.calls.add(call);
+    call.onTerminated = () => {
+      this.calls.delete(call);
+    };
+  }
+
+  private restartCalls(): void {
+    for (const call of [...this.calls]) {
+      void call.restartIce();
+    }
+  }
+
   destroy(): void {
     if (this.destroyed) {
       return;
     }
 
     this.destroyed = true;
+    for (const call of this.calls) {
+      call.onTerminated = undefined;
+    }
+    this.calls.clear();
     this.wantRegistered = false;
     this.registered = false;
     this.clearReconnectTimer();
@@ -516,6 +535,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
+    const restartCalls = ua.state === sip.UserAgentState.Started && this.calls.size > 0;
     if (!this.startPromise) {
       // start() connects only a user agent that is not started yet. On one
       // whose socket dropped, or whose first connection failed, it returns
@@ -531,6 +551,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     await this.startPromise;
+    if (restartCalls && ua.isConnected()) {
+      this.restartCalls();
+    }
   }
 
   private createUserAgent(sip: SipModule): void {
@@ -808,6 +831,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       sdhOptions: this.sdhOptions,
       dtmfPauseMs: this.dtmfPauseMs,
     });
+    this.trackCall(call);
     this.emit('incoming', call);
   }
 
