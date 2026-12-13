@@ -1,0 +1,438 @@
+// Push wake-up coordinator for mobile applications (Capacitor, PushKit, FCM).
+//
+// Bridges a platform-agnostic PushAdapter into SIP registration lifecycle:
+// 1. Tracks the device's current PushRegistration (RFC 8599 pn-* params) and
+//    notifies the transport whenever the token changes or is revoked.
+// 2. Normalizes incoming FCM / APNs wake and call-ended payloads.
+// 3. Deduplicates concurrent wake pushes for the same SIP Call-ID, triggers
+//    re-registration to receive the parked INVITE, expires stale wakes if no
+//    INVITE arrives before `wakeTimeoutMs`, and flags calls declined or ended
+//    before the INVITE lands so the transport rejects them immediately.
+
+import { Emitter } from '../emitter.js';
+import {
+  applyPushContactParams,
+  normalizePushRegistration,
+  pushRegistrationsEqual,
+} from './contact-params.js';
+import type {
+  PushAdapter,
+  PushCallEndedNotification,
+  PushContactUri,
+  PushIncomingCallNotification,
+  PushNotification,
+  PushRegistration,
+  PushUnsubscribe,
+} from './types.js';
+
+export const DEFAULT_PUSH_WAKE_TIMEOUT_MS = 45_000;
+const ENDED_CALL_RETENTION_MS = 120_000;
+
+export interface PushWakeEvents {
+  /** Emitted when the device push registration changes (new token, rotation, or cleared). */
+  registrationChange: (registration: PushRegistration | null) => void;
+  /** Emitted when an incoming-call wake push arrives (deduplicated per Call-ID). */
+  incomingPush: (notification: PushIncomingCallNotification) => void;
+  /** Emitted when a call-ended push arrives for a previously pushed call. */
+  callEndedPush: (notification: PushCallEndedNotification) => void;
+  /** Emitted when a woken call's SIP INVITE never arrives before `wakeTimeoutMs`. */
+  wakeTimeout: (notification: PushIncomingCallNotification) => void;
+}
+
+export interface PushWakeControllerOptions {
+  /** Platform push adapter (no Capacitor dependency). */
+  adapter: PushAdapter;
+  /** Called when an incoming-call push should wake and re-register the SIP transport. */
+  onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
+  /** Called when the push registration changes after startup (token rotation or opt-out). */
+  onRegistrationChange?: ((registration: PushRegistration | null) => void | Promise<void>) | undefined;
+  /** Called when an adapter or callback raises an error. */
+  onError?: ((error: unknown) => void) | undefined;
+  /** How long to wait for the parked SIP INVITE after a wake push. Defaults to 45000 ms. */
+  wakeTimeoutMs?: number | undefined;
+}
+
+function readStringField(source: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses a raw FCM data map, APNs PushKit payload, or pre-normalized object
+ * into a `PushNotification`. Returns `null` for non-call notifications (such as
+ * `offline_message`) or malformed payloads.
+ */
+export function parsePushNotification(raw: unknown): PushNotification | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+
+  const record = raw as Record<string, unknown>;
+  const rawType = readStringField(record, 'type')?.toLowerCase();
+
+  if (rawType === 'call_ended') {
+    const callId = readStringField(record, 'callId', 'call_id');
+    if (!callId) {
+      return null;
+    }
+    const reason = readStringField(record, 'reason');
+    const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
+    return {
+      type: 'call_ended',
+      callId,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(callerNumber !== undefined ? { callerNumber } : {}),
+    };
+  }
+
+  if (rawType !== undefined && rawType !== 'incoming_call') {
+    return null;
+  }
+
+  const callId = readStringField(record, 'callId', 'call_id');
+  const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
+  const callerName = readStringField(record, 'callerName', 'caller_name');
+  const verStat = readStringField(record, 'verStat', 'verstat');
+
+  // An APNs VoIP payload has no `type` key, so require at least one call field
+  // when `type` is omitted.
+  if (rawType === undefined && !callId && !callerNumber && !callerName) {
+    return null;
+  }
+
+  return {
+    type: 'incoming_call',
+    ...(callId !== undefined ? { callId } : {}),
+    ...(callerNumber !== undefined ? { callerNumber } : {}),
+    ...(callerName !== undefined ? { callerName } : {}),
+    ...(verStat !== undefined ? { verStat } : {}),
+  };
+}
+
+interface PendingWakeEntry {
+  notification: PushIncomingCallNotification;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class PushWakeController extends Emitter<PushWakeEvents> {
+  private readonly adapter: PushAdapter;
+  private readonly onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
+  private readonly onRegistrationChange:
+    | ((registration: PushRegistration | null) => void | Promise<void>)
+    | undefined;
+  private readonly onError: ((error: unknown) => void) | undefined;
+  private readonly wakeTimeoutMs: number;
+
+  private registration: PushRegistration | null = null;
+  private started = false;
+  private destroyed = false;
+  private startPromise: Promise<PushRegistration | null> | undefined;
+  private unsubscribers: PushUnsubscribe[] = [];
+  private readonly pendingByCallId = new Map<string, PendingWakeEntry>();
+  private readonly anonymousWakes = new Set<PendingWakeEntry>();
+  private readonly endedCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(options: PushWakeControllerOptions) {
+    super();
+    this.adapter = options.adapter;
+    this.onWake = options.onWake;
+    this.onRegistrationChange = options.onRegistrationChange;
+    this.onError = options.onError;
+    this.wakeTimeoutMs =
+      typeof options.wakeTimeoutMs === 'number' && options.wakeTimeoutMs > 0
+        ? options.wakeTimeoutMs
+        : DEFAULT_PUSH_WAKE_TIMEOUT_MS;
+  }
+
+  /** Current normalized push registration, or null when push is disabled/unavailable. */
+  get currentRegistration(): PushRegistration | null {
+    return this.registration;
+  }
+
+  /** Snapshot of incoming-call wakes still awaiting a SIP INVITE. */
+  get pendingWakes(): readonly PushIncomingCallNotification[] {
+    const out: PushIncomingCallNotification[] = [];
+    for (const entry of this.pendingByCallId.values()) {
+      out.push(entry.notification);
+    }
+    for (const entry of this.anonymousWakes) {
+      out.push(entry.notification);
+    }
+    return out;
+  }
+
+  /**
+   * Subscribes to the push adapter and resolves the initial registration.
+   * Safe to call multiple times: subsequent calls join the initial startup.
+   */
+  start(): Promise<PushRegistration | null> {
+    if (this.destroyed) {
+      return Promise.resolve(null);
+    }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+
+    this.started = true;
+    this.subscribeAdapter();
+
+    this.startPromise = Promise.resolve()
+      .then(() => this.adapter.getRegistration())
+      .then((raw) => {
+        if (this.destroyed) {
+          return null;
+        }
+        // Only apply the initial registration if a live onTokenChange update
+        // did not already arrive while getRegistration() was in flight.
+        if (this.registration === null && raw !== null && raw !== undefined) {
+          this.registration = normalizePushRegistration(raw);
+        }
+        return this.registration;
+      })
+      .catch((error: unknown) => {
+        this.reportError(error);
+        return this.registration;
+      });
+
+    return this.startPromise;
+  }
+
+  /**
+   * Applies the current push registration's RFC 8599 params onto a SIP Contact URI.
+   */
+  applyToContact(uri: PushContactUri): boolean {
+    return applyPushContactParams(uri, this.registration);
+  }
+
+  /**
+   * Processes a push notification payload (called automatically when the
+   * adapter implements `onNotification`, or manually by applications that
+   * forward push events directly).
+   */
+  handleNotification(raw: unknown): PushNotification | null {
+    if (this.destroyed) {
+      return null;
+    }
+
+    const parsed = parsePushNotification(raw);
+    if (!parsed) {
+      return null;
+    }
+
+    if (parsed.type === 'call_ended') {
+      this.handleCallEnded(parsed);
+      return parsed;
+    }
+
+    this.handleIncomingPush(parsed);
+    return parsed;
+  }
+
+  /**
+   * Records that the user declined an incoming call from push UI before the
+   * parked SIP INVITE arrived. When that INVITE arrives, `noteInviteArrived`
+   * returns `'reject'`.
+   */
+  declinePendingCall(callId: string): void {
+    if (this.destroyed || !callId) {
+      return;
+    }
+    this.clearPendingByCallId(callId);
+    this.markCallEnded(callId);
+  }
+
+  /**
+   * Called when an incoming SIP INVITE arrives with `callId`. Clears any
+   * pending wake timeout for that Call-ID and reports whether the call should
+   * be accepted normally (`'accept'`) or rejected immediately (`'reject'`)
+   * because a `call_ended` push or pre-INVITE decline already closed it.
+   */
+  noteInviteArrived(callId: string | undefined): 'accept' | 'reject' {
+    if (this.destroyed) {
+      return 'reject';
+    }
+
+    if (callId) {
+      this.clearPendingByCallId(callId);
+      if (this.endedCallTimers.has(callId)) {
+        return 'reject';
+      }
+    } else if (this.anonymousWakes.size > 0) {
+      // Match the oldest wake that carried no Call-ID.
+      const first = this.anonymousWakes.values().next().value;
+      if (first) {
+        clearTimeout(first.timer);
+        this.anonymousWakes.delete(first);
+      }
+    }
+
+    return 'accept';
+  }
+
+  /**
+   * Detaches adapter subscriptions and clears all pending timers.
+   */
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+
+    for (const unsubscribe of this.unsubscribers) {
+      try {
+        unsubscribe();
+      } catch {
+        // Ignore cleanup errors from host adapters.
+      }
+    }
+    this.unsubscribers = [];
+
+    for (const entry of this.pendingByCallId.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.pendingByCallId.clear();
+
+    for (const entry of this.anonymousWakes) {
+      clearTimeout(entry.timer);
+    }
+    this.anonymousWakes.clear();
+
+    for (const timer of this.endedCallTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.endedCallTimers.clear();
+
+    this.removeAllListeners();
+  }
+
+  private subscribeAdapter(): void {
+    if (typeof this.adapter.onTokenChange === 'function') {
+      const unsub = this.adapter.onTokenChange((next) => {
+        this.handleTokenChange(next);
+      });
+      if (typeof unsub === 'function') {
+        this.unsubscribers.push(unsub);
+      }
+    }
+
+    if (typeof this.adapter.onNotification === 'function') {
+      const unsub = this.adapter.onNotification((payload) => {
+        this.handleNotification(payload);
+      });
+      if (typeof unsub === 'function') {
+        this.unsubscribers.push(unsub);
+      }
+    }
+  }
+
+  private handleTokenChange(raw: PushRegistration | null): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    let normalized: PushRegistration | null;
+    try {
+      normalized = normalizePushRegistration(raw);
+    } catch (error) {
+      this.reportError(error);
+      return;
+    }
+
+    if (pushRegistrationsEqual(this.registration, normalized)) {
+      return;
+    }
+
+    this.registration = normalized;
+    this.emit('registrationChange', normalized);
+
+    if (this.started && this.onRegistrationChange) {
+      void Promise.resolve()
+        .then(() => this.onRegistrationChange!(normalized))
+        .catch((error: unknown) => this.reportError(error));
+    }
+  }
+
+  private handleIncomingPush(notification: PushIncomingCallNotification): void {
+    const callId = notification.callId;
+    if (callId) {
+      if (this.endedCallTimers.has(callId)) {
+        return;
+      }
+      const existing = this.pendingByCallId.get(callId);
+      if (existing) {
+        // Duplicate wake push for the same parked call: update metadata in
+        // place without triggering a duplicate wake cycle.
+        existing.notification = { ...existing.notification, ...notification };
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        const entry = this.pendingByCallId.get(callId);
+        if (!entry || this.destroyed) {
+          return;
+        }
+        this.pendingByCallId.delete(callId);
+        this.emit('wakeTimeout', entry.notification);
+      }, this.wakeTimeoutMs);
+
+      this.pendingByCallId.set(callId, { notification, timer });
+    } else {
+      const entry: PendingWakeEntry = {
+        notification,
+        timer: setTimeout(() => {
+          if (!this.anonymousWakes.has(entry) || this.destroyed) {
+            return;
+          }
+          this.anonymousWakes.delete(entry);
+          this.emit('wakeTimeout', entry.notification);
+        }, this.wakeTimeoutMs),
+      };
+      this.anonymousWakes.add(entry);
+    }
+
+    this.emit('incomingPush', notification);
+    void Promise.resolve()
+      .then(() => this.onWake(notification))
+      .catch((error: unknown) => this.reportError(error));
+  }
+
+  private handleCallEnded(notification: PushCallEndedNotification): void {
+    this.clearPendingByCallId(notification.callId);
+    this.markCallEnded(notification.callId);
+    this.emit('callEndedPush', notification);
+  }
+
+  private clearPendingByCallId(callId: string): void {
+    const entry = this.pendingByCallId.get(callId);
+    if (!entry) {
+      return;
+    }
+    clearTimeout(entry.timer);
+    this.pendingByCallId.delete(callId);
+  }
+
+  private markCallEnded(callId: string): void {
+    const existing = this.endedCallTimers.get(callId);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      this.endedCallTimers.delete(callId);
+    }, ENDED_CALL_RETENTION_MS);
+    this.endedCallTimers.set(callId, timer);
+  }
+
+  private reportError(error: unknown): void {
+    if (this.onError) {
+      this.onError(error);
+    }
+  }
+}
