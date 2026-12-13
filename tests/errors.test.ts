@@ -4,6 +4,7 @@ import {
   ErrorCode,
   InvalidArgumentError,
   InvalidStateError,
+  NotSupportedError,
   isVoiceMLError,
   VoiceMLError,
   voiceMLError,
@@ -106,16 +107,21 @@ describe('VoiceMLError', () => {
   });
 });
 
-describe('InvalidStateError and InvalidArgumentError', () => {
-  it('are errors of the SDK, named for what went wrong', () => {
-    const state = new InvalidStateError('Attempt to register when device is in state "registered".');
-    const argument = new InvalidArgumentError('Parameter "token" must be of type "string".');
+describe.each([
+  ['InvalidStateError', InvalidStateError],
+  ['InvalidArgumentError', InvalidArgumentError],
+  ['NotSupportedError', NotSupportedError],
+] as const)('%s', (name, Misuse) => {
+  it('is a plain error, as in \'s SDK: its name, its message as it is, and no code', () => {
+    const error = new Misuse('what was wrong');
 
-    expect(isVoiceMLError(state)).toBe(true);
-    expect(isVoiceMLError(argument)).toBe(true);
-    expect(state.name).toBe('InvalidStateError');
-    expect(argument.name).toBe('InvalidArgumentError');
-    expect(state.message).toBe('InvalidStateError (31000): Attempt to register when device is in state "registered".');
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(VoiceMLError);
+    expect(isVoiceMLError(error)).toBe(false);
+    expect(error.name).toBe(name);
+    expect(error.message).toBe('what was wrong');
+    expect(String(error)).toBe(`${name}: what was wrong`);
+    expect('code' in error).toBe(false);
   });
 });
 

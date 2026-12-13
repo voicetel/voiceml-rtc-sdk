@@ -17,6 +17,7 @@ import {
   InvalidArgumentError,
   InvalidStateError,
   isVoiceMLError,
+  NotSupportedError,
   parseLogLevel,
   VERSION,
   VoiceMLError,
@@ -63,8 +64,9 @@ describe('the public API surface', () => {
     expect(err).toBeInstanceOf(VoiceMLError);
     expect(isVoiceMLError(err)).toBe(true);
     expect(asVoiceMLError(new Error('boom'))).toBeInstanceOf(VoiceMLError);
-    expect(new InvalidArgumentError('bad')).toBeInstanceOf(VoiceMLError);
-    expect(new InvalidStateError('wrong')).toBeInstanceOf(VoiceMLError);
+    expect(new InvalidArgumentError('bad').name).toBe('InvalidArgumentError');
+    expect(new InvalidStateError('wrong').name).toBe('InvalidStateError');
+    expect(new NotSupportedError('cannot').name).toBe('NotSupportedError');
 
     const level: LogLevel = 1;
     const name: LogLevelName = parseLogLevel(level);

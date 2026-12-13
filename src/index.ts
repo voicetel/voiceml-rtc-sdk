@@ -15,6 +15,7 @@ export {
   InvalidArgumentError,
   InvalidStateError,
   isVoiceMLError,
+  NotSupportedError,
   VoiceMLError,
   voiceMLError,
 } from './errors.js';

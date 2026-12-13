@@ -293,24 +293,6 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
   },
 };
 
-const invalidState: ErrorDefinition = {
-  code: ErrorCode.UnknownError,
-  name: 'InvalidStateError',
-  description: 'The object was not in a state that allows what was asked of it.',
-  explanation: 'Raised when a method is called on a Device or a Call whose state does not allow it.',
-  causes: ['The method was called too early, too late, or twice.'],
-  solutions: ['Check the state before calling: device.state, or call.status().'],
-};
-
-const invalidArgument: ErrorDefinition = {
-  code: ErrorCode.UnknownError,
-  name: 'InvalidArgumentError',
-  description: 'An argument was not what the method takes.',
-  explanation: 'Raised when a method is called with an argument of the wrong type or value.',
-  causes: ['The argument is missing, of the wrong type, or out of range.'],
-  solutions: ['Check the argument against the method\'s documentation.'],
-};
-
 /**
  * An error of the SDK, with the shape of 's.
  */
@@ -339,22 +321,30 @@ export class VoiceMLError extends Error {
   }
 }
 
+// The three below are faults of the code that calls the SDK, not of a call or
+// a connection. They are thrown, or reject a promise, and no `error` event
+// carries them. As in 's SDK they are plain errors: no code, and the
+// message as it is.
+
 /**
  * A method was called on an object whose state does not allow it.
  */
-export class InvalidStateError extends VoiceMLError {
-  constructor(message: string) {
-    super(invalidState, message);
-  }
+export class InvalidStateError extends Error {
+  override readonly name = 'InvalidStateError';
 }
 
 /**
  * A method was called with an argument it does not take.
  */
-export class InvalidArgumentError extends VoiceMLError {
-  constructor(message: string) {
-    super(invalidArgument, message);
-  }
+export class InvalidArgumentError extends Error {
+  override readonly name = 'InvalidArgumentError';
+}
+
+/**
+ * The browser cannot do what was asked.
+ */
+export class NotSupportedError extends Error {
+  override readonly name = 'NotSupportedError';
 }
 
 /**
@@ -369,7 +359,8 @@ export function voiceMLError(code: number, message?: string, originalError?: unk
 }
 
 /**
- * Reports whether error is one of this SDK's.
+ * Reports whether error is one with a code: what an `error` event carries.
+ * The errors for a misuse of the SDK, such as InvalidStateError, are not.
  */
 export function isVoiceMLError(error: unknown): error is VoiceMLError {
   return error instanceof VoiceMLError;
