@@ -1,0 +1,720 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
+import { ErrorCode, InvalidArgumentError, VoiceMLError } from '../src/errors.js';
+import { DEFAULT_ICE_SERVERS, SipTransport } from '../src/sip/sip-transport.js';
+import type { SipTransportOptions } from '../src/sip/sip-transport.js';
+import {
+  FakeRegistrar,
+  headerOf,
+  parseDigestHeader,
+  verifyDigest,
+} from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
+const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
+const DOMAIN = 'client.vml.voice.tel';
+const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
+
+async function flushMicrotasks(turns = 32): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
+  const registrar = new FakeRegistrar(DOMAIN);
+  const sipOptions: SipTransportOptions = {
+    server: SERVER,
+    domain: DOMAIN,
+    dtmfPauseMs: 25,
+    reconnectMinMs: 100,
+    reconnectMaxMs: 400,
+    transportConstructor: registrar.transportConstructor(),
+    sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+    ...overrides,
+  };
+  const transport = new SipTransport(sipOptions);
+  const device = new Device(token, { transport });
+  return { registrar, transport, device, sipOptions };
+}
+
+const activeDevices: Device[] = [];
+
+function track<T extends { device: Device }>(rig: T): T {
+  activeDevices.push(rig.device);
+  return rig;
+}
+
+afterEach(() => {
+  while (activeDevices.length > 0) {
+    activeDevices.pop()!.destroy();
+  }
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('SipTransport construction and configuration', () => {
+  it('validates server and domain options', () => {
+    expect(() => new SipTransport({ server: '', domain: DOMAIN })).toThrow(InvalidArgumentError);
+    expect(() => new SipTransport({ server: SERVER, domain: '' })).toThrow(InvalidArgumentError);
+  });
+
+  it('opens no socket at Device construction and supports DeviceOptions.sip shorthand', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const device = new Device(TOKEN, {
+      sip: {
+        server: SERVER,
+        domain: DOMAIN,
+        transportConstructor: registrar.transportConstructor(),
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    activeDevices.push(device);
+
+    expect(registrar.connectCount).toBe(0);
+    expect(device.state).toBe('unregistered');
+
+    await device.register();
+    expect(registrar.connectCount).toBe(1);
+    expect(device.state).toBe('registered');
+    expect(device.identity).toBe('alice');
+  });
+
+  it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
+    const rigDefault = track(makeRig());
+    const call1 = await rigDefault.device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call1.status()).toBe('open');
+    expect(rigDefault.registrar.sdhFactoryOptionsSeen[0]).toMatchObject({
+      peerConnectionConfiguration: { iceServers: DEFAULT_ICE_SERVERS },
+    });
+
+    const customIce: RTCIceServer[] = [{ urls: 'turn:turn.voiceml.voicetel.com:3478', username: 'u', credential: 'p' }];
+    const rigCustom = track(makeRig({ iceServers: customIce }));
+    const call2 = await rigCustom.device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call2.status()).toBe('open');
+    expect(rigCustom.registrar.sdhFactoryOptionsSeen[0]).toMatchObject({
+      peerConnectionConfiguration: { iceServers: customIce },
+    });
+  });
+});
+
+describe('SipTransport registration and token digest auth', () => {
+  it('answers 401 challenge with token as digest password and extra token="<JWT>" parameter', async () => {
+    const { device, registrar } = track(makeRig());
+    const events: string[] = [];
+    device.on('registering', () => events.push('registering'));
+    device.on('registered', () => events.push('registered'));
+
+    await device.register();
+
+    expect(events).toEqual(['registering', 'registered']);
+    expect(device.state).toBe('registered');
+    expect(device.identity).toBe('alice');
+
+    const registers = registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER');
+    expect(registers.length).toBe(2);
+    expect(headerOf(registers[0], 'authorization')).toBeUndefined();
+
+    const authHeader = headerOf(registers[1], 'authorization');
+    expect(authHeader).toBeDefined();
+    const digest = parseDigestHeader(authHeader!);
+    expect(digest.username).toBe('alice');
+    expect(digest.realm).toBe(DOMAIN);
+    expect(digest.token).toBe(TOKEN);
+    expect(verifyDigest(digest, 'REGISTER', TOKEN)).toBe(true);
+  });
+
+  it('accepts a custom credentials resolver function', async () => {
+    const { device, registrar } = track(
+      makeRig({
+        credentials: (tok) => ({ identity: 'custom_user', domain: DOMAIN, token: tok }),
+      }),
+    );
+
+    await device.register();
+
+    const authed = registrar.received.find(
+      (m) => !m.isResponse && m.method === 'REGISTER' && headerOf(m, 'authorization') !== undefined,
+    );
+    expect(authed).toBeDefined();
+    const digest = parseDigestHeader(headerOf(authed!, 'authorization')!);
+    expect(digest.username).toBe('custom_user');
+    expect(digest.token).toBe(TOKEN);
+  });
+
+  it('halts retries when registrar rejects with expired token (31205) until updateToken() + register()', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = track(makeRig());
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
+
+    const errors: VoiceMLError[] = [];
+    device.on('error', (err) => errors.push(err));
+
+    await device.register();
+    expect(device.state).toBe('unregistered');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.AccessTokenExpired);
+
+    // Advancing timers must not trigger any further REGISTER attempts while token is expired.
+    const countAfterFail = registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length).toBe(countAfterFail);
+
+    // Supplying a fresh token and registering succeeds.
+    const freshToken = tokenExpiringAt(FUTURE_EXP + 3600, 'alice');
+    registrar.script.registerReject = undefined;
+    device.updateToken(freshToken);
+    await device.register();
+    expect(device.state).toBe('registered');
+
+    const latestAuth = [...registrar.received]
+      .reverse()
+      .find((m) => !m.isResponse && m.method === 'REGISTER' && headerOf(m, 'authorization') !== undefined);
+    expect(parseDigestHeader(headerOf(latestAuth!, 'authorization')!).token).toBe(freshToken);
+  });
+
+  it('re-registers with a refreshed token via updateToken() without dropping an active call', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    const freshToken = tokenExpiringAt(FUTURE_EXP + 7200, 'alice');
+    device.updateToken(freshToken);
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('open');
+    expect(device.state).toBe('registered');
+
+    const authedRegisters = registrar.received.filter(
+      (m) => !m.isResponse && m.method === 'REGISTER' && headerOf(m, 'authorization') !== undefined,
+    );
+    const lastDigest = parseDigestHeader(headerOf(authedRegisters[authedRegisters.length - 1], 'authorization')!);
+    expect(lastDigest.token).toBe(freshToken);
+  });
+
+  it('unregisters cleanly while leaving an active call running', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    await device.unregister();
+
+    expect(device.state).toBe('unregistered');
+    expect(call.status()).toBe('open');
+    const unreg = registrar.received.find(
+      (m) =>
+        !m.isResponse &&
+        m.method === 'REGISTER' &&
+        (headerOf(m, 'expires') === '0' || (headerOf(m, 'contact') ?? '').includes('expires=0')),
+    );
+    expect(unreg).toBeDefined();
+  });
+});
+
+describe('SipTransport outgoing calls', () => {
+  it('places an outgoing call without registering, answers 407 proxy auth with token, passes params and codec-filtered SDP, and opens', async () => {
+    const { device, registrar } = track(makeRig());
+    expect(device.state).toBe('unregistered');
+
+    const call = await device.connect({ params: { To: '+18029886911', LeadId: '42' } });
+    const events: string[] = [];
+    let earlyMediaArg: boolean | undefined;
+    call.on('ringing', (early) => {
+      events.push('ringing');
+      earlyMediaArg = early;
+    });
+    let acceptSnapshot:
+      | { callSid?: string | undefined; accountSid?: string | undefined; codec?: string | undefined }
+      | undefined;
+    call.on('accept', () => {
+      events.push('accept');
+      acceptSnapshot = {
+        callSid: call.parameters.CallSid,
+        accountSid: call.parameters.AccountSid,
+        codec: call.codec,
+      };
+    });
+    call.on('disconnect', () => events.push('disconnect'));
+
+    expect(call.status()).toBe('connecting');
+    expect(call.customParameters.get('To')).toBe('+18029886911');
+    expect(call.customParameters.get('LeadId')).toBe('42');
+
+    await flushMicrotasks();
+
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual(['ringing', 'accept']);
+    expect(earlyMediaArg).toBe(false);
+    expect(call.status()).toBe('open');
+    expect(call.parameters.CallSid).toBe('CA11111111111111111111111111111111');
+    expect(call.parameters.AccountSid).toBe('AC11111111111111111111111111111111');
+    expect(call.codec).toBe('opus');
+    expect(acceptSnapshot).toEqual({
+      callSid: 'CA11111111111111111111111111111111',
+      accountSid: 'AC11111111111111111111111111111111',
+      codec: 'opus',
+    });
+    expect(acceptSnapshot).toEqual({
+      callSid: 'CA11111111111111111111111111111111',
+      accountSid: 'AC11111111111111111111111111111111',
+      codec: 'opus',
+    });
+
+    const invites = registrar.received.filter((m) => !m.isResponse && m.method === 'INVITE');
+    expect(invites.length).toBe(2);
+    const authedInvite = invites[1];
+    const proxyAuth = headerOf(authedInvite, 'proxy-authorization');
+    expect(proxyAuth).toBeDefined();
+    expect(parseDigestHeader(proxyAuth!).token).toBe(TOKEN);
+    expect(verifyDigest(parseDigestHeader(proxyAuth!), 'INVITE', TOKEN)).toBe(true);
+    expect(authedInvite.requestUri).toBe(`sip:+18029886911@${DOMAIN}`);
+    expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual({
+      To: '+18029886911',
+      LeadId: '42',
+    });
+
+    // SDP sent in INVITE was filtered to Opus (with FEC), PCMU, PCMA, CN, telephone-event.
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('useinbandfec=1');
+
+    // Hang up locally -> sends BYE.
+    call.disconnect();
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('closed');
+    expect(events).toEqual(['ringing', 'accept', 'disconnect']);
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'BYE')).toBe(true);
+  });
+
+  it('reports early media on 183 Session Progress and supports CANCEL before answer', async () => {
+    const { device, registrar } = track(makeRig());
+    registrar.script.inviteBehavior = {
+      mode: 'ring-only',
+      ringCode: 183,
+      ringWithSdp: true,
+      callSid: 'CA18300000000000000000000000000000',
+    };
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    let earlySeen: boolean | undefined;
+    call.on('ringing', (hasEarly) => {
+      earlySeen = hasEarly;
+    });
+
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('ringing');
+    expect(earlySeen).toBe(true);
+    expect(call.parameters.CallSid).toBe('CA18300000000000000000000000000000');
+
+    call.disconnect();
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('closed');
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'CANCEL')).toBe(true);
+  });
+
+  it('emits error and disconnect when outgoing INVITE is rejected with 486 Busy Here', async () => {
+    const { device, registrar } = track(makeRig());
+    registrar.script.inviteBehavior = {
+      mode: 'reject',
+      status: 486,
+      reason: 'Busy Here',
+    };
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    const errors: VoiceMLError[] = [];
+    let disconnected = false;
+    call.on('error', (err) => errors.push(err));
+    call.on('disconnect', () => {
+      disconnected = true;
+    });
+
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('closed');
+    expect(disconnected).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.ConnectionDeclined);
+  });
+
+  it('closes an open outgoing call when the far side sends BYE', async () => {
+    const { device, registrar } = track(makeRig());
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    let disconnected = false;
+    call.on('disconnect', () => {
+      disconnected = true;
+    });
+
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    registrar.sendRemoteBye('outgoing');
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('closed');
+    expect(disconnected).toBe(true);
+  });
+});
+
+describe('SipTransport incoming calls and re-INVITE', () => {
+  it('delivers an incoming INVITE, extracts headers, answers with filtered SDP, and handles mid-call re-INVITE', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    let incomingCall: Call | undefined;
+    device.on('incoming', (call) => {
+      incomingCall = call;
+    });
+
+    registrar.sendIncomingInvite({
+      from: '+16313530000',
+      to: 'alice',
+      callSid: 'CA77777777777777777777777777777777',
+      accountSid: 'AC11111111111111111111111111111111',
+      customParams: { FirstName: 'Jane', Ticket: '900' },
+      callerVerified: true,
+    });
+    await flushMicrotasks();
+
+    expect(incomingCall).toBeDefined();
+    const call = incomingCall!;
+    expect(call.direction).toBe('INCOMING');
+    expect(call.status()).toBe('pending');
+    expect(call.parameters.CallSid).toBe('CA77777777777777777777777777777777');
+    expect(call.parameters.From).toBe('+16313530000');
+    expect(call.customParameters.get('FirstName')).toBe('Jane');
+    expect(call.customParameters.get('Ticket')).toBe('900');
+    expect(call.callerInfo).toEqual({ isVerified: true });
+    expect(call.codec).toBe('opus');
+
+    let acceptCount = 0;
+    call.on('accept', () => {
+      acceptCount += 1;
+    });
+
+    call.accept();
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('open');
+    expect(acceptCount).toBe(1);
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+
+    registrar.sendRemoteBye('incoming');
+    await flushMicrotasks();
+    expect(call.status()).toBe('closed');
+  });
+
+  it('handles mid-call re-INVITE on an established call without re-emitting accept', async () => {
+    const { device, registrar } = track(makeRig());
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    let acceptCount = 0;
+    call.on('accept', () => {
+      acceptCount += 1;
+    });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    expect(acceptCount).toBe(1);
+
+    registrar.sendRemoteReInvite();
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('open');
+    expect(acceptCount).toBe(1);
+    expect(registrar.sdhs[0].localDescriptions.length).toBe(2);
+  });
+
+  it('rejects an incoming call with SIP 486', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    let incomingCall: Call | undefined;
+    device.on('incoming', (call) => {
+      incomingCall = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA10101010101010101010101010101010' });
+    await flushMicrotasks();
+
+    let rejected = false;
+    incomingCall!.on('reject', () => {
+      rejected = true;
+    });
+
+    incomingCall!.reject();
+    await flushMicrotasks();
+
+    expect(rejected).toBe(true);
+    expect(incomingCall!.status()).toBe('closed');
+    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+  });
+
+  it('ignores an incoming call locally without sending any final SIP rejection', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    let incomingCall: Call | undefined;
+    device.on('incoming', (call) => {
+      incomingCall = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA20202020202020202020202020202020' });
+    await flushMicrotasks();
+
+    incomingCall!.ignore();
+    await flushMicrotasks();
+
+    expect(incomingCall!.status()).toBe('closed');
+    expect(registrar.received.some((m) => m.isResponse && (m.statusCode ?? 0) >= 400)).toBe(false);
+  });
+
+  it('emits cancel when the caller cancels an unanswered incoming call', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+
+    let incomingCall: Call | undefined;
+    device.on('incoming', (call) => {
+      incomingCall = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA30303030303030303030303030303030' });
+    await flushMicrotasks();
+
+    let cancelled = false;
+    incomingCall!.on('cancel', () => {
+      cancelled = true;
+    });
+
+    registrar.sendIncomingCancel();
+    await flushMicrotasks();
+
+    expect(cancelled).toBe(true);
+    expect(incomingCall!.status()).toBe('closed');
+  });
+});
+
+describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnection', () => {
+  it('mutes and unmutes local audio tracks', async () => {
+    const { device, registrar } = track(makeRig());
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+
+    const sdh = registrar.sdhs[0];
+    expect(call.getLocalStream()).toBe(sdh.localMediaStream);
+    expect(call.getRemoteStream()).toBe(sdh.remoteMediaStream);
+    expect(sdh.audioTrack.enabled).toBe(true);
+
+    call.mute(true);
+    expect(call.isMuted()).toBe(true);
+    expect(sdh.audioTrack.enabled).toBe(false);
+
+    call.mute(false);
+    expect(call.isMuted()).toBe(false);
+    expect(sdh.audioTrack.enabled).toBe(true);
+  });
+
+  it('sends DTMF via RFC 4733 RTP when supported, honoring w pauses', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = track(makeRig({ dtmfPauseMs: 500 }));
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+
+    const sending = call.sendDigits('12w3#');
+    await flushMicrotasks();
+
+    expect(registrar.sdhs[0].dtmfSent).toEqual(['1', '2']);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await sending;
+
+    expect(registrar.sdhs[0].dtmfSent).toEqual(['1', '2', '3', '#']);
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'INFO')).toBe(false);
+  });
+
+  it('falls back to SIP INFO application/dtmf-relay when RTP DTMF is unavailable', async () => {
+    const { device, registrar } = track(makeRig());
+    registrar.allowRtpDtmf = false;
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+
+    await call.sendDigits('4*');
+
+    const infos = registrar.received.filter((m) => !m.isResponse && m.method === 'INFO');
+    expect(infos).toHaveLength(2);
+    expect(headerOf(infos[0], 'content-type')).toBe('application/dtmf-relay');
+    expect(infos[0].body).toBe('Signal=4\r\nDuration=100');
+    expect(infos[1].body).toBe('Signal=*\r\nDuration=100');
+  });
+
+  it('exchanges CallMessages over in-dialog SIP MESSAGE in both directions', async () => {
+    const { device, registrar } = track(makeRig());
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+
+    const sentEvents: unknown[] = [];
+    const receivedEvents: unknown[] = [];
+    call.on('messageSent', (m) => sentEvents.push(m));
+    call.on('messageReceived', (m) => receivedEvents.push(m));
+
+    await call.sendMessage({
+      content: { step: 'confirm' },
+      contentType: 'application/json',
+      messageType: 'user-defined-message',
+    });
+
+    expect(sentEvents).toHaveLength(1);
+    const outMsg = registrar.received.find((m) => !m.isResponse && m.method === 'MESSAGE');
+    expect(outMsg).toBeDefined();
+    const outPayload = JSON.parse(outMsg!.body) as Record<string, unknown>;
+    expect(outPayload.content).toEqual({ step: 'confirm' });
+    expect(typeof outPayload.voiceEventSid).toBe('string');
+
+    registrar.sendRemoteMessage({
+      content: { ack: true },
+      contentType: 'application/json',
+      messageType: 'user-defined-message',
+      voiceEventSid: 'KX11111111111111111111111111111111',
+    });
+    await flushMicrotasks();
+
+    expect(receivedEvents).toEqual([
+      {
+        content: { ack: true },
+        contentType: 'application/json',
+        messageType: 'user-defined-message',
+        voiceEventSid: 'KX11111111111111111111111111111111',
+      },
+    ]);
+  });
+
+  it('emits reconnecting and reconnected when ICE drops and recovers', async () => {
+    const { device, registrar } = track(makeRig());
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+
+    const states: string[] = [];
+    call.on('reconnecting', (err) => states.push(`reconnecting:${err.code}`));
+    call.on('reconnected', () => states.push('reconnected'));
+
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
+    expect(call.status()).toBe('reconnecting');
+
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
+    expect(call.status()).toBe('open');
+    expect(states).toEqual([`reconnecting:${ErrorCode.MediaConnectionFailed}`, 'reconnected']);
+  });
+});
+
+describe('SipTransport reconnection and wake recovery', () => {
+  it('reconnects and re-registers with exponential backoff after a dropped socket while keeping an open call', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = track(makeRig({ reconnectMinMs: 100, reconnectMaxMs: 400 }));
+    await device.register();
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    const deviceEvents: string[] = [];
+    device.on('unregistered', () => deviceEvents.push('unregistered'));
+    device.on('registered', () => deviceEvents.push('registered'));
+    device.on('error', (err) => deviceEvents.push(`error:${err.code}`));
+
+    // First reconnect attempt fails, second succeeds -> proves backoff progression (100ms then 200ms).
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.dropConnection('socket reset');
+    await flushMicrotasks();
+
+    expect(device.state).toBe('unregistered');
+    expect(call.status()).toBe('open');
+    expect(deviceEvents).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`]);
+
+    // First retry at 100 ms fails.
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(device.state).toBe('unregistered');
+    expect(registrar.connectCount).toBe(2);
+
+    // Clear fault so second retry succeeds at 200 ms.
+    registrar.script.connectError = undefined;
+    await vi.advanceTimersByTimeAsync(199);
+    await flushMicrotasks();
+    expect(registrar.connectCount).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+
+    expect(registrar.connectCount).toBe(3);
+    expect(device.state).toBe('registered');
+    expect(call.status()).toBe('open');
+  });
+
+  it('reconnects immediately when the browser comes back online or wakes from sleep', async () => {
+    vi.useFakeTimers();
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const fakeDoc = {
+      visibilityState: 'hidden',
+      addEventListener: (name: string, fn: () => void) => {
+        if (!docListeners.has(name)) docListeners.set(name, new Set());
+        docListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: () => void) => {
+        docListeners.get(name)?.delete(fn);
+      },
+    };
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, fn: () => void) => {
+        if (!windowListeners.has(name)) windowListeners.set(name, new Set());
+        windowListeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: () => void) => {
+        windowListeners.get(name)?.delete(fn);
+      },
+    });
+    vi.stubGlobal('document', fakeDoc);
+
+    const { device, registrar } = track(makeRig({ reconnectMinMs: 60_000 }));
+    await device.register();
+
+    // Drop connection; backoff timer is 60s away, but online event wakes it immediately.
+    registrar.dropConnection('offline');
+    await flushMicrotasks();
+    expect(device.state).toBe('unregistered');
+
+    for (const fn of windowListeners.get('online') ?? []) {
+      fn();
+    }
+    await flushMicrotasks();
+    expect(device.state).toBe('registered');
+
+    // Drop again and wake via visibilitychange -> visible.
+    registrar.dropConnection('sleep');
+    await flushMicrotasks();
+    expect(device.state).toBe('unregistered');
+
+    fakeDoc.visibilityState = 'visible';
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    await flushMicrotasks();
+    expect(device.state).toBe('registered');
+
+    // Destroy cleans up all browser listeners.
+    device.destroy();
+    expect(windowListeners.get('online')?.size ?? 0).toBe(0);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+  });
+});

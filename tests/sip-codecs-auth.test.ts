@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { Core } from 'sip.js';
+import { ErrorCode } from '../src/errors.js';
+import {
+  mapSipResponseError,
+  resolveTokenCredentials,
+  TokenDigestAuthentication,
+} from '../src/sip/auth.js';
+import { createCodecModifier, DEFAULT_CODEC_PREFERENCES } from '../src/sip/codecs.js';
+import { encodeParamHeaders, extractCustomParameters } from '../src/sip/sip-call.js';
+import { parseDigestHeader, SAMPLE_OFFER_SDP, verifyDigest } from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+describe('createCodecModifier()', () => {
+  it('orders Opus, PCMU, PCMA, CN, telephone-event and strips unsupported codecs', async () => {
+    const modify = createCodecModifier(DEFAULT_CODEC_PREFERENCES);
+    const result = await modify({ type: 'offer', sdp: SAMPLE_OFFER_SDP });
+    const sdp = result.sdp ?? '';
+
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+    expect(sdp).not.toContain('ISAC');
+    expect(sdp).not.toContain('G722');
+    expect(sdp).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
+  });
+
+  it('respects custom preference order and replaces existing useinbandfec=0', async () => {
+    const input = SAMPLE_OFFER_SDP.replace('a=fmtp:111 minptime=10', 'a=fmtp:111 minptime=10;useinbandfec=0');
+    const modify = createCodecModifier(['pcmu', 'opus']);
+    const result = await modify({ type: 'offer', sdp: input });
+    const sdp = result.sdp ?? '';
+
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 106 105 13 126');
+    expect(sdp).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
+    expect(sdp).not.toContain('a=rtpmap:8 PCMA');
+  });
+
+  it('leaves non-audio sections and unmatched SDPs untouched', async () => {
+    const modify = createCodecModifier(['opus']);
+    const noSdp = await modify({ type: 'offer' });
+    expect(noSdp.sdp).toBeUndefined();
+
+    const noAudio = await modify({ type: 'offer', sdp: 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' });
+    expect(noAudio.sdp).toContain('m=application');
+
+    const unmatched = await createCodecModifier(['g729'])({
+      type: 'offer',
+      sdp: 'v=0\r\nm=audio 49170 RTP/SAVPF 9\r\na=rtpmap:9 G722/8000\r\n',
+    });
+    expect(unmatched.sdp).toContain('m=audio 49170 RTP/SAVPF 9');
+  });
+});
+
+describe('SIP token credentials and digest authentication', () => {
+  it('resolves identity, domain and raw token from JWT claims', () => {
+    const token = tokenExpiringAt(2_000_000_000, 'alice');
+    expect(resolveTokenCredentials(token, 'example.vml.voice.tel')).toEqual({
+      identity: 'alice',
+      domain: 'example.vml.voice.tel',
+      token,
+    });
+  });
+
+  it('throws AccessTokenInvalid when token lacks grants.identity', () => {
+    expect(() => resolveTokenCredentials('not-a-jwt', 'example.vml.voice.tel')).toThrowError(/31204/);
+  });
+
+  it('serializes a valid MD5 digest with token as password AND appended token="<JWT>" parameter', () => {
+    const token = tokenExpiringAt(2_000_000_000, 'alice');
+    const inner = new Core.DigestAuthentication(new Core.LoggerFactory(), undefined, 'alice', token);
+    const auth = new TokenDigestAuthentication(inner, {
+      identity: 'alice',
+      domain: 'example.vml.voice.tel',
+      token,
+    });
+    const ok = auth.authenticate(
+      { method: 'REGISTER', ruri: 'sip:example.vml.voice.tel' } as never,
+      { realm: 'example.vml.voice.tel', nonce: 'n-123', algorithm: 'MD5', qop: ['auth'] },
+    );
+
+    expect(ok).toBe(true);
+    const header = auth.toString();
+    const parsed = parseDigestHeader(header);
+
+    expect(parsed.username).toBe('alice');
+    expect(parsed.token).toBe(token);
+    expect(verifyDigest(parsed, 'REGISTER', token)).toBe(true);
+    expect(verifyDigest(parsed, 'REGISTER', 'wrong-secret')).toBe(false);
+  });
+
+  it('picks up a refreshed token from the credentials getter on subsequent challenges', () => {
+    let current = tokenExpiringAt(2_000_000_000, 'alice');
+    const inner = new Core.DigestAuthentication(new Core.LoggerFactory(), undefined, 'alice', current);
+    const auth = new TokenDigestAuthentication(inner, () => ({
+      identity: 'alice',
+      domain: 'example.vml.voice.tel',
+      token: current,
+    }));
+
+    expect(
+      auth.authenticate(
+        { method: 'REGISTER', ruri: 'sip:example.vml.voice.tel' } as never,
+        { realm: 'example.vml.voice.tel', nonce: 'n-1', algorithm: 'MD5', qop: ['auth'] },
+      ),
+    ).toBe(true);
+    const first = parseDigestHeader(auth.toString());
+    expect(first.token).toBe(current);
+    expect(verifyDigest(first, 'REGISTER', current)).toBe(true);
+
+    current = tokenExpiringAt(2_000_003_600, 'alice');
+    expect(
+      auth.authenticate(
+        { method: 'REGISTER', ruri: 'sip:example.vml.voice.tel' } as never,
+        { realm: 'example.vml.voice.tel', nonce: 'n-2', algorithm: 'MD5', qop: ['auth'] },
+      ),
+    ).toBe(true);
+    const second = parseDigestHeader(auth.toString());
+    expect(second.token).toBe(current);
+    expect(verifyDigest(second, 'REGISTER', current)).toBe(true);
+  });
+
+  it('maps SIP response status codes and X-Twilio-Error headers to VoiceMLError codes', () => {
+    expect(mapSipResponseError(403, 'Forbidden', '31205').code).toBe(ErrorCode.AccessTokenExpired);
+    expect(mapSipResponseError(403, 'Token Expired').code).toBe(ErrorCode.AccessTokenExpired);
+    expect(mapSipResponseError(403, 'Forbidden').code).toBe(ErrorCode.Authorization);
+    expect(mapSipResponseError(401, 'Unauthorized').code).toBe(ErrorCode.Authorization);
+    expect(mapSipResponseError(486, 'Busy Here').code).toBe(ErrorCode.ConnectionDeclined);
+    expect(mapSipResponseError(404, 'Not Found').code).toBe(ErrorCode.ConnectionDeclined);
+    expect(mapSipResponseError(408, 'Request Timeout').code).toBe(ErrorCode.ConnectionTimeout);
+    expect(mapSipResponseError(429, 'Too Many Requests').code).toBe(ErrorCode.RateExceeded);
+    expect(mapSipResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapSipResponseError(418, 'Teapot').code).toBe(ErrorCode.UnknownError);
+  });
+
+  it('encodes custom parameters into a JSON X-VoiceML-Params header and decodes JSON + per-param fallbacks', () => {
+    expect(encodeParamHeaders({})).toEqual([]);
+
+    const headers = encodeParamHeaders({
+      To: '+15550001111',
+      Order_Id: 'abc-123\r\nInjected: bad',
+      '': 'dropped',
+    });
+
+    expect(headers).toHaveLength(1);
+    expect(headers[0].startsWith('X-VoiceML-Params: ')).toBe(true);
+    expect(headers[0]).not.toMatch(/[\r\n]/);
+
+    const decoded = extractCustomParameters({
+      'X-Voiceml-Params': [{ raw: headers[0].slice('X-VoiceML-Params: '.length) }],
+    });
+    expect(decoded.get('To')).toBe('+15550001111');
+    expect(decoded.get('Order_Id')).toBe('abc-123\r\nInjected: bad');
+    expect(decoded.has('')).toBe(false);
+
+    const fallback = extractCustomParameters({
+      'X-Voiceml-Param-ticket': [{ raw: '42' }],
+      'X-Twilio-Param-region': [{ raw: 'us1' }],
+      'X-Voiceml-Params': [{ raw: '{not-valid-json' }],
+    });
+    expect(fallback.get('ticket')).toBe('42');
+    expect(fallback.get('region')).toBe('us1');
+  });
+});

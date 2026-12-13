@@ -21,6 +21,18 @@ export {
 export type { ErrorDefinition, KnownErrorCode } from './errors.js';
 export { parseLogLevel } from './logger.js';
 export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
+export {
+  installTokenAuthentication,
+  mapSipResponseError,
+  resolveTokenCredentials,
+  TokenDigestAuthentication,
+} from './sip/auth.js';
+export type { CredentialsResolver, SipCredentials } from './sip/auth.js';
+export { createCodecModifier, DEFAULT_CODEC_PREFERENCES } from './sip/codecs.js';
+export { encodeParamHeaders, extractCustomParameters, SipTransportCall } from './sip/sip-call.js';
+export type { SipCallMediaConfig } from './sip/sip-call.js';
+export { DEFAULT_ICE_SERVERS, SipTransport } from './sip/sip-transport.js';
+export type { SipTransportOptions } from './sip/sip-transport.js';
 export { decodeToken } from './token.js';
 export type { TokenClaims } from './token.js';
 export type {

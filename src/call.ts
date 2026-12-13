@@ -279,7 +279,7 @@ export class Call extends Emitter<CallEvents> {
    * The codec the media settled on: "opus" or "pcmu". Set once it has.
    */
   get codec(): Codec | undefined {
-    return this.codecValue;
+    return this.codecValue ?? this.media.codec;
   }
 
   /**
