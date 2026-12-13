@@ -40,6 +40,12 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
 | `destroyed` | transport `incoming` | unchanged | none | transport call ignored |
 
+As in `the reference SDK` 2.19.1 (`Device.connect`, `isBusy`, `beforeAccept`),
+pending invitations can coexist and do not make the device busy. Placing a
+call silently ignores pending invitations. Accepting an invitation makes the
+device busy before media opens and disconnects any previous active call.
+Busy devices ignore new invitations by default so other registrations can answer.
+
 ## Call
 
 States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`.
