@@ -1,0 +1,418 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
+import { ErrorCode, VoiceMLError } from '../src/errors.js';
+import { SipTransportCall } from '../src/sip/sip-call.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
+import type { SipTransportOptions } from '../src/sip/sip-transport.js';
+import type { CallMessage } from '../src/types.js';
+import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
+const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
+const DOMAIN = 'client.vml.voice.tel';
+const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
+
+async function flushMicrotasks(turns = 32): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function makeRig(overrides: Partial<SipTransportOptions> = {}) {
+  const registrar = new FakeRegistrar(DOMAIN);
+  const transport = new SipTransport({
+    server: SERVER,
+    domain: DOMAIN,
+    dtmfPauseMs: 10,
+    reconnectMinMs: 100,
+    reconnectMaxMs: 400,
+    reconnectJitter: false,
+    transportConstructor: registrar.transportConstructor(),
+    sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+    ...overrides,
+  });
+  const device = new Device(TOKEN, { transport });
+  activeDevices.push(device);
+  return { registrar, transport, device };
+}
+
+const activeDevices: Device[] = [];
+
+afterEach(() => {
+  while (activeDevices.length > 0) {
+    activeDevices.pop()!.destroy();
+  }
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('SipTransportCall uncovered branches', () => {
+  it('closes an outgoing call with error then disconnect on a 3xx SIP redirect', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = {
+      mode: 'reject',
+      status: 302,
+      reason: 'Moved Temporarily',
+      errorCode: ErrorCode.ConnectionDeclined,
+    };
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    const events: string[] = [];
+    const errors: VoiceMLError[] = [];
+    call.on('error', (err) => {
+      events.push('error');
+      errors.push(err);
+    });
+    call.on('disconnect', () => {
+      events.push('disconnect');
+    });
+
+    await flushMicrotasks();
+
+    expect(events).toEqual(['error', 'disconnect']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.ConnectionDeclined);
+    expect(errors[0].message).toContain('302 Moved Temporarily');
+    expect(call.status()).toBe('closed');
+  });
+
+  it('reports an error when the SIP INFO DTMF fallback is rejected by the registrar', async () => {
+    const { device, registrar } = makeRig();
+    registrar.allowRtpDtmf = false;
+    registrar.script.infoStatus = 500;
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    const errors: VoiceMLError[] = [];
+    call.on('error', (err) => errors.push(err));
+
+    await call.sendDigits('5');
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.SignalingConnectionError);
+    expect(errors[0].message).toContain('500');
+  });
+
+  it('reports an error and omits messageSent when an in-dialog SIP MESSAGE is rejected', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.messageStatus = 403;
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    const errors: VoiceMLError[] = [];
+    const sent: CallMessage[] = [];
+    call.on('error', (err) => errors.push(err));
+    call.on('messageSent', (msg) => sent.push(msg));
+
+    await call.sendMessage({
+      content: { step: 'blocked' },
+      contentType: 'application/json',
+      messageType: 'user-defined-message',
+    });
+
+    expect(sent).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.Authorization);
+  });
+
+  it('rejects an incoming invitation with 486 when disconnected during accept setup', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    let incoming: Call | undefined;
+    device.on('incoming', (call) => {
+      incoming = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA44444444444444444444444444444444' });
+    await flushMicrotasks();
+    expect(incoming?.status()).toBe('pending');
+
+    let disconnected = false;
+    incoming!.on('disconnect', () => {
+      disconnected = true;
+    });
+
+    // accept() transitions Call to connecting while the sip.js Invitation is
+    // still Initial/Establishing; disconnecting immediately triggers reject(486).
+    incoming!.accept();
+    incoming!.disconnect();
+    await flushMicrotasks();
+
+    expect(disconnected).toBe(true);
+    expect(incoming!.status()).toBe('closed');
+    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+  });
+
+  it('cancels setup cleanly when an outgoing call disconnects before the Inviter is started', async () => {
+    const { device, registrar } = makeRig();
+
+    // Unregistered device: connect() starts async UA connection before startOutgoing().
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    const errors: VoiceMLError[] = [];
+    call.on('error', (err) => errors.push(err));
+
+    call.disconnect();
+    await flushMicrotasks();
+
+    expect(call.status()).toBe('closed');
+    expect(errors).toHaveLength(0);
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'INVITE')).toBe(false);
+  });
+
+  it('maps generic media setup errors on incoming accept to MediaConnectionFailed (53405)', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    let incoming: Call | undefined;
+    device.on('incoming', (call) => {
+      incoming = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA55555555555555555555555555555555' });
+    await flushMicrotasks();
+
+    registrar.sdhOfferError = new Error('ICE gathering failed');
+    const events: string[] = [];
+    const errors: VoiceMLError[] = [];
+    incoming!.on('error', (err) => {
+      events.push('error');
+      errors.push(err);
+    });
+    incoming!.on('disconnect', () => {
+      events.push('disconnect');
+    });
+
+    incoming!.accept();
+    await flushMicrotasks();
+
+    expect(events).toEqual(['error', 'disconnect']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.MediaConnectionFailed);
+  });
+
+  it('reports SignalingConnectionError when sendDigits or sendMessage runs before the dialog is established', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = {
+      mode: 'ring-only',
+      ringCode: 180,
+      callSid: 'CA66666666666666666666666666666666',
+    };
+
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('ringing');
+    expect(call.parameters.CallSid).toBe('CA66666666666666666666666666666666');
+
+    const errors: VoiceMLError[] = [];
+    call.on('error', (err) => errors.push(err));
+
+    await call.sendDigits('1');
+    await call.sendMessage({
+      content: { early: true },
+      contentType: 'application/json',
+      messageType: 'user-defined-message',
+    });
+
+    expect(errors).toHaveLength(2);
+    expect(errors[0].code).toBe(ErrorCode.SignalingConnectionError);
+    expect(errors[1].code).toBe(ErrorCode.SignalingConnectionError);
+    expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(
+      false,
+    );
+  });
+
+  it('creates, emits, and tears down a remote audio element when document is available', async () => {
+    const play = vi.fn(() => Promise.resolve());
+    const pause = vi.fn();
+    const fakeAudio = {
+      autoplay: false,
+      srcObject: null as MediaStream | null,
+      play,
+      pause,
+    };
+
+    vi.stubGlobal('document', {
+      createElement: vi.fn((tag: string) => (tag === 'audio' ? fakeAudio : {})),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      visibilityState: 'visible',
+    });
+
+    const { device, registrar } = makeRig();
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    const audioEvents: unknown[] = [];
+    call.on('audio', (el) => audioEvents.push(el));
+
+    await flushMicrotasks();
+
+    expect(audioEvents).toEqual([fakeAudio]);
+    expect(fakeAudio.autoplay).toBe(true);
+    expect(fakeAudio.srcObject).toBe(registrar.sdhs[0].remoteMediaStream);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    call.disconnect();
+    await flushMicrotasks();
+
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(fakeAudio.srcObject).toBeNull();
+  });
+
+  it('ignores late CANCEL, BYE, and MESSAGE on calls already ended locally', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    let incoming: Call | undefined;
+    device.on('incoming', (call) => {
+      incoming = call;
+    });
+
+    registrar.sendIncomingInvite({ callSid: 'CA77777777777777777777777777777777' });
+    await flushMicrotasks();
+
+    let cancelled = false;
+    incoming!.on('cancel', () => {
+      cancelled = true;
+    });
+    incoming!.ignore();
+    registrar.sendIncomingCancel();
+    await flushMicrotasks();
+    expect(cancelled).toBe(false);
+
+    // Now test late BYE and late MESSAGE after local disconnect on an open call.
+    const outgoing = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(outgoing.status()).toBe('open');
+
+    let disconnectCount = 0;
+    const lateMessages: CallMessage[] = [];
+    outgoing.on('disconnect', () => {
+      disconnectCount += 1;
+    });
+    outgoing.on('messageReceived', (m) => lateMessages.push(m));
+
+    outgoing.disconnect();
+    await flushMicrotasks();
+    expect(disconnectCount).toBe(1);
+
+    registrar.sendRemoteMessage({ plain: 'late' });
+    registrar.sendRemoteBye('outgoing');
+    await flushMicrotasks();
+
+    expect(disconnectCount).toBe(1);
+    expect(lateMessages).toHaveLength(0);
+  });
+
+  it('wraps non-envelope JSON and plain-text incoming SIP MESSAGE bodies cleanly', async () => {
+    const { device, registrar } = makeRig();
+    const call = await device.connect({ params: { To: '+18029886911' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+
+    const received: CallMessage[] = [];
+    call.on('messageReceived', (m) => received.push(m));
+
+    // Plain JSON object without envelope keys (content/messageType).
+    registrar.sendRemoteMessage({ status: 'ok', count: 3 });
+    await flushMicrotasks();
+
+    expect(received).toEqual([
+      {
+        content: { status: 'ok', count: 3 },
+        contentType: 'application/json',
+        messageType: 'user-defined-message',
+        voiceEventSid: undefined,
+      },
+    ]);
+
+    // Raw non-JSON SIP MESSAGE with X-Voice-Event-Sid header.
+    const invite = [...registrar.received].reverse().find((m) => !m.isResponse && m.method === 'INVITE')!;
+    const ack = [...registrar.received].reverse().find((m) => !m.isResponse && m.method === 'ACK')!;
+    const contactMatch = /<([^>]+)>/.exec(headerOf(invite, 'contact') ?? '');
+    const clientContact = contactMatch?.[1] ?? 'sip:alice@client.invalid;transport=ws';
+    const rawText = 'hello plain text';
+    const rawSipMessage = [
+      `MESSAGE ${clientContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${DOMAIN};branch=z9hG4bKplainmsg1`,
+      'Max-Forwards: 70',
+      `To: ${headerOf(ack, 'from')}`,
+      `From: ${headerOf(ack, 'to')}`,
+      `Call-ID: ${headerOf(ack, 'call-id')}`,
+      'CSeq: 201 MESSAGE',
+      'X-Voice-Event-Sid: KX99999999999999999999999999999999',
+      'Content-Type: text/plain',
+      `Content-Length: ${Buffer.byteLength(rawText)}`,
+      '',
+      rawText,
+    ].join('\r\n');
+
+    registrar.activeTransport?.onMessage?.(rawSipMessage);
+    await flushMicrotasks();
+
+    expect(received).toHaveLength(2);
+    expect(received[1]).toEqual({
+      content: 'hello plain text',
+      contentType: 'text/plain',
+      messageType: 'user-defined-message',
+      voiceEventSid: 'KX99999999999999999999999999999999',
+    });
+  });
+
+  it('extracts pcma (PT 8) and yields undefined for SDP missing audio lines or rtpmap entries', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    const incoming: Call[] = [];
+    device.on('incoming', (call) => incoming.push(call));
+
+    const pcmaSdp = [
+      'v=0',
+      'o=- 1 2 IN IP4 127.0.0.1',
+      's=-',
+      't=0 0',
+      'm=audio 49170 RTP/SAVPF 8 0',
+      'c=IN IP4 127.0.0.1',
+      '',
+    ].join('\r\n');
+
+    const noAudioSdp = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', ''].join('\r\n');
+    const noPayloadSdp = ['v=0', 'm=audio 49170 RTP/SAVPF', ''].join('\r\n');
+    const unmappedPtSdp = ['v=0', 'm=audio 49170 RTP/SAVPF 99', ''].join('\r\n');
+
+    registrar.sendIncomingInvite({ sdp: pcmaSdp });
+    registrar.sendIncomingInvite({ sdp: noAudioSdp });
+    registrar.sendIncomingInvite({ sdp: noPayloadSdp });
+    registrar.sendIncomingInvite({ sdp: unmappedPtSdp });
+    registrar.sendIncomingInvite({ sdp: '' });
+    await flushMicrotasks();
+
+    expect(incoming).toHaveLength(5);
+    expect(incoming[0].codec).toBe('pcma');
+    expect(incoming[1].codec).toBeUndefined();
+    expect(incoming[2].codec).toBeUndefined();
+    expect(incoming[3].codec).toBeUndefined();
+    expect(incoming[4].codec).toBeUndefined();
+  });
+
+  it('guards accept() and reject() when invoked on an outgoing SipTransportCall', async () => {
+    const outgoing = SipTransportCall.createOutgoing(
+      {},
+      {
+        codecModifier: (d) => Promise.resolve(d),
+        sdhOptions: {},
+        dtmfPauseMs: 10,
+      },
+    );
+
+    await expect(outgoing.accept()).rejects.toMatchObject({
+      code: ErrorCode.UnknownError,
+    });
+    expect(() => outgoing.reject()).not.toThrow();
+  });
+});
