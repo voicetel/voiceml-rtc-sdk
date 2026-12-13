@@ -362,6 +362,7 @@ describe('SipTransport outgoing calls', () => {
 
     registrar.sendRemoteBye('outgoing');
     await flushMicrotasks();
+    expect(registrar.received.at(-1)).toMatchObject({ statusCode: 200, headers: { cseq: ['101 BYE'] } });
 
     expect(call.status()).toBe('closed');
     expect(disconnected).toBe(true);
@@ -413,6 +414,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
 
     registrar.sendRemoteBye('incoming');
     await flushMicrotasks();
+    expect(registrar.received.at(-1)).toMatchObject({ statusCode: 200, headers: { cseq: ['2 BYE'] } });
     expect(call.status()).toBe('closed');
   });
 
