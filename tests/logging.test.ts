@@ -69,6 +69,10 @@ describe('redact()', () => {
     [`proxy-authorization: Digest response="abc"`, 'proxy-authorization: [redacted]'],
     [`x token="abc", response="def", uri="sip:a"`, 'x token="[redacted]", response="[redacted]", uri="sip:a"'],
     [`refused ${TOKEN}.`, 'refused [redacted].'],
+    [
+      'Contact: <sip:alice@host;transport=ws;pn-provider=fcm;pn-prid=secret_push_token;pn-param=project>',
+      'Contact: <sip:alice@host;transport=ws;pn-provider=fcm;pn-prid=<redacted>;pn-param=project>',
+    ],
     ['nothing to hide', 'nothing to hide'],
   ])('%j becomes %j', (message, clean) => {
     expect(redact(message)).toBe(clean);

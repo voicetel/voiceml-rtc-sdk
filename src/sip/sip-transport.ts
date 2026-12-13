@@ -20,6 +20,9 @@ import { Emitter } from '../emitter.js';
 import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
+import { buildPushContactParams } from '../push/contact-params.js';
+import { PushWakeController } from '../push/wake-controller.js';
+import type { PushAdapter, PushNotification } from '../push/types.js';
 import type { Transport, TransportCall, TransportEvents } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
@@ -65,6 +68,9 @@ export interface SipTransportOptions {
    * Defaults to `resolveTokenCredentials` (`grants.identity` + token as password).
    */
   credentials?: CredentialsResolver | undefined;
+
+  /** Optional mobile push bridge used for RFC 8599 registration and wake recovery. */
+  push?: PushAdapter | undefined;
 
   /** ICE servers passed to WebRTC peer connections. Defaults to public STUN. */
   iceServers?: readonly RTCIceServer[] | undefined;
@@ -199,6 +205,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
   private readonly extraTransportOptions: Record<string, unknown> | undefined;
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
+  private readonly pushController: PushWakeController | undefined;
   private readonly calls = new Set<SipTransportCall>();
 
   // Silent until a Device gives its own.
@@ -251,11 +258,54 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.extraTransportOptions = options.transportOptions;
     this.sessionDescriptionHandlerFactory = options.sessionDescriptionHandlerFactory;
     this.reconnectDelayMs = this.reconnectMinMs;
+    if (options.push) {
+      this.pushController = new PushWakeController({
+        adapter: options.push,
+        onWake: () => this.register(),
+        onRegistrationChange: () => this.onPushRegistrationChange(),
+        onError: (error) => {
+          if (!this.destroyed) {
+            this.emit('error', asVoiceMLError(error, ErrorCode.TransportError));
+          }
+        },
+      });
+    }
   }
 
   setLogger(logger: Logger): void {
     this.log = logger.named('SipTransport');
     this.sipLog = logger.named('sip.js');
+  }
+
+  /** Forwards a host push payload when the adapter has no notification subscription. */
+  handlePushNotification(payload: unknown): PushNotification | null {
+    return this.pushController?.handleNotification(payload) ?? null;
+  }
+
+  /** Declines a pushed call before its parked SIP INVITE reaches this device. */
+  declinePushCall(callId: string): void {
+    this.pushController?.declinePendingCall(callId);
+  }
+
+  private onPushRegistrationChange(): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    const ua = this.userAgent;
+    if (ua) {
+      this.pushController?.applyToContact(ua.contact.uri);
+    }
+    if (!ua || !this.wantRegistered) {
+      return;
+    }
+
+    if (ua.isConnected()) {
+      // Join or follow any REGISTER already in flight, just as a token update does.
+      this.reregister();
+    } else {
+      this.reconnectNow();
+    }
   }
 
   updateToken(token: string): void {
@@ -432,6 +482,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.destroyed = true;
+    this.pushController?.destroy();
     for (const call of this.calls) {
       call.onTerminated = undefined;
     }
@@ -539,6 +590,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
+    // Push startup only reads the adapter and subscribes to its events; it
+    // never opens a socket itself. The registration is known before the
+    // UserAgent builds the Contact URI used by its first REGISTER.
+    await this.pushController?.start();
+    if (this.destroyed) {
+      throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+    }
+
     if (!this.userAgent) {
       this.createUserAgent(sip);
     }
@@ -585,6 +644,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       authorizationUsername: creds.identity,
       authorizationPassword: creds.token,
       userAgentString: this.userAgentString,
+      contactParams: {
+        transport: 'ws',
+        ...buildPushContactParams(this.pushController?.currentRegistration),
+      },
       gracefulShutdown: false,
       logBuiltinEnabled: false,
       logConfiguration: false,
@@ -853,6 +916,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (this.destroyed) {
       // The registration is being given up: nobody is here to answer.
       void invitation.reject({ statusCode: 480 }).catch(() => undefined);
+      return;
+    }
+
+    if (this.pushController?.noteInviteArrived(invitation.request.callId) === 'reject') {
+      this.log.debug(`Rejected pushed call ${invitation.request.callId}: ended before INVITE`);
+      void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
       return;
     }
 

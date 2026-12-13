@@ -21,6 +21,27 @@ export {
 export type { ErrorDefinition, KnownErrorCode } from './errors.js';
 export { parseLogLevel } from './logger.js';
 export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
+export {
+  applyPushContactParams,
+  buildPushContactParams,
+  redactPushToken,
+} from './push/contact-params.js';
+export type {
+  PushAdapter,
+  PushCallEndedNotification,
+  PushContactUri,
+  PushIncomingCallNotification,
+  PushNotification,
+  PushProvider,
+  PushRegistration,
+  PushUnsubscribe,
+} from './push/types.js';
+export {
+  DEFAULT_PUSH_WAKE_TIMEOUT_MS,
+  PushWakeController,
+  parsePushNotification,
+} from './push/wake-controller.js';
+export type { PushWakeControllerOptions, PushWakeEvents } from './push/wake-controller.js';
 export { mapSipResponseError, resolveTokenCredentials } from './sip/auth.js';
 export type { CredentialsResolver, SipCredentials } from './sip/auth.js';
 export { DEFAULT_CODEC_PREFERENCES } from './sip/codecs.js';
