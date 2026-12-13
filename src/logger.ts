@@ -31,18 +31,47 @@ export function parseLogLevel(level: LogLevel | undefined, fallback: LogLevelNam
   return fallback;
 }
 
+/**
+ * Takes the credentials out of a message. The access token is a password:
+ * whoever reads it in a log can be the user until it expires, and a digest
+ * response can be tried against guesses. Anything shaped like a token goes,
+ * wherever it stands, and so does the whole of an Authorization header.
+ */
+export function redact(message: string): string {
+  return message
+    .replace(/^((?:Proxy-)?Authorization:).*$/gim, '$1 [redacted]')
+    .replace(/\b(token|response)="[^"]*"/gi, '$1="[redacted]"')
+    .replace(/\beyJ[\w-]*\.[\w-]+(?:\.[\w-]*)?/g, '[redacted]');
+}
+
+/**
+ * A log for one part of the SDK. Every message passes through redact().
+ */
 export class Logger {
-  private threshold: number;
+  // Shared with the logs made from this one, so that a change of level
+  // reaches them all.
+  private shared: { threshold: number };
 
   constructor(
     private readonly name: string,
     level: LogLevelName,
   ) {
-    this.threshold = LEVELS.indexOf(level);
+    this.shared = { threshold: LEVELS.indexOf(level) };
   }
 
   setLevel(level: LogLevelName): void {
-    this.threshold = LEVELS.indexOf(level);
+    this.shared.threshold = LEVELS.indexOf(level);
+  }
+
+  /** A log for another part, at the level of this one whatever it becomes. */
+  named(name: string): Logger {
+    const log = new Logger(name, 'error');
+    log.shared = this.shared;
+    return log;
+  }
+
+  trace(message: string): void {
+    this.write(0, message, 'debug');
   }
 
   debug(message: string): void {
@@ -62,10 +91,11 @@ export class Logger {
   }
 
   private write(level: number, message: string, method: 'debug' | 'log' | 'warn' | 'error'): void {
-    if (level < this.threshold || this.threshold >= LEVELS.length - 1) {
+    const { threshold } = this.shared;
+    if (level < threshold || threshold >= LEVELS.length - 1) {
       return;
     }
 
-    console[method](`[${this.name}] ${message}`);
+    console[method](`[${this.name}] ${redact(message)}`);
   }
 }

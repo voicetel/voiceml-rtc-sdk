@@ -13,6 +13,7 @@
 
 import type { Emitter } from './emitter.js';
 import type { VoiceMLError } from './errors.js';
+import type { Logger } from './logger.js';
 import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
 
 /**
@@ -33,6 +34,12 @@ export interface TransportEvents {
  * A transport: the platform as the SDK sees it.
  */
 export interface Transport extends Emitter<TransportEvents> {
+  /**
+   * Gives the transport the device's log to write to. Called once, when the
+   * device is created. A transport that logs nothing does without it.
+   */
+  setLogger?(logger: Logger): void;
+
   /**
    * Gives the transport its credential: the access token. Called when the
    * device is created and whenever its token is updated, before anything
