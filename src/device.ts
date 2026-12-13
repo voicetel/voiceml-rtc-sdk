@@ -13,7 +13,7 @@
 
 import { Call } from './call.js';
 import { Emitter } from './emitter.js';
-import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
+import { asVoiceMLError, ClientRejectionError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
@@ -512,7 +512,9 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   private trackCall(media: TransportCall, direction: Call['direction']): Call {
-    const relay = (error: VoiceMLError) => this.emit('error', error, call);
+    const relay = (error: VoiceMLError) => {
+      if (!(error instanceof ClientRejectionError)) this.emit('error', error, call);
+    };
     const forget = (ended: Call) => {
       ended.off('error', relay);
       this.callsList.delete(ended);

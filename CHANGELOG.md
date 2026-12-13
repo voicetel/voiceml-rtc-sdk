@@ -17,6 +17,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A `client:` call rejected with SIP 486 after 180 Ringing now emits call-only `31000 UnknownError` before disconnect, matching  Voice SDK 2.19.1. Explicit platform codes still take precedence.
 - Node 20.19 is the lowest version supported, and continuous integration runs on 20.19, 22 and 24.
 - `InvalidStateError` and `InvalidArgumentError` are plain errors, as in 's SDK: no `code`, and no prefix on the message. `NotSupportedError` is new, for a browser without a choice of speaker.
 
