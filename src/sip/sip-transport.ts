@@ -211,12 +211,24 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
+    const wasRetrying = this.reconnectTimer !== undefined;
     this.clearReconnectTimer();
     this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
     this.wantRegistered = true;
 
-    await this.ensureConnected();
-    await this.sendRegister();
+    try {
+      await this.ensureConnected();
+      await this.sendRegister();
+    } catch (error) {
+      // This attempt took the place of an automatic retry that was due:
+      // when it fails, the retry is put back. An expired token has cleared
+      // wantRegistered by now, and scheduleReconnect leaves it alone.
+      if (wasRetrying) {
+        this.scheduleReconnect();
+      }
+
+      throw error;
+    }
   }
 
   async unregister(): Promise<void> {
@@ -370,8 +382,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     if (!this.startPromise) {
-      this.startPromise = ua
-        .start()
+      // start() connects only a user agent that is not started yet. On one
+      // whose socket dropped, or whose first connection failed, it returns
+      // without connecting, and reconnect() is what opens the socket.
+      const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
+      this.startPromise = opening
         .catch((error: unknown) => {
           throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
         })
@@ -549,9 +564,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     try {
-      if (!this.userAgent.isConnected()) {
-        await this.userAgent.reconnect();
-      }
+      await this.ensureConnected();
       if (!this.destroyed && this.wantRegistered) {
         await this.sendRegister();
       }
