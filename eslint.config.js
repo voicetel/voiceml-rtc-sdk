@@ -34,7 +34,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ['scripts/**/*.mjs', '*.config.js'],
+    files: ['demo/**/*.js'],
+    languageOptions: {
+      globals: { ...globals.browser },
+    },
+  },
+  {
+    files: ['scripts/**/*.mjs', 'demo/**/*.mjs', '*.config.js'],
     languageOptions: {
       globals: { ...globals.node },
       parserOptions: {
