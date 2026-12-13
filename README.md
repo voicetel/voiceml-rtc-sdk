@@ -37,6 +37,8 @@ npm test
 npm run build
 ```
 
+`npm run demo` builds the package and serves a page on `http://localhost:8080/demo/` that registers a device and places and takes calls. It asks for the edge's address, the client domain and an access token. Set `PORT` to serve it elsewhere.
+
 The build writes three outputs: ESM to `dist/esm`, CommonJS to `dist/cjs`, and the type declarations to `dist/types`.
 
 `npm test` runs without a build and without a network. With a build present, the same run also checks the built package.
