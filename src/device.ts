@@ -13,13 +13,13 @@
 
 import { Call } from './call.js';
 import { Emitter } from './emitter.js';
-import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError } from './errors.js';
+import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
-import { decodeToken, tokenLifetimeLeft } from './token.js';
+import { decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
 import type { Transport, TransportCall } from './transport.js';
 import { DeviceState } from './types.js';
 import type { DeviceState as DeviceStateName } from './types.js';
@@ -51,7 +51,7 @@ export interface DeviceEvents {
 export interface ConnectOptions {
   /**
    * The parameters the application receives with the call: `To` and
-   * whatever else it reads. Together they may be at most 800 bytes, and
+   * whatever else it reads. Keys and values together may be at most 800 UTF-8 bytes, and
    * nothing in them is to be trusted: anyone can pass anything.
    */
   params?: Record<string, string>;
@@ -140,7 +140,6 @@ export class Device extends Emitter<DeviceEvents> {
   private readonly transport: Transport;
   private readonly options: ResolvedOptions;
   private readonly callsList = new Set<Call>();
-  private readonly forgetCall = (call: Call) => this.callsList.delete(call);
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   private identityValue: string | null = null;
@@ -167,6 +166,7 @@ export class Device extends Emitter<DeviceEvents> {
     };
     this.log = new Logger('Device', parseLogLevel(options.logLevel));
 
+    this.transport.setLogger?.(this.log);
     this.transport.updateToken(token);
     this.transport.on('registered', () => this.onRegistered());
     this.transport.on('unregistered', () => this.onUnregistered());
@@ -299,10 +299,14 @@ export class Device extends Emitter<DeviceEvents> {
       throw new InvalidStateError('A Call is already active');
     }
 
-    const media = this.transport.connect({ ...(options.params ?? {}) });
-    const call = new Call(media, 'OUTGOING', 'connecting', this.forgetCall);
-
-    this.callsList.add(call);
+    const params = { ...options.params };
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    for (const [key, value] of Object.entries(params)) {
+      bytes += encoder.encode(key).length + encoder.encode(value).length;
+      if (bytes > 800) throw voiceMLError(ErrorCode.MaxParameterLengthExceeded);
+    }
+    const call = this.trackCall(this.transport.connect(params), 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
 
     return call;
@@ -482,20 +486,32 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    const call = new Call(media, 'INCOMING', 'pending', this.forgetCall, (accepted) => {
+    this.emit('incoming', this.trackCall(media, 'INCOMING'));
+  }
+
+  private trackCall(media: TransportCall, direction: Call['direction']): Call {
+    const relay = (error: VoiceMLError) => this.emit('error', error, call);
+    const forget = (ended: Call) => {
+      ended.off('error', relay);
+      this.callsList.delete(ended);
+    };
+    const status = direction === 'INCOMING' ? 'pending' : 'connecting';
+    const call: Call = new Call(media, direction, status, forget, (accepted) => {
       for (const other of this.calls) {
         if (other !== accepted) other.disconnect();
       }
     });
 
     this.callsList.add(call);
-    this.emit('incoming', call);
+    call.on('error', relay);
+    return call;
   }
 
   // --- the token's expiry ---
 
   private identityOf(token: string): string | null {
-    return decodeToken(token)?.grants?.identity ?? null;
+    const identity = decodeToken(token)?.grants?.identity;
+    return isClientIdentity(identity) ? identity : null;
   }
 
   // The notice belongs to the credential, independent of registration.
