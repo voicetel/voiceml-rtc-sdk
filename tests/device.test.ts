@@ -448,6 +448,12 @@ describe('connect()', () => {
     await expect(made.device.connect()).rejects.toThrow('A Call is already active');
   });
 
+  it('releases every ended call on a long-lived device', async () => {
+    const { device } = await registered();
+    for (let i = 0; i < 200; i++) (await device.connect()).disconnect();
+    expect(device['callsList'].size).toBe(0);
+  });
+
   it('takes another call once the last is over', async () => {
     const { device, transport } = await registered();
     const first = await device.connect();
