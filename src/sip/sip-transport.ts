@@ -127,18 +127,22 @@ function isWaiting(registerer: Registerer): boolean {
   return (registerer as unknown as { waiting?: boolean }).waiting === true;
 }
 
+/** Calls back when a registerer sends a REGISTER, and when one is settled. */
+function onWaitingChange(registerer: Registerer, listener: () => void, options?: { once: boolean }): void {
+  const { waitingChange } = registerer as unknown as {
+    waitingChange: { addListener(listener: () => void, options?: { once: boolean }): void };
+  };
+  waitingChange.addListener(listener, options);
+}
+
 /** Resolves once the REGISTER a registerer has unanswered is settled. */
 function settled(registerer: Registerer): Promise<void> {
   if (!isWaiting(registerer)) {
     return Promise.resolve();
   }
 
-  const { waitingChange } = registerer as unknown as {
-    waitingChange: { addListener(listener: () => void, options: { once: boolean }): void };
-  };
-
   return new Promise((resolve) => {
-    waitingChange.addListener(() => resolve(), { once: true });
+    onWaitingChange(registerer, resolve, { once: true });
   });
 }
 
@@ -594,22 +598,64 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport is not available.');
     }
 
-    if (!this.registerer || this.registerer.state === this.sip.RegistererState.Terminated) {
-      const reg = new this.sip.Registerer(this.userAgent, {
-        expires: this.registerExpires,
-        logConfiguration: false,
-      });
-      this.registerer = reg;
+    const { Registered, Unregistered, Terminated } = this.sip.RegistererState;
+    if (!this.registerer || this.registerer.state === Unregistered || this.registerer.state === Terminated) {
+      this.registerer = this.createRegisterer(this.sip, this.userAgent);
     }
 
     const reg = this.registerer;
     await new Promise<void>((resolve, reject) => {
-      this.abandonRegister = reject;
+      let done = false;
+      const accepted = (): void => {
+        done = true;
+        this.reconnectDelayMs = this.reconnectMinMs;
+        const wasRegistered = this.registered;
+        this.registered = true;
+        if (!wasRegistered) {
+          this.emit('registered');
+        }
+        resolve();
+      };
+      const refused = (error: VoiceMLError): void => {
+        done = true;
+        if (this.registered) {
+          this.registered = false;
+          this.emit('unregistered');
+        }
+        reject(error);
+      };
+
+      this.abandonRegister = (error): void => {
+        done = true;
+        reject(error);
+      };
+
+      // sip.js does not call the delegate for every answer. It drops a 200
+      // that does not list this contact, and it repeats by itself, without
+      // the delegate, a request refused as too brief (423). Its own state
+      // says what came of those, once the delegate has had its turn.
+      const onChange = (): void => {
+        queueMicrotask(() => {
+          if (done || reg !== this.registerer) {
+            return;
+          }
+          if (reg.state === Unregistered) {
+            this.discardRegisterer(reg);
+            refused(
+              voiceMLError(ErrorCode.SignalingConnectionError, 'The registrar gave no usable answer to the registration.'),
+            );
+          } else if (reg.state === Registered && !isWaiting(reg)) {
+            accepted();
+          }
+        });
+      };
 
       // The refresh sip.js sends by itself may be under way.
       const ready = isWaiting(reg) ? settled(reg) : undefined;
       const send = (): Promise<unknown> => {
         clearRegistererAuthHeaders(reg);
+        reg.stateChange.addListener(onChange);
+        onWaitingChange(reg, onChange);
         return reg.register({
           requestDelegate: {
             onAccept: () => {
@@ -618,13 +664,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (reg !== this.registerer) {
                 return;
               }
-              this.reconnectDelayMs = this.reconnectMinMs;
-              const wasRegistered = this.registered;
-              this.registered = true;
-              if (!wasRegistered) {
-                this.emit('registered');
-              }
-              resolve();
+              accepted();
             },
             onReject: (response) => {
               clearRegistererAuthHeaders(reg);
@@ -641,11 +681,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 this.wantRegistered = false;
                 this.clearReconnectTimer();
               }
-              if (this.registered) {
-                this.registered = false;
-                this.emit('unregistered');
-              }
-              reject(err);
+              refused(err);
             },
           },
         });
@@ -657,6 +693,42 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     });
   }
 
+  private createRegisterer(sip: SipModule, ua: UserAgent): Registerer {
+    if (this.registerer) {
+      this.discardRegisterer(this.registerer);
+    }
+
+    const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
+
+    // sip.js refreshes the registration by itself and tells nobody when the
+    // registrar refuses. Its state does: a registration that ends without
+    // having been asked to is lost, and is asked for again. The reason, if
+    // it lasts, is what that request is answered with.
+    reg.stateChange.addListener((state) => {
+      if (
+        state === sip.RegistererState.Unregistered &&
+        reg === this.registerer &&
+        this.registered &&
+        this.wantRegistered &&
+        !this.registerPromise
+      ) {
+        this.discardRegisterer(reg);
+        this.registered = false;
+        this.emit('unregistered');
+        this.scheduleReconnect();
+      }
+    });
+
+    return reg;
+  }
+
+  private discardRegisterer(reg: Registerer): void {
+    if (this.registerer === reg) {
+      this.registerer = undefined;
+    }
+    void reg.dispose().catch(() => undefined);
+  }
+
   // Gives up the REGISTER under way: its socket is gone, so its answer
   // cannot come, and sip.js would hold the registerer until the request
   // timed out. The next REGISTER is sent by a registerer of its own.
@@ -666,8 +738,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
-    this.registerer = undefined;
-    void reg.dispose().catch(() => undefined);
+    this.discardRegisterer(reg);
 
     const abandon = this.abandonRegister;
     this.registerPromise = undefined;
