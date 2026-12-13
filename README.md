@@ -277,6 +277,7 @@ npm run demo
 - `npm run build` writes three outputs: ESM to `dist/esm`, CommonJS to `dist/cjs`, and TypeScript declarations to `dist/types`.
 - `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also verifies native ESM `import` and CommonJS `require` loading of the built package.
 - Set `VOICEML_SERVER_DIR` to a trusted VoiceML checkout to run [Voice contract tests](docs/voice-parity.md) automatically after `npm test`. `npm run test:voice -- --twilio` also compares selected live  responses with the recorded goldens.
+- `npm run test:rtc` runs [browser SDK comparisons](docs/rtc-parity.md) against the captured  Voice SDK reference. Install Chromium first with `npx playwright-core install chromium`. Live comparisons require explicit flags.
 - `npm run demo` builds the package and serves a demo page at `http://localhost:8080/demo/` (override the port with `PORT`) that registers a device and places or takes calls.
 
 ## 📖 API Documentation
