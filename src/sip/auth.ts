@@ -11,7 +11,7 @@
 import type { Core, UserAgent } from 'sip.js' with { 'resolution-mode': 'import' };
 import { ErrorCode, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
-import { decodeToken } from '../token.js';
+import { decodeToken, isClientIdentity } from '../token.js';
 
 /**
  * The registration credentials derived from an access token.
@@ -37,9 +37,10 @@ export type CredentialsResolver = (token: string, defaultDomain: string) => SipC
 export function resolveTokenCredentials(token: string, defaultDomain: string): SipCredentials {
   const claims = decodeToken(token);
   const identity = claims?.grants?.identity;
-  if (!identity) {
+  if (!claims) {
     throw voiceMLError(ErrorCode.AccessTokenInvalid, 'Access token has no grants.identity claim.');
   }
+  if (!isClientIdentity(identity)) throw voiceMLError(ErrorCode.InvalidClientName);
 
   return {
     identity,
