@@ -29,6 +29,7 @@ const SIP_STATE = {
   Terminated: 'Terminated',
 } as const;
 
+const ICE_RESTART_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
 const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
@@ -201,6 +202,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   readonly customParameters: Map<string, string>;
   readonly callerInfo: CallerInfo | null;
 
+  /** Internal transport bookkeeping; invoked when the SIP session is over. */
+  onTerminated: (() => void) | undefined;
+
   private readonly outgoing: boolean;
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
@@ -224,6 +228,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** How the far side ended the call, when its final response carried the reason. */
   private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
   private reconnectingMedia = false;
+  private iceRestartPending = false;
+  private iceRestartRequest: Promise<void> | undefined;
+  private iceRestartTimer: ReturnType<typeof setTimeout> | undefined;
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
   private audioElement: HTMLAudioElement | undefined;
@@ -396,6 +403,94 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
+  /**
+   * Renegotiates an established dialog with a fresh ICE offer. Repeated
+   * triggers join the same restart, and recovery is bounded by a deadline.
+   */
+  restartIce(): Promise<void> {
+    if (this.closedEmitted || this.locallyEnded || this.ignored) {
+      return Promise.resolve();
+    }
+    if (this.iceRestartRequest) {
+      return this.iceRestartRequest;
+    }
+    if (this.iceRestartPending) {
+      return Promise.resolve();
+    }
+
+    const session = this.session;
+    if (!session || String(session.state) !== SIP_STATE.Established) {
+      return Promise.resolve();
+    }
+
+    this.iceRestartPending = true;
+    if (!this.reconnectingMedia) {
+      this.reconnectingMedia = true;
+      this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'Restarting ICE'));
+    }
+    this.iceRestartTimer = setTimeout(() => {
+      this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart timed out.'));
+    }, ICE_RESTART_TIMEOUT_MS);
+
+    const request = new Promise<void>((resolve, reject) => {
+      const sdhOptions: SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions } = {
+        ...this.mediaConfig.sdhOptions,
+        offerOptions: {
+          ...(this.mediaConfig.sdhOptions as SessionDescriptionHandlerOptions & {
+            offerOptions?: RTCOfferOptions;
+          }).offerOptions,
+          iceRestart: true,
+        },
+      };
+
+      void Promise.resolve()
+        .then(() =>
+          session.invite({
+            sessionDescriptionHandlerOptions: sdhOptions,
+            requestDelegate: {
+              onAccept: () => resolve(),
+              onReject: (response) => {
+                const error = voiceMLError(
+                  ErrorCode.MediaConnectionFailed,
+                  `ICE restart rejected with SIP ${response.message.statusCode ?? 'error'}.`,
+                );
+                this.pendingEnd = { cause: 'hangup', error };
+                reject(error);
+              },
+            },
+          }),
+        )
+        .catch((error: unknown) => reject(asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
+    });
+
+    this.iceRestartRequest = request
+      .catch((error: unknown) => {
+        this.failIceRestart(asVoiceMLError(error, ErrorCode.MediaConnectionFailed));
+      })
+      .finally(() => {
+        this.iceRestartRequest = undefined;
+      });
+    return this.iceRestartRequest;
+  }
+
+  private clearIceRestartTimer(): void {
+    if (this.iceRestartTimer) {
+      clearTimeout(this.iceRestartTimer);
+      this.iceRestartTimer = undefined;
+    }
+  }
+
+  private failIceRestart(error: VoiceMLError): void {
+    this.clearIceRestartTimer();
+    this.iceRestartPending = false;
+    if (this.closedEmitted || this.locallyEnded || this.ignored) {
+      return;
+    }
+    this.pendingEnd = { cause: 'hangup', error };
+    this.disconnect();
+    this.emitClosed(this.pendingEnd);
+  }
+
   reject(): void {
     this.locallyEnded = true;
     this.cleanupMediaHandlers();
@@ -421,6 +516,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.cleanupMediaHandlers();
     if (!this.session) {
       this.pendingDisconnect = true;
+      this.onTerminated?.();
       return;
     }
 
@@ -579,6 +675,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           this.emitOpen();
         }
       } else if (stateName === SIP_STATE.Terminated) {
+        this.onTerminated?.();
         this.cleanupMediaHandlers();
         if (!this.locallyEnded && !this.ignored) {
           // sip.js transitions to Terminated before it hands the final
@@ -587,7 +684,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           queueMicrotask(() => {
             // Media failures terminate the session before the setup promise rejects.
             if (!this.setupPending && !this.locallyEnded && !this.ignored) {
-              this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+              if (this.iceRestartPending) {
+                this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart ended the session.'));
+              } else {
+                this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+              }
             }
           });
         }
@@ -610,12 +711,22 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           return;
         }
         const ice = pc.iceConnectionState;
-        if ((ice === 'disconnected' || ice === 'failed') && !this.reconnectingMedia) {
+        if (ice === 'failed') {
+          if (!this.reconnectingMedia) {
+            this.reconnectingMedia = true;
+            this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE failed'));
+          }
+          void this.restartIce();
+        } else if (ice === 'disconnected' && !this.reconnectingMedia) {
           this.reconnectingMedia = true;
-          this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, `ICE ${ice}`));
-        } else if ((ice === 'connected' || ice === 'completed') && this.reconnectingMedia) {
-          this.reconnectingMedia = false;
-          this.emit('reconnected');
+          this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
+        } else if (ice === 'connected' || ice === 'completed') {
+          this.clearIceRestartTimer();
+          this.iceRestartPending = false;
+          if (this.reconnectingMedia) {
+            this.reconnectingMedia = false;
+            this.emit('reconnected');
+          }
         }
       };
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
@@ -643,6 +754,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private cleanupMediaHandlers(): void {
+    this.clearIceRestartTimer();
+    this.iceRestartPending = false;
     this.cleanupIceListener();
     if (this.audioElement) {
       if (typeof this.audioElement.pause === 'function') {
@@ -755,7 +868,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (this.closedEmitted) {
       return;
     }
+    this.clearIceRestartTimer();
+    this.iceRestartPending = false;
     this.closedEmitted = true;
+    this.onTerminated?.();
     this.emit('closed', end);
   }
 }

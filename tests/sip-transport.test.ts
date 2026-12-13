@@ -682,6 +682,8 @@ describe('SipTransport reconnection and wake recovery', () => {
 
     expect(registrar.connectCount).toBe(3);
     expect(device.state).toBe('registered');
+    expect(call.status()).toBe('reconnecting');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
     expect(call.status()).toBe('open');
   });
 
