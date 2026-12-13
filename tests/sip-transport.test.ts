@@ -31,6 +31,7 @@ function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
     dtmfPauseMs: 25,
     reconnectMinMs: 100,
     reconnectMaxMs: 400,
+    reconnectJitter: false,
     transportConstructor: registrar.transportConstructor(),
     sessionDescriptionHandlerFactory: registrar.sdhFactory(),
     ...overrides,
@@ -147,7 +148,7 @@ describe('SipTransport registration and token digest auth', () => {
     expect(digest.token).toBe(TOKEN);
   });
 
-  it('halts retries when registrar rejects with expired token (31205) until updateToken() + register()', async () => {
+  it('halts retries on 31205 and resumes automatically with updateToken()', async () => {
     vi.useFakeTimers();
     const { device, registrar } = track(makeRig());
     registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
@@ -165,11 +166,11 @@ describe('SipTransport registration and token digest auth', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length).toBe(countAfterFail);
 
-    // Supplying a fresh token and registering succeeds.
+    // The previous registration intent is still active.
     const freshToken = tokenExpiringAt(FUTURE_EXP + 3600, 'alice');
     registrar.script.registerReject = undefined;
     device.updateToken(freshToken);
-    await device.register();
+    await vi.advanceTimersByTimeAsync(1);
     expect(device.state).toBe('registered');
 
     const latestAuth = [...registrar.received]
@@ -682,6 +683,24 @@ describe('SipTransport reconnection and wake recovery', () => {
     expect(registrar.connectCount).toBe(3);
     expect(device.state).toBe('registered');
     expect(call.status()).toBe('open');
+  });
+
+  it('samples a new jitter delay without shrinking the next backoff', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = track(makeRig({ reconnectJitter: undefined }));
+    await device.register();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    registrar.script.connectError = new Error('offline');
+    registrar.dropConnection();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(registrar.connectCount).toBe(1);
+    random.mockReturnValue(0.5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrar.connectCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(registrar.connectCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrar.connectCount).toBe(3);
   });
 
   it('reconnects immediately when the browser comes back online or wakes from sleep', async () => {
