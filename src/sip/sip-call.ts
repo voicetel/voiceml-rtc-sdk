@@ -72,7 +72,8 @@ export interface OpenedInput {
  * because JSON escapes CR/LF control characters.
  */
 export function encodeParamHeaders(params: Record<string, string>): string[] {
-  const clean: Record<string, string> = {};
+  // Treat every parameter name, including __proto__, as a data key.
+  const clean: Record<string, string> = Object.create(null);
   let hasAny = false;
   for (const [key, value] of Object.entries(params)) {
     if (!key) {
