@@ -36,7 +36,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 ### 📞 Compatible Voice Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
 - **Exact state machines** — `Device` (`unregistered`, `registering`, `registered`, `destroyed`) and `Call` (`pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`) enforce legal transitions and event ordering independently of the transport.
-- **-compatible error codes** — `VoiceMLError` carries 's numeric codes (`31002`, `31103`, `31105`, `31205`, `31208`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
+- **-compatible error codes** — `VoiceMLError` carries 's numeric codes (`31002`, `31103`, `31105`, `31205`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
 
 ### 🔁 Production-Grade SIP-over-WSS Transport
 - **Built on `sip.js` 0.21.2** (peer dependency) — lazy-loaded on first `register()` or `connect()`, so constructing a `Device` opens no socket.
@@ -189,7 +189,8 @@ Every transport, authorization, media, and state failure is represented as a `Vo
 | `31201` | `Authorization` | Registrar rejected authorization (`401` / `403` / `407`) |
 | `31204` | `AccessTokenInvalid` | Access token cannot be decoded or is invalid |
 | `31205` | `AccessTokenExpired` | Access token expired; automatic retries halt until `updateToken()` |
-| `31208` | `MicrophonePermissionDenied` | User or browser denied microphone access |
+| `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
+| `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
 | `53000` | `SignalingConnectionError` | Signaling connection could not be established (`5xx`) |
 | `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out |
 
@@ -202,7 +203,13 @@ device.on('error', (err: VoiceMLError) => {
   if (err.code === ErrorCode.AccessTokenExpired) {
     // Mint a new token on your backend and rotate it
     void refreshToken().then((fresh) => device.updateToken(fresh));
-  } else if (err.code === ErrorCode.MicrophonePermissionDenied) {
+  }
+});
+
+// The microphone is the call's: this follows `disconnect`, and is not
+// raised on the device.
+call.on('error', (err: VoiceMLError) => {
+  if (err.code === ErrorCode.MicrophonePermissionDenied) {
     console.warn('Microphone access was denied:', err.solutions);
   }
 });
