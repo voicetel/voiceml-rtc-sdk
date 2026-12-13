@@ -27,6 +27,8 @@
     "build:cjs": "node scripts/build-cjs.mjs",
     "build:types": "tsc -p tsconfig.types.json",
     "test": "vitest run",
+    "posttest": "node scripts/voice-parity.mjs --if-configured",
+    "test:voice": "node scripts/voice-parity.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
