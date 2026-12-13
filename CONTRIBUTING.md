@@ -49,9 +49,30 @@ All existing tests must pass. Add meaningful tests for new behaviour, including 
 - Do not leave placeholders in production paths. Describe any unfinished integration precisely rather than claiming it works.
 - Keep generated output, dependencies, and local tooling configuration out of commits unless the repository deliberately tracks them.
 
+### Review thresholds
+
+The requirements below are merge criteria. Check `.github/workflows/ci.yml` for what runs automatically. The current workflow installs the lockfile, lints, typechecks, tests, builds and checks the package. For checks not yet automated, include the tool, version and result in the PR. A green workflow alone does not verify those criteria.
+
+- Run ESLint with the TypeScript rules and `npm run typecheck` (`tsc --noEmit`). Keep cyclomatic complexity at **10 or less per function**. Check changed files with ESLint's `complexity` rule. Refactor violations or justify an exception in the PR for maintainer review.
+- Compare duplication against the base branch with a clone detector such as jscpd. Reject new duplicate blocks of **50 tokens or more** by default. Configure the same minimum in both runs and document any threshold change.
+- Check unused exports as well as unreachable branches. Remove dead code before merge, taking care to distinguish documented package exports from unused internals.
+
+### Dependencies and security
+
+- Commit `package-lock.json` with dependency changes. CI uses `npm ci` so manifest and lockfile drift fails installation.
+- Run `npm audit` on every PR. High and critical findings block merge. Moderate findings require a linked remediation task or explicit maintainer approval.
+- Scan changes for secrets before committing or in CI, for example with Gitleaks. Use synthetic fixtures; never check in real credentials. If a secret was exposed, notify the owner privately so it can be revoked.
+- Where supported, run static security analysis such as Semgrep's JavaScript and TypeScript rules. Review findings for unsafe evaluation, injection and prototype pollution before merge.
+
 ## Tests and live verification
 
 Unit and transport tests must not use a network. Use the fake registrar, in-memory WebSocket, and fake media handlers in `tests/helpers/`. Browser, development-domain, PSTN, webhook, rtpengine, and device/emulator checks are separate integration checks.
+
+- Run `npm run test:coverage` and inspect the V8 report. The minimum is **90% lines and 85% branches**. Coverage below either floor must fail the coverage gate in CI; until enforced automatically, report both figures for review.
+- Require **100% passing tests**. Do not merge flaky tests or use skips to hide failures. Any temporary `test.skip` needs a linked task and must be resolved before merge. Run the built-package suite after building so conditional tests actually execute.
+- Every bug fix needs a regression test that fails before the fix. Exercise every transition in [the state machines](docs/state-machines.md), including expired tokens, mid-call socket loss and a 401 on re-registration.
+- Test REGISTER, INVITE, re-INVITE, BYE, MESSAGE and every other method the SDK sends against the fake registrar. Include REFER when adding transfers. Assert retry timing after socket loss, network change and wake, and cover both RTP tones (RFC 2833/4733) and SIP INFO fallback.
+- Keep one continuous integration scenario covering registration, outgoing call, media and hangup. Block outbound sockets in the unit-test harness; reserve real connections for explicitly invoked live checks. Budget **under 60 seconds** for unit tests and **under five minutes** for the offline integration suite in CI.
 
 A local proxy is not the deployed VoiceML platform. Record live checks and their evidence on the owning task, and do not mark a release complete while its live acceptance criteria remain unrun or unverified.
 
