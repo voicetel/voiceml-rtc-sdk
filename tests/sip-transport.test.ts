@@ -31,6 +31,7 @@ function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
     dtmfPauseMs: 25,
     reconnectMinMs: 100,
     reconnectMaxMs: 400,
+    reconnectJitter: false,
     transportConstructor: registrar.transportConstructor(),
     sessionDescriptionHandlerFactory: registrar.sdhFactory(),
     ...overrides,
@@ -682,6 +683,24 @@ describe('SipTransport reconnection and wake recovery', () => {
     expect(registrar.connectCount).toBe(3);
     expect(device.state).toBe('registered');
     expect(call.status()).toBe('open');
+  });
+
+  it('samples a new jitter delay without shrinking the next backoff', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = track(makeRig({ reconnectJitter: undefined }));
+    await device.register();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    registrar.script.connectError = new Error('offline');
+    registrar.dropConnection();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(registrar.connectCount).toBe(1);
+    random.mockReturnValue(0.5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrar.connectCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(registrar.connectCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrar.connectCount).toBe(3);
   });
 
   it('reconnects immediately when the browser comes back online or wakes from sleep', async () => {
