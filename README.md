@@ -257,6 +257,13 @@ const device = new Device(token, {
 This limits audio codecs to PCMU and Opus. The peer must also support PCMU
 for the call to use it. Check `call.codec` after `accept` to see what was negotiated.
 
+For a `client:` destination, SIP `180 Ringing` followed by `486 Busy Here`
+without an explicit platform error matches the SDK receiver's `reject()`
+sequence. The caller gets `call.error` (`31000 UnknownError`) while ringing,
+then `disconnect`. Listen on the call for this error; it does not reach
+`device.error`. The underlying SIP error is available as `error.originalError`.
+An immediate `486` still reports `31002` on both the device and the call.
+
 ## 🔗 Related Projects
 
 | Repository | Description |
