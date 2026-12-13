@@ -18,6 +18,7 @@ import type {
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
 import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '../errors.js';
+import type { VoiceMLError } from '../errors.js';
 import type { Transport, TransportCall, TransportEvents } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
@@ -41,6 +42,8 @@ export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.
 const DEFAULT_REGISTER_EXPIRES = 600;
 const DEFAULT_RECONNECT_MIN_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+/** How long destroy() waits for the registrar to let the registration go. */
+const UNREGISTER_DEADLINE_MS = 1_500;
 const DEFAULT_DTMF_PAUSE_MS = 500;
 const DEFAULT_OUTGOING_TARGET = 'client';
 
@@ -110,6 +113,29 @@ function makeTargetUri(
 }
 
 /**
+ * Whether sip.js has a REGISTER of this registerer unanswered: one the
+ * transport sent, or the periodic refresh sip.js sends by itself.
+ */
+function isWaiting(registerer: Registerer): boolean {
+  return (registerer as unknown as { waiting?: boolean }).waiting === true;
+}
+
+/** Resolves once the REGISTER a registerer has unanswered is settled. */
+function settled(registerer: Registerer): Promise<void> {
+  if (!isWaiting(registerer)) {
+    return Promise.resolve();
+  }
+
+  const { waitingChange } = registerer as unknown as {
+    waitingChange: { addListener(listener: () => void, options: { once: boolean }): void };
+  };
+
+  return new Promise((resolve) => {
+    waitingChange.addListener(() => resolve(), { once: true });
+  });
+}
+
+/**
  * Clears any Authorization / Proxy-Authorization header cached on sip.js's
  * long-lived Registerer request message so the next REGISTER or un-REGISTER
  * is freshly challenged and authenticated with the current access token.
@@ -120,6 +146,24 @@ function clearRegistererAuthHeaders(registerer: Registerer | undefined): void {
     delete req.headers.Authorization;
     delete req.headers['Proxy-Authorization'];
   }
+}
+
+/**
+ * Unregisters a registerer for the last time. A REGISTER still unanswered
+ * is waited for first: it may yet bind the contact.
+ */
+async function releaseRegistration(registerer: Registerer): Promise<void> {
+  await settled(registerer);
+  if (String(registerer.state) !== 'Registered') {
+    return;
+  }
+
+  clearRegistererAuthHeaders(registerer);
+  await new Promise<void>((resolve, reject) => {
+    registerer
+      .unregister({ requestDelegate: { onAccept: () => resolve(), onReject: () => resolve() } })
+      .catch(reject);
+  });
 }
 
 export class SipTransport extends Emitter<TransportEvents> implements Transport {
@@ -144,6 +188,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private userAgent: UserAgent | undefined;
   private registerer: Registerer | undefined;
   private startPromise: Promise<void> | undefined;
+  private registerPromise: Promise<void> | undefined;
+  private reregisterQueued = false;
+  private abandonRegister: ((error: VoiceMLError) => void) | undefined;
+  private reconnecting = false;
 
   private wantRegistered = false;
   private registered = false;
@@ -198,12 +246,49 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     clearRegistererAuthHeaders(this.registerer);
 
     if (this.wantRegistered && this.userAgent.isConnected()) {
-      void this.sendRegister().catch((error: unknown) => {
-        if (!this.destroyed) {
-          this.emit('error', asVoiceMLError(error, ErrorCode.Authorization));
+      this.reregister();
+    }
+  }
+
+  // Registers with a new token. A REGISTER already under way may have been
+  // signed with the old one, so this waits for it and then sends another;
+  // tokens that arrive in the meantime are covered by that one.
+  private reregister(): void {
+    const current = this.registerPromise;
+    if (!current) {
+      this.registerWithNewToken();
+      return;
+    }
+
+    if (this.reregisterQueued) {
+      return;
+    }
+
+    this.reregisterQueued = true;
+    void current
+      .catch(() => undefined)
+      .then(() => {
+        // unregister() withdraws the request.
+        if (!this.reregisterQueued) {
+          return;
+        }
+
+        this.reregisterQueued = false;
+        // The exchange may have been refused for its expired token, which
+        // ends the wish to be registered: the new token renews it.
+        this.wantRegistered = true;
+        if (!this.destroyed && this.userAgent?.isConnected()) {
+          this.registerWithNewToken();
         }
       });
-    }
+  }
+
+  private registerWithNewToken(): void {
+    void this.sendRegister().catch((error: unknown) => {
+      if (!this.destroyed) {
+        this.emit('error', asVoiceMLError(error, ErrorCode.Authorization));
+      }
+    });
   }
 
   async register(): Promise<void> {
@@ -211,17 +296,36 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
+    const wasRetrying = this.reconnectTimer !== undefined;
     this.clearReconnectTimer();
     this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
     this.wantRegistered = true;
 
-    await this.ensureConnected();
-    await this.sendRegister();
+    try {
+      await this.ensureConnected();
+      await this.sendRegister();
+    } catch (error) {
+      // This attempt took the place of an automatic retry that was due:
+      // when it fails, the retry is put back. An expired token has cleared
+      // wantRegistered by now, and scheduleReconnect leaves it alone.
+      if (wasRetrying) {
+        this.scheduleReconnect();
+      }
+
+      throw error;
+    }
   }
 
   async unregister(): Promise<void> {
     this.wantRegistered = false;
+    this.reregisterQueued = false;
     this.clearReconnectTimer();
+
+    // sip.js refuses a second REGISTER while one is unanswered.
+    await this.registerPromise?.catch(() => undefined);
+    if (this.registerer) {
+      await settled(this.registerer);
+    }
 
     if (!this.registerer) {
       if (this.registered) {
@@ -287,21 +391,37 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registered = false;
     this.clearReconnectTimer();
     this.detachBrowserListeners();
+    this.abandonRegister?.(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
 
     const reg = this.registerer;
     this.registerer = undefined;
-    if (reg) {
-      void reg.dispose().catch(() => undefined);
-    }
-
     const ua = this.userAgent;
     this.userAgent = undefined;
     this.startPromise = undefined;
     if (ua) {
-      void ua.stop().catch(() => undefined);
+      void this.shutDown(ua, reg);
     }
 
     this.removeAllListeners();
+  }
+
+  // Gives the registration up and closes the socket once the registrar has
+  // answered, or at the deadline when it does not. The un-REGISTER needs a
+  // challenge answered, so the socket cannot close behind the request.
+  // destroy() does not wait for this: the transport is over for its caller.
+  private async shutDown(ua: UserAgent, reg: Registerer | undefined): Promise<void> {
+    if (reg && ua.isConnected()) {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        releaseRegistration(reg).catch(() => undefined),
+        new Promise<void>((resolve) => {
+          deadline = setTimeout(resolve, UNREGISTER_DEADLINE_MS);
+        }),
+      ]);
+      clearTimeout(deadline);
+    }
+
+    await ua.stop().catch(() => undefined);
   }
 
   /**
@@ -309,7 +429,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * (same path as browser `online` or wake from sleep).
    */
   reconnectNow(): void {
-    if (this.destroyed || !this.wantRegistered || !this.userAgent) {
+    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.registerPromise) {
       return;
     }
 
@@ -370,8 +490,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     if (!this.startPromise) {
-      this.startPromise = ua
-        .start()
+      // start() connects only a user agent that is not started yet. On one
+      // whose socket dropped, or whose first connection failed, it returns
+      // without connecting, and reconnect() is what opens the socket.
+      const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
+      this.startPromise = opening
         .catch((error: unknown) => {
           throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
         })
@@ -442,7 +565,24 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return this.currentCredentials;
   }
 
-  private async sendRegister(): Promise<void> {
+  // Sends a REGISTER, or joins the one under way: a registrar is asked one
+  // thing at a time, and sip.js refuses a second request while one is
+  // unanswered.
+  private sendRegister(): Promise<void> {
+    if (!this.registerPromise) {
+      const exchange = this.exchangeRegister().finally(() => {
+        if (this.registerPromise === exchange) {
+          this.registerPromise = undefined;
+          this.abandonRegister = undefined;
+        }
+      });
+      this.registerPromise = exchange;
+    }
+
+    return this.registerPromise;
+  }
+
+  private async exchangeRegister(): Promise<void> {
     if (this.destroyed || !this.userAgent || !this.sip) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport is not available.');
     }
@@ -456,13 +596,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const reg = this.registerer;
-    clearRegistererAuthHeaders(reg);
     await new Promise<void>((resolve, reject) => {
-      void reg
-        .register({
+      this.abandonRegister = reject;
+
+      // The refresh sip.js sends by itself may be under way.
+      const ready = isWaiting(reg) ? settled(reg) : undefined;
+      const send = (): Promise<unknown> => {
+        clearRegistererAuthHeaders(reg);
+        return reg.register({
           requestDelegate: {
             onAccept: () => {
               clearRegistererAuthHeaders(reg);
+              // An answer to an exchange given up since is no news.
+              if (reg !== this.registerer) {
+                return;
+              }
               this.reconnectDelayMs = this.reconnectMinMs;
               const wasRegistered = this.registered;
               this.registered = true;
@@ -473,6 +621,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
             },
             onReject: (response) => {
               clearRegistererAuthHeaders(reg);
+              if (reg !== this.registerer) {
+                return;
+              }
               const err = mapSipResponseError(
                 response.message.statusCode ?? 403,
                 response.message.reasonPhrase,
@@ -490,17 +641,39 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               reject(err);
             },
           },
-        })
-        .catch((error: unknown) => {
-          reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
         });
+      };
+
+      (ready ? ready.then(send) : send()).catch((error: unknown) => {
+        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+      });
     });
+  }
+
+  // Gives up the REGISTER under way: its socket is gone, so its answer
+  // cannot come, and sip.js would hold the registerer until the request
+  // timed out. The next REGISTER is sent by a registerer of its own.
+  private giveUpRegister(): void {
+    const reg = this.registerer;
+    if (!reg || !isWaiting(reg)) {
+      return;
+    }
+
+    this.registerer = undefined;
+    void reg.dispose().catch(() => undefined);
+
+    const abandon = this.abandonRegister;
+    this.registerPromise = undefined;
+    this.abandonRegister = undefined;
+    abandon?.(voiceMLError(ErrorCode.SignalingConnectionClosed));
   }
 
   private onTransportDisconnect(error?: Error): void {
     if (this.destroyed) {
       return;
     }
+
+    this.giveUpRegister();
 
     if (this.registered) {
       this.registered = false;
@@ -518,6 +691,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   private onIncomingInvite(invitation: Invitation): void {
     if (this.destroyed) {
+      // The registration is being given up: nobody is here to answer.
+      void invitation.reject({ statusCode: 480 }).catch(() => undefined);
       return;
     }
 
@@ -544,14 +719,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private async attemptReconnect(): Promise<void> {
-    if (this.destroyed || !this.wantRegistered || !this.userAgent) {
+    // One attempt at a time. Its failure is reported once and schedules the
+    // next, whoever else asked for it.
+    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.reconnecting) {
       return;
     }
 
+    this.reconnecting = true;
     try {
-      if (!this.userAgent.isConnected()) {
-        await this.userAgent.reconnect();
-      }
+      await this.ensureConnected();
       if (!this.destroyed && this.wantRegistered) {
         await this.sendRegister();
       }
@@ -560,10 +736,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         return;
       }
       const mapped = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
-      this.emit('error', mapped);
+      // A socket that dropped during the attempt has been reported already.
+      if (mapped.code !== ErrorCode.SignalingConnectionClosed) {
+        this.emit('error', mapped);
+      }
       if (this.wantRegistered && mapped.code !== ErrorCode.AccessTokenExpired) {
         this.scheduleReconnect();
       }
+    } finally {
+      this.reconnecting = false;
     }
   }
 
