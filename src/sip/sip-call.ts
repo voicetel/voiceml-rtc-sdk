@@ -205,6 +205,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
   private codecValue: Codec | undefined;
+  private readonly recordAnswerCodec: SessionDescriptionHandlerModifier = (description) => {
+    if (description.type === 'answer') {
+      const negotiated = extractPrimaryCodec(description.sdp);
+      if (negotiated) {
+        this.codecValue = negotiated;
+      }
+    }
+    return Promise.resolve(description);
+  };
   private muted = false;
   private locallyEnded = false;
   private ignored = false;
@@ -278,7 +287,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
     void inviter
       .invite({
-        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
+        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
         sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
         requestDelegate: {
           onProgress: (response) => {
@@ -375,7 +384,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.setupPending = true;
     try {
       await invitation.accept({
-        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
+        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
         sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
       });
     } catch (error) {
@@ -530,7 +539,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private attachSession(session: Session): void {
     this.session = session;
-    session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier];
+    session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier, this.recordAnswerCodec];
     session.sessionDescriptionHandlerOptionsReInvite = this.mediaConfig.sdhOptions;
 
     session.delegate = {

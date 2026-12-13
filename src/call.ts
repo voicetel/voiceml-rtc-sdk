@@ -338,6 +338,9 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
+    // An incoming Call starts with the offer's codec. Replace it with the
+    // answer's negotiated codec before the application sees `accept`.
+    this.codecValue = this.media.codec;
     this.statusValue = 'open';
 
     if (!this.wasConnected) {
