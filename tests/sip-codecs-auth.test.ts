@@ -186,4 +186,22 @@ describe('SIP token credentials and digest authentication', () => {
     expect(fallback.get('ticket')).toBe('42');
     expect(fallback.get('region')).toBe('us1');
   });
+
+  it('serializes non-string parameter values as JSON strings, as the platform decoder requires', () => {
+    // The platform edge parses X-VoiceML-Params as a strict JSON object of
+    // strings; a number, boolean or nested value would fail the decode and
+    // fail the call. encodeParamHeaders coerces every value with String().
+    const headers = encodeParamHeaders({
+      To: 123 as unknown as string,
+      Flag: true as unknown as string,
+      Nested: { deep: 1 } as unknown as string,
+    });
+
+    expect(headers).toHaveLength(1);
+    const parsed: unknown = JSON.parse(headers[0].slice('X-VoiceML-Params: '.length));
+    expect(parsed).toEqual({ To: '123', Flag: 'true', Nested: '[object Object]' });
+    for (const value of Object.values(parsed as Record<string, unknown>)) {
+      expect(typeof value).toBe('string');
+    }
+  });
 });
