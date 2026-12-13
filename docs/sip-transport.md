@@ -38,4 +38,6 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 
 - On unexpected WebSocket disconnect while registered, `SipTransport` emits `unregistered` and `error` (`SignalingConnectionClosed`) and retries `reconnect()` + `REGISTER` with exponential backoff (`reconnectMinMs` to `reconnectMaxMs`), leaving established call dialogs intact where the network allows.
 - Browser `window` `online` and `document` `visibilitychange` (`visible`) events trigger an immediate reconnect attempt (`reconnectNow()`), cleaned up on `destroy()`.
-- A registrar rejection mapped to `ErrorCode.AccessTokenExpired` (`31205`) halts automatic retries until `updateToken()` + `register()` supplies a fresh token.
+- `tokenWillExpire` follows the JWT deadline even while offline or only placing calls. It fires ten seconds before expiry by default (`tokenRefreshMs`), or on the next timer turn for a still-valid token already inside that window.
+- Before retrying registration, the SDK checks `exp` locally. An expired token or explicit expiry response (`31205` or an expiry reason) pauses registration and raises `AccessTokenExpired`. The edge can return the same 403 (`32202`) for an expired token as for other bad credentials. Three final 401/403/407 denials also pause retries; ordinary digest challenges do not count.
+- `updateToken()` with a fresh token resumes a requested registration automatically. An outgoing-only device stays unregistered.
