@@ -42,6 +42,8 @@ export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.
 const DEFAULT_REGISTER_EXPIRES = 600;
 const DEFAULT_RECONNECT_MIN_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+/** How long destroy() waits for the registrar to let the registration go. */
+const UNREGISTER_DEADLINE_MS = 1_500;
 const DEFAULT_DTMF_PAUSE_MS = 500;
 const DEFAULT_OUTGOING_TARGET = 'client';
 
@@ -144,6 +146,24 @@ function clearRegistererAuthHeaders(registerer: Registerer | undefined): void {
     delete req.headers.Authorization;
     delete req.headers['Proxy-Authorization'];
   }
+}
+
+/**
+ * Unregisters a registerer for the last time. A REGISTER still unanswered
+ * is waited for first: it may yet bind the contact.
+ */
+async function releaseRegistration(registerer: Registerer): Promise<void> {
+  await settled(registerer);
+  if (String(registerer.state) !== 'Registered') {
+    return;
+  }
+
+  clearRegistererAuthHeaders(registerer);
+  await new Promise<void>((resolve, reject) => {
+    registerer
+      .unregister({ requestDelegate: { onAccept: () => resolve(), onReject: () => resolve() } })
+      .catch(reject);
+  });
 }
 
 export class SipTransport extends Emitter<TransportEvents> implements Transport {
@@ -375,18 +395,33 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const reg = this.registerer;
     this.registerer = undefined;
-    if (reg) {
-      void reg.dispose().catch(() => undefined);
-    }
-
     const ua = this.userAgent;
     this.userAgent = undefined;
     this.startPromise = undefined;
     if (ua) {
-      void ua.stop().catch(() => undefined);
+      void this.shutDown(ua, reg);
     }
 
     this.removeAllListeners();
+  }
+
+  // Gives the registration up and closes the socket once the registrar has
+  // answered, or at the deadline when it does not. The un-REGISTER needs a
+  // challenge answered, so the socket cannot close behind the request.
+  // destroy() does not wait for this: the transport is over for its caller.
+  private async shutDown(ua: UserAgent, reg: Registerer | undefined): Promise<void> {
+    if (reg && ua.isConnected()) {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        releaseRegistration(reg).catch(() => undefined),
+        new Promise<void>((resolve) => {
+          deadline = setTimeout(resolve, UNREGISTER_DEADLINE_MS);
+        }),
+      ]);
+      clearTimeout(deadline);
+    }
+
+    await ua.stop().catch(() => undefined);
   }
 
   /**
@@ -656,6 +691,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   private onIncomingInvite(invitation: Invitation): void {
     if (this.destroyed) {
+      // The registration is being given up: nobody is here to answer.
+      void invitation.reject({ statusCode: 480 }).catch(() => undefined);
       return;
     }
 
