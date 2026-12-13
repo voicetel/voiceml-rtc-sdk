@@ -35,6 +35,11 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 - **DTMF**: sends digits over RFC 4733 RTP (`SessionDescriptionHandler.sendDtmf`), pausing `dtmfPauseMs` (default 500 ms) on `w`, and falling back to RFC 2976 SIP `INFO` (`application/dtmf-relay`) when RTP DTMF is unavailable.
 - **In-dialog messaging**: `sendMessage()` sends in-dialog SIP `MESSAGE` with JSON `CallMessage` payloads; incoming in-dialog `MESSAGE` requests are accepted and emitted as `messageReceived`.
 
+## Call quality and audio devices
+
+- **Quality**: `MediaMonitor` (`src/media/monitor.ts`) reads the peer connection's statistics once a second while a call is open and raises `sample`. It raises `volume` every 50 ms where the browser runs an `AudioContext`; one held suspended, for want of a user gesture, raises none. Warnings start five seconds into the call and last five seconds at least. The measures, names and thresholds are those of `the reference SDK` 2.19.1; `high-rtt`, `high-jitter`, `low-mos`, `high-packet-loss`, `high-packets-lost-fraction`, `low-bytes-received`, `low-bytes-sent` and `constant-audio-input-level` are the warnings.
+- **Devices**: `device.audio` (`src/media/audio-helper.ts`) is `null` where there are no media devices or the transport has no `useInput` and `useOutput`. `setInputDevice()` opens the new microphone for every call in progress before any changes over, so a failure leaves them as they were. It differs from 's in three ways: one speaker at a time, no ringtones or other sounds, and no audio processors.
+
 ## Reconnection and wake recovery
 
 - On unexpected WebSocket disconnect while registered, `SipTransport` emits `unregistered` and `error` (`SignalingConnectionClosed`) and retries `reconnect()` + `REGISTER` with exponential backoff (`reconnectMinMs` to `reconnectMaxMs`). Once signalling reconnects, established dialogs initiate an ICE restart re-INVITE rather than hanging up locally; live platform survival depends on `rtpengine` accepting the restart.

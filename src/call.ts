@@ -408,7 +408,9 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
-    this.codecValue = sample.codecName;
+    if (sample.codecName !== '') {
+      this.codecValue = sample.codecName;
+    }
     this.emit('sample', sample);
   }
 

@@ -34,6 +34,7 @@ import type { CredentialsResolver, SipCredentials } from './auth.js';
 import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
+import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
 
 type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' } });
@@ -195,7 +196,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly resolveCredentials: CredentialsResolver;
   private readonly iceServers: RTCIceServer[];
   private readonly codecModifier: SessionDescriptionHandlerModifier;
-  private readonly sdhOptions: SessionDescriptionHandlerOptions;
+  /** The microphone constraints and the speaker of calls from now on. */
+  private inputConstraints: MediaTrackConstraints = {};
+  private outputDeviceId = '';
   private readonly registerExpires: number;
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
@@ -247,7 +250,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
     this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES);
-    this.sdhOptions = { constraints: { audio: true, video: false } };
     this.registerExpires = options.registerExpires ?? DEFAULT_REGISTER_EXPIRES;
     this.reconnectMinMs = options.reconnectMinMs ?? DEFAULT_RECONNECT_MIN_MS;
     this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
@@ -447,11 +449,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   connect(params: Record<string, string>): TransportCall {
-    const call = SipTransportCall.createOutgoing(params, {
-      codecModifier: this.codecModifier,
-      sdhOptions: this.sdhOptions,
-      dtmfPauseMs: this.dtmfPauseMs,
-    });
+    const call = SipTransportCall.createOutgoing(params, this.mediaConfig());
     this.trackCall(call);
 
     if (this.destroyed) {
@@ -461,6 +459,43 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     void this.placeOutgoingCall(call, params);
     return call;
+  }
+
+  private mediaConfig(): SipCallMediaConfig {
+    return {
+      codecModifier: this.codecModifier,
+      sdhOptions: () => this.sdhOptions(),
+      outputDeviceId: () => this.outputDeviceId,
+      dtmfPauseMs: this.dtmfPauseMs,
+    };
+  }
+
+  private sdhOptions(): SessionDescriptionHandlerOptions {
+    const audio = Object.keys(this.inputConstraints).length > 0 ? { ...this.inputConstraints } : true;
+    return { constraints: { audio, video: false } } as SessionDescriptionHandlerOptions;
+  }
+
+  /**
+   * Captures with these constraints from now on. Every call in progress
+   * opens the microphone before any changes over, so that one that cannot
+   * leaves them all as they were.
+   */
+  async useInput(constraints: MediaTrackConstraints): Promise<void> {
+    const opened = await Promise.allSettled([...this.calls].map((call) => call.openInput(constraints)));
+    const failed = opened.find((each) => each.status === 'rejected');
+    if (failed) {
+      opened.forEach((each) => each.status === 'fulfilled' && each.value.discard());
+      throw asVoiceMLError(failed.reason, ErrorCode.MediaConnectionFailed);
+    }
+
+    this.inputConstraints = constraints;
+    await Promise.all(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
+  }
+
+  /** Plays calls on this device from now on. An empty string is the default one. */
+  async useOutput(deviceId: string): Promise<void> {
+    await Promise.all([...this.calls].map((call) => call.useOutput(deviceId)));
+    this.outputDeviceId = deviceId;
   }
 
   private trackCall(call: SipTransportCall): void {
@@ -559,7 +594,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
         extraHeaders,
         sessionDescriptionHandlerModifiers: [this.codecModifier],
-        sessionDescriptionHandlerOptions: this.sdhOptions,
+        sessionDescriptionHandlerOptions: this.sdhOptions(),
       });
 
       logCall(this.log, call, inviter, 'outgoing');
@@ -925,11 +960,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
-    const call = SipTransportCall.fromInvitation(invitation, {
-      codecModifier: this.codecModifier,
-      sdhOptions: this.sdhOptions,
-      dtmfPauseMs: this.dtmfPauseMs,
-    });
+    const call = SipTransportCall.fromInvitation(invitation, this.mediaConfig());
     this.trackCall(call);
     logCall(this.log, call, invitation, 'incoming');
     this.emit('incoming', call);

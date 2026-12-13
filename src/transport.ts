@@ -66,6 +66,20 @@ export interface Transport extends Emitter<TransportEvents> {
   connect(params: Record<string, string>): TransportCall;
 
   /**
+   * Captures with these constraints from now on: calls in progress change
+   * over, and later ones start with them. Rejects, with nothing changed,
+   * when a microphone cannot be opened. A transport without it, or without
+   * useOutput, gives a device no `audio`.
+   */
+  useInput?(constraints: MediaTrackConstraints): Promise<void>;
+
+  /**
+   * Plays on this device from now on, calls in progress included. An empty
+   * string is the browser's default.
+   */
+  useOutput?(deviceId: string): Promise<void>;
+
+  /**
    * Releases everything the transport holds: the calls, the registration
    * and the connection.
    */

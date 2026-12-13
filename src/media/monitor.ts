@@ -106,10 +106,19 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.startedAt = Date.now();
     this.timers.push(setInterval(() => void this.takeSample(), SAMPLE_INTERVAL_MS));
 
-    this.meter = source.local && source.remote ? VolumeMeter.create(source.local, source.remote) : undefined;
-    if (this.meter) {
-      this.timers.push(setInterval(() => this.takeVolumes(), VOLUME_INTERVAL_MS));
-    }
+    this.timers.push(setInterval(() => this.takeVolumes(), VOLUME_INTERVAL_MS));
+    this.setStreams(source.local, source.remote);
+  }
+
+  /**
+   * Measures the volumes of these streams from now on. A meter hears the
+   * track a stream had when it was made, so a change of microphone needs a
+   * new one, also when the stream is the same.
+   */
+  setStreams(local: MediaStream | undefined, remote: MediaStream | undefined): void {
+    this.meter?.close();
+    this.meter = this.source && local && remote ? VolumeMeter.create(local, remote) : undefined;
+    this.inputSeconds = [];
   }
 
   /** Stops measuring, and forgets what was measured. */
