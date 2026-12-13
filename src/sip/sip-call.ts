@@ -192,6 +192,9 @@ function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   if (pt === '8') {
     return 'pcma';
   }
+  if (pt === '18') {
+    return 'g729';
+  }
 
   const rtpmap = new RegExp(`^a=rtpmap:${pt}\\s+([^/\\s]+)`, 'i');
   for (const line of lines) {

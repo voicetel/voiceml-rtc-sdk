@@ -364,7 +364,7 @@ describe('SipTransportCall uncovered branches', () => {
     });
   });
 
-  it('extracts pcma (PT 8) and yields undefined for SDP missing audio lines or rtpmap entries', async () => {
+  it('extracts static and dynamic codec payloads and yields undefined for unmapped entries', async () => {
     const { device, registrar } = makeRig();
     await device.register();
 
@@ -381,23 +381,29 @@ describe('SipTransportCall uncovered branches', () => {
       '',
     ].join('\r\n');
 
+    const g729Sdp = ['v=0', 'm=audio 49170 RTP/SAVPF 18', ''].join('\r\n');
+    const dynamicG729Sdp = ['v=0', 'm=audio 49170 RTP/SAVPF 96', 'a=rtpmap:96 G729/8000', ''].join('\r\n');
     const noAudioSdp = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', ''].join('\r\n');
     const noPayloadSdp = ['v=0', 'm=audio 49170 RTP/SAVPF', ''].join('\r\n');
     const unmappedPtSdp = ['v=0', 'm=audio 49170 RTP/SAVPF 99', ''].join('\r\n');
 
     registrar.sendIncomingInvite({ sdp: pcmaSdp });
+    registrar.sendIncomingInvite({ sdp: g729Sdp });
+    registrar.sendIncomingInvite({ sdp: dynamicG729Sdp });
     registrar.sendIncomingInvite({ sdp: noAudioSdp });
     registrar.sendIncomingInvite({ sdp: noPayloadSdp });
     registrar.sendIncomingInvite({ sdp: unmappedPtSdp });
     registrar.sendIncomingInvite({ sdp: '' });
     await flushMicrotasks();
 
-    expect(incoming).toHaveLength(5);
+    expect(incoming).toHaveLength(7);
     expect(incoming[0].codec).toBe('pcma');
-    expect(incoming[1].codec).toBeUndefined();
-    expect(incoming[2].codec).toBeUndefined();
+    expect(incoming[1].codec).toBe('g729');
+    expect(incoming[2].codec).toBe('g729');
     expect(incoming[3].codec).toBeUndefined();
     expect(incoming[4].codec).toBeUndefined();
+    expect(incoming[5].codec).toBeUndefined();
+    expect(incoming[6].codec).toBeUndefined();
   });
 
   it('guards accept() and reject() when invoked on an outgoing SipTransportCall', async () => {

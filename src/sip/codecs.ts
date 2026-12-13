@@ -1,13 +1,13 @@
 // Audio codec ordering for WebRTC SDP offers and answers.
 //
-// VoiceML's media relay (rtpengine) negotiates Opus, PCMU (G.711 u-law) and
-// PCMA (G.711 A-law). Keeping CN (comfort noise) and telephone-event (RFC
-// 4733 DTMF) alongside the preferred audio codecs ensures DTMF works in-band
-// over RTP while stripping codecs the platform does not use.
+// The preference order is Opus, PCMU (G.711 u-law), PCMA (G.711 A-law), and
+// G.729 where the WebRTC implementation offers it. CN (comfort noise) and
+// telephone-event (RFC 4733 DTMF) stay alongside the audio codecs. Codecs the
+// browser did not offer are never synthesized into its SDP.
 
 import type { SessionDescriptionHandlerModifier } from 'sip.js' with { 'resolution-mode': 'import' };
 
-export const DEFAULT_CODEC_PREFERENCES: readonly string[] = ['opus', 'pcmu', 'pcma'];
+export const DEFAULT_CODEC_PREFERENCES: readonly string[] = ['opus', 'pcmu', 'pcma', 'g729'];
 
 const AUXILIARY_CODECS: readonly string[] = ['cn', 'telephone-event'];
 
@@ -15,6 +15,7 @@ const STATIC_PAYLOAD_NAMES: Readonly<Record<string, string>> = {
   '0': 'pcmu',
   '8': 'pcma',
   '13': 'cn',
+  '18': 'g729',
 };
 
 /**
