@@ -31,7 +31,7 @@ async function setup() {
 it('can refresh from the expiry error handler while the socket is offline', async () => {
   const { device, attempts, token } = await setup();
   device.on('error', (error) => {
-    if (error.code === ErrorCode.AccessTokenExpired) device.updateToken(token(600));
+    if (error.code === ErrorCode.AccessTokenExpiredVoice) device.updateToken(token(600));
   });
   vi.setSystemTime(Date.now() + 90_000);
   await vi.advanceTimersByTimeAsync(2000);
@@ -45,7 +45,7 @@ it('pauses registration after sleep until a replacement token arrives', async ()
   vi.setSystemTime(Date.now() + 90_000);
   await vi.advanceTimersByTimeAsync(120_000);
   expect(attempts()).toBe(1);
-  expect(errors.filter(code => code === ErrorCode.AccessTokenExpired)).toHaveLength(1);
+  expect(errors.filter(code => code === ErrorCode.AccessTokenExpiredVoice)).toHaveLength(1);
   device.updateToken(token(600));
   await vi.advanceTimersByTimeAsync(1);
   expect(device.state).toBe('registered');

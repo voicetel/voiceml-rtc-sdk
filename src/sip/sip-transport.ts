@@ -1006,7 +1006,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       if (mapped.code !== ErrorCode.SignalingConnectionClosed) {
         this.emit('error', mapped);
       }
-      if (this.wantRegistered && mapped.code !== ErrorCode.AccessTokenExpired) {
+      if (this.wantRegistered && mapped.code !== ErrorCode.AccessTokenExpired && mapped.code !== ErrorCode.AccessTokenExpiredVoice) {
         this.scheduleReconnect();
       }
     } finally {
