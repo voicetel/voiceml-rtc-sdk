@@ -6,7 +6,7 @@
 
 Creating `new SipTransport(options)` or `new Device(token, { sip: options })` opens no WebSocket and sends no SIP traffic. A connection is opened lazily on the first `register()` or `connect()`.
 
-`sip.js` 0.21.2 ships as an ES module (`"type": "module"`). To support both ESM (`import`) and CommonJS (`require`) consumers on Node 18.17+ and in bundlers, `SipTransport` loads `sip.js` dynamically via `import('sip.js')` on first connection rather than at module evaluation time.
+`sip.js` 0.21.2 ships as an ES module (`"type": "module"`). To support both ESM (`import`) and CommonJS (`require`) consumers on Node 20.19+ and in bundlers, `SipTransport` loads `sip.js` dynamically via `import('sip.js')` on first connection rather than at module evaluation time.
 
 ## Access-token SIP digest authentication
 
@@ -31,13 +31,13 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 
 - **Codecs**: `createCodecModifier()` orders SDP audio payloads to `['opus', 'pcmu', 'pcma']` by default (keeping `CN` and `telephone-event`), strips unsupported codecs, and sets `useinbandfec=1` on Opus `a=fmtp`.
 - **ICE**: defaults to `stun:stun.l.google.com:19302` (`DEFAULT_ICE_SERVERS`); callers may pass platform TURN/STUN servers via `iceServers`.
-- **ICE recovery**: ICE `disconnected` raises `reconnecting` but is allowed to recover on its own. ICE `failed`, or a signalling socket reconnection with an established dialog, sends one re-INVITE with `sessionDescriptionHandlerOptions.offerOptions.iceRestart: true`; repeated triggers share the same restart. ICE `connected` / `completed` raises `reconnected`. If media does not recover within 10 seconds, the call ends with `MediaConnectionFailed` (53405).
+- **ICE recovery**: ICE `disconnected` raises `reconnecting` and is allowed to recover on its own. ICE `failed`, or a signalling socket reconnection with an established dialog, sends one re-INVITE with `sessionDescriptionHandlerOptions.offerOptions.iceRestart: true`; repeated triggers share the same restart. A `491 Request Pending` glare response rolls back the unaccepted offer and retries after an RFC 3261 §14.1 random delay; `481` and `408` end the call with `MediaConnectionFailed` (53405). On a call whose ICE media remained `connected` / `completed`, an accepted or non-fatal refused restart settles as `reconnected` without tearing down healthy audio; if lost media does not recover within 10 seconds, the call ends with `MediaConnectionFailed` (53405). Verified offline in `tests/ice-restart.test.ts` and in Chromium through a local SIP proxy; live platform `rtpengine` interoperability remains to be confirmed against a development domain.
 - **DTMF**: sends digits over RFC 4733 RTP (`SessionDescriptionHandler.sendDtmf`), pausing `dtmfPauseMs` (default 500 ms) on `w`, and falling back to RFC 2976 SIP `INFO` (`application/dtmf-relay`) when RTP DTMF is unavailable.
 - **In-dialog messaging**: `sendMessage()` sends in-dialog SIP `MESSAGE` with JSON `CallMessage` payloads; incoming in-dialog `MESSAGE` requests are accepted and emitted as `messageReceived`.
 
 ## Reconnection and wake recovery
 
-- On unexpected WebSocket disconnect while registered, `SipTransport` emits `unregistered` and `error` (`SignalingConnectionClosed`) and retries `reconnect()` + `REGISTER` with exponential backoff (`reconnectMinMs` to `reconnectMaxMs`), leaving established call dialogs intact where the network allows.
+- On unexpected WebSocket disconnect while registered, `SipTransport` emits `unregistered` and `error` (`SignalingConnectionClosed`) and retries `reconnect()` + `REGISTER` with exponential backoff (`reconnectMinMs` to `reconnectMaxMs`). Once signalling reconnects, established dialogs initiate an ICE restart re-INVITE rather than hanging up locally; live platform survival depends on `rtpengine` accepting the restart.
 - Each retry waits between half and all of its current backoff, sampled independently. Set `reconnectJitter: false` for deterministic delays.
 - Browser `window` `online` and `document` `visibilitychange` (`visible`) events trigger an immediate reconnect attempt (`reconnectNow()`), cleaned up on `destroy()`.
 - `tokenWillExpire` follows the JWT deadline even while offline or only placing calls. It fires ten seconds before expiry by default (`tokenRefreshMs`), or on the next timer turn for a still-valid token already inside that window.
