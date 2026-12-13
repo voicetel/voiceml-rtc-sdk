@@ -21,6 +21,7 @@ import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
+import { isClientIdentity } from '../token.js';
 import { mapSipResponseError } from './auth.js';
 
 const SIP_STATE = {
@@ -142,11 +143,10 @@ export function extractCustomParameters(headers: Record<string, Array<{ raw: str
 const CALL_SID_HEADER = 'X-Twilio-CallSid';
 const ACCOUNT_SID_HEADER = 'X-Twilio-AccountSid';
 const VERSTAT_HEADER = 'X-Twilio-VerStat';
+const CLIENT_FROM_HEADER = 'X-VoiceML-From';
 
 /**
- * A party of a call as  names it: a number as it is, and a client as
- * `client:<identity>`. The SIP address has the bare identity. An identity of
- * digits alone cannot be told from a number there, and is taken for one.
+ * Without a public client identity, an all-digit SIP user looks like a number.
  */
 function partyOf(user: string): string {
   return /^\+?\d+$/.test(user) || user === 'anonymous' ? user : `client:${user}`;
@@ -157,7 +157,10 @@ function extractIncomingParameters(invitation: Invitation): Record<string, strin
   const params: Record<string, string> = {};
 
   const fromUser = req.from?.uri?.user;
-  if (fromUser) {
+  const publicFrom = readHeader(req, CLIENT_FROM_HEADER);
+  if (publicFrom?.startsWith('client:') && isClientIdentity(publicFrom.slice('client:'.length))) {
+    params.From = publicFrom;
+  } else if (fromUser) {
     params.From = partyOf(fromUser);
   }
 

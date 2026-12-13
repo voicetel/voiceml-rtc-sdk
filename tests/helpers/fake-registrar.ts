@@ -401,6 +401,7 @@ export class FakeRegistrar {
    */
   sendIncomingInvite(options: {
     from?: string;
+    publicFrom?: string;
     to?: string;
     callSid?: string;
     accountSid?: string;
@@ -429,6 +430,9 @@ export class FakeRegistrar {
       `X-Twilio-CallSid: ${options.callSid ?? 'CA22222222222222222222222222222222'}`,
     ];
 
+    if (options.publicFrom !== undefined) {
+      lines.push(`X-VoiceML-From: ${options.publicFrom}`);
+    }
     if (options.accountSid) {
       lines.push(`X-Twilio-AccountSid: ${options.accountSid}`);
     }
