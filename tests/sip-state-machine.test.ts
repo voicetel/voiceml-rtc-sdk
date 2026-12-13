@@ -618,7 +618,7 @@ describe('Call state machine on the wire', () => {
       expect(events).toEqual(['accept']);
     });
 
-    it('accept() whose media fails: error, then disconnect, and the call is closed', async () => {
+    it('accept() whose microphone is refused: disconnect, then error, and the call is closed', async () => {
       const { device, registrar } = track(makeRig());
       await device.register();
       registrar.sdhOfferError = new DOMException('Permission denied', 'NotAllowedError');
@@ -629,7 +629,7 @@ describe('Call state machine on the wire', () => {
       await flush();
 
       expect(call.status()).toBe('closed');
-      expect(events).toEqual([`error:${ErrorCode.MicrophonePermissionDenied}`, 'disconnect']);
+      expect(events).toEqual(['disconnect', `error:${ErrorCode.MicrophonePermissionDenied}`]);
     });
 
     it('reject(): closed with reject, and the caller is told with 486', async () => {
