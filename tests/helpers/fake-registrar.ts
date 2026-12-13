@@ -426,14 +426,14 @@ export class FakeRegistrar {
       `Call-ID: ${callId}`,
       'CSeq: 1 INVITE',
       `Contact: <sip:edge@${this.domain};transport=ws>`,
-      `X-Call-Sid: ${options.callSid ?? 'CA22222222222222222222222222222222'}`,
+      `X-Twilio-CallSid: ${options.callSid ?? 'CA22222222222222222222222222222222'}`,
     ];
 
     if (options.accountSid) {
-      lines.push(`X-Account-Sid: ${options.accountSid}`);
+      lines.push(`X-Twilio-AccountSid: ${options.accountSid}`);
     }
     if (options.callerVerified !== undefined) {
-      lines.push(`X-Caller-Verified: ${String(options.callerVerified)}`);
+      lines.push(`X-Twilio-VerStat: ${options.callerVerified ? 'TN-Validation-Passed-A' : 'TN-Validation-Passed-C'}`);
     }
     if (options.customParams && Object.keys(options.customParams).length > 0) {
       lines.push(`X-VoiceML-Params: ${JSON.stringify(options.customParams)}`);
@@ -710,7 +710,7 @@ export class FakeRegistrar {
     const ringReason = ringCode === 183 ? 'Session Progress' : 'Ringing';
     const ringHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
     if (behavior.callSid) {
-      ringHeaders.push(`X-Call-Sid: ${behavior.callSid}`);
+      ringHeaders.push(`X-Twilio-CallSid: ${behavior.callSid}`);
     }
 
     this.reply(msg, ringCode, ringReason, ringHeaders, behavior.ringWithSdp ? SAMPLE_ANSWER_SDP : '', toTag);
@@ -718,10 +718,10 @@ export class FakeRegistrar {
     if (behavior.mode === 'answer') {
       const okHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
       if (behavior.callSid) {
-        okHeaders.push(`X-Call-Sid: ${behavior.callSid}`);
+        okHeaders.push(`X-Twilio-CallSid: ${behavior.callSid}`);
       }
       if (behavior.accountSid) {
-        okHeaders.push(`X-Account-Sid: ${behavior.accountSid}`);
+        okHeaders.push(`X-Twilio-AccountSid: ${behavior.accountSid}`);
       }
       this.reply(msg, 200, 'OK', okHeaders, SAMPLE_ANSWER_SDP, toTag);
     }
