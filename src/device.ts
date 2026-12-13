@@ -487,7 +487,7 @@ export class Device extends Emitter<DeviceEvents> {
     // An expired token ends the registration for good: nothing the
     // transport retries can succeed until a new token is given, so the
     // expiry notice is not left to fire at a token already gone.
-    if (error.code === ErrorCode.AccessTokenExpired) {
+    if (error.code === ErrorCode.AccessTokenExpired || error.code === ErrorCode.AccessTokenExpiredVoice) {
       this.stopExpiryTimer();
     }
 
