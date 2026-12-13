@@ -26,16 +26,16 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire` if `registered`) | returns; throws `InvalidArgumentError` on non-string |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules `tokenWillExpire` if `registered` and `tokenRefreshMs` changes) | returns |
+| `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
 | `destroyed` | `updateOptions(opts)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
 | `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
-| `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` (stops expiry timer) | — |
+| `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
 | `registered` | transport `error(31205)` | unchanged | `error(err)` (stops expiry timer until `updateToken`) | — |
-| `registered` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once) | — |
+| non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once, next tick if already in window) | — |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
 | `destroyed` | transport `incoming` | unchanged | none | transport call ignored |
