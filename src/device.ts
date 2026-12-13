@@ -53,7 +53,9 @@ export interface ConnectOptions {
   /**
    * The parameters the application receives with the call: `To` and
    * whatever else it reads. Keys and values together may be at most 800 UTF-8 bytes, and
-   * nothing in them is to be trusted: anyone can pass anything.
+   * nothing in them is to be trusted: anyone can pass anything. An application
+   * parameter carried by the access token wins over one of the same name
+   * given here ('s precedence, applied by the platform).
    */
   params?: Record<string, string>;
 }
