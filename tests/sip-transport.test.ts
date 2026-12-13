@@ -84,6 +84,16 @@ describe('SipTransport construction and configuration', () => {
     expect(device.identity).toBe('alice');
   });
 
+  it('offers PCMU before Opus on the wire when configured for  codec order', async () => {
+    const { device, registrar } = track(makeRig({ codecPreferences: ['pcmu', 'opus'] }));
+    await device.connect({ params: { To: 'client:bob' } });
+    await flushMicrotasks();
+
+    const invite = registrar.received.find((message) =>
+      message.method === 'INVITE' && headerOf(message, 'proxy-authorization'));
+    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 106 105 13 126$/m);
+  });
+
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
     const rigDefault = track(makeRig());
     const call1 = await rigDefault.device.connect({ params: { To: '+18029886911' } });
