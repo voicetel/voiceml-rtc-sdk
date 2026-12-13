@@ -33,7 +33,8 @@ const TWILIO_NAMES: Record<number, string> = {
   31205: 'JWTTokenExpiredError',
   31206: 'RateExceededError',
   31207: 'JWTTokenExpirationTooLongError',
-  31208: 'PermissionDeniedError',
+  31401: 'PermissionDeniedError',
+  31402: 'AcquisitionFailedError',
   53000: 'ConnectionError',
   53405: 'ConnectionError',
 };
@@ -135,10 +136,27 @@ describe('asVoiceMLError', () => {
     expect(asVoiceMLError(error)).toBe(error);
   });
 
+  it.each([
+    new DOMException('Requested device not found', 'NotFoundError'),
+    new DOMException('Could not start audio source', 'NotReadableError'),
+    // What some browsers give: no DOMException, and not even an Error.
+    { name: 'OverconstrainedError', constraint: 'deviceId', message: '' },
+  ])('makes a microphone that could not be opened the error for that: $name', (given) => {
+    const error = asVoiceMLError(given);
+
+    expect(error.code).toBe(31402);
+    expect(error.name).toBe('AcquisitionFailedError');
+    expect(error.originalError).toBe(given);
+  });
+
+  it('does not take an error of the peer connection for one of the microphone', () => {
+    expect(asVoiceMLError(new DOMException('bad sdp', 'InvalidAccessError'), 53405).code).toBe(53405);
+  });
+
   it('makes a refused microphone the error for a refused microphone', () => {
     const error = asVoiceMLError(new DOMException('The request is not allowed', 'NotAllowedError'));
 
-    expect(error.code).toBe(31208);
+    expect(error.code).toBe(31401);
     expect(error.name).toBe('PermissionDeniedError');
     expect(error.originalError).toBeInstanceOf(DOMException);
   });

@@ -390,7 +390,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
       observe(await device.connect({ params: { To: 'bob' } }));
     }
     await flushMicrotasks();
-    expect(events).toEqual([31208, 'disconnect']);
+    expect(events).toEqual(['disconnect', 31401]);
   });
 
   it('delivers an incoming INVITE, extracts headers, answers with filtered SDP, and handles mid-call re-INVITE', async () => {

@@ -50,7 +50,8 @@ export const ErrorCode = {
   AccessTokenExpired: 31205,
   RateExceeded: 31206,
   AccessTokenExpirationTooLong: 31207,
-  MicrophonePermissionDenied: 31208,
+  MicrophonePermissionDenied: 31401,
+  MicrophoneAcquisitionFailed: 31402,
   SignalingConnectionError: 53000,
   MediaConnectionFailed: 53405,
 } as const;
@@ -70,9 +71,20 @@ const TOKEN_SOLUTIONS = [
   'Mint a fresh token and pass it to device.updateToken().',
 ];
 
-// The names a browser gives the failure of getUserMedia when the user, or
-// the page's origin, is not allowed the microphone.
-const PERMISSION_DENIED = ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'];
+// The names a browser gives the failure of getUserMedia: first when the user
+// or the browser did not allow it, then when it was allowed and the microphone
+// could not be had. The last three are those of older browsers.
+const PERMISSION_DENIED = ['NotAllowedError', 'PermissionDeniedError'];
+const ACQUISITION_FAILED = [
+  'NotFoundError',
+  'NotReadableError',
+  'OverconstrainedError',
+  'SecurityError',
+  'AbortError',
+  'DevicesNotFoundError',
+  'TrackStartError',
+  'ConstraintNotSatisfiedError',
+];
 
 const definitions: Record<KnownErrorCode, ErrorDefinition> = {
   [ErrorCode.UnknownError]: {
@@ -244,12 +256,24 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     solutions: ['Mint the token with a lifetime of 24 hours or less, and the shortest that serves.'],
   },
   [ErrorCode.MicrophonePermissionDenied]: {
-    code: 31208,
+    code: 31401,
     name: 'PermissionDeniedError',
     description: 'The microphone could not be used.',
     explanation: 'Raised when the browser did not let the SDK use the microphone.',
     causes: ['The user denied access to the microphone.', 'The page is not served over HTTPS, which a browser requires for the microphone.'],
     solutions: ['Ask the user to allow the microphone for the page.', 'Serve the page over HTTPS, or from localhost.'],
+  },
+  [ErrorCode.MicrophoneAcquisitionFailed]: {
+    code: 31402,
+    name: 'AcquisitionFailedError',
+    description: 'The microphone could not be opened.',
+    explanation: 'Raised when the microphone was allowed and could not be opened all the same.',
+    causes: [
+      'There is no microphone, or not the one that was chosen.',
+      'No microphone meets the audio constraints that were set.',
+      'Another application or the system holds the microphone.',
+    ],
+    solutions: ['Check that the microphone is connected, and choose another.', 'Set fewer audio constraints.'],
   },
   [ErrorCode.SignalingConnectionError]: {
     code: 53000,
@@ -352,6 +376,13 @@ export function isVoiceMLError(error: unknown): error is VoiceMLError {
 }
 
 /**
+ * Reports whether error says that the microphone could not be used.
+ */
+export function isMicrophoneError(error: VoiceMLError): boolean {
+  return error.code === ErrorCode.MicrophonePermissionDenied || error.code === ErrorCode.MicrophoneAcquisitionFailed;
+}
+
+/**
  * Turns anything a transport or a browser threw into an error of the SDK,
  * leaving one that already is as it is.
  */
@@ -360,8 +391,14 @@ export function asVoiceMLError(error: unknown, fallbackCode: number = ErrorCode.
     return error;
   }
 
-  if (typeof DOMException !== 'undefined' && error instanceof DOMException && PERMISSION_DENIED.includes(error.name)) {
-    return voiceMLError(ErrorCode.MicrophonePermissionDenied, error.message, error);
+  // Read by name: some browsers give an OverconstrainedError that is not a
+  // DOMException. The browser's own words are on originalError.
+  const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
+  if (PERMISSION_DENIED.includes(name)) {
+    return voiceMLError(ErrorCode.MicrophonePermissionDenied, undefined, error);
+  }
+  if (ACQUISITION_FAILED.includes(name)) {
+    return voiceMLError(ErrorCode.MicrophoneAcquisitionFailed, undefined, error);
   }
 
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;

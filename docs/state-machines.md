@@ -54,12 +54,13 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 
 - Incoming calls start in `pending` (`direction: "INCOMING"`).
 - Outgoing calls start in `connecting` (`direction: "OUTGOING"`).
-- A `closed` call is terminal: no further state changes or events are emitted.
+- A `closed` call is terminal: no further state changes or events are emitted, but for the `error` that follows the `disconnect` of a call whose microphone could not be used.
 
 | Current state | Action / trigger | Next state | Events emitted | Notes |
 | --- | --- | --- | --- | --- |
 | `pending` | `accept()` | `connecting` | none (awaits media) | `accept(call)` emits once media opens |
-| `pending` | `accept()` media failure | `closed` | `error(err)`, `disconnect(call)` | — |
+| `pending` | `accept()` media failure | `closed` | `error(err)`, `disconnect(call)` | also raised on the device, with the call |
+| `connecting` | microphone refused (`31401`) or not opened (`31402`) | `closed` | `disconnect(call)`, `error(err)` | either direction; on the call alone, as 's SDK does |
 | `pending` | `reject()` | `closed` | `reject` | notifies caller |
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
