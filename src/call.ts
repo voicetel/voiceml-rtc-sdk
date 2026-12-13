@@ -75,7 +75,13 @@ export class Call extends Emitter<CallEvents> {
   private codecValue: Codec | undefined;
   private wasConnected = false;
 
-  constructor(media: TransportCall, direction: CallDirection, status: CallStatus) {
+  constructor(
+    media: TransportCall,
+    direction: CallDirection,
+    status: CallStatus,
+    private onClose?: (call: Call) => void,
+    private beforeAccept?: (call: Call) => void,
+  ) {
     super();
 
     this.media = media;
@@ -116,6 +122,8 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.statusValue = 'connecting';
+    this.beforeAccept?.(this);
+    if (this.statusValue !== 'connecting') return;
 
     this.media.accept().catch((error: unknown) => this.onAcceptFailed(error));
   }
@@ -130,8 +138,15 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.media.reject();
-    this.statusValue = 'closed';
+    this.close();
     this.emit('reject');
+  }
+
+  private close(): void {
+    this.statusValue = 'closed';
+    this.onClose?.(this);
+    this.onClose = undefined;
+    this.beforeAccept = undefined;
   }
 
   /**
@@ -146,7 +161,7 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.media.ignore();
-    this.statusValue = 'closed';
+    this.close();
   }
 
   /**
@@ -159,7 +174,7 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.media.disconnect();
-    this.statusValue = 'closed';
+    this.close();
     this.emit('disconnect', this);
   }
 
@@ -341,7 +356,7 @@ export class Call extends Emitter<CallEvents> {
     }
 
     if (end.cause === 'cancel') {
-      this.statusValue = 'closed';
+      this.close();
       this.emit('cancel');
 
       return;
@@ -351,7 +366,7 @@ export class Call extends Emitter<CallEvents> {
       this.emit('error', end.error);
     }
 
-    this.statusValue = 'closed';
+    this.close();
     this.emit('disconnect', this);
   }
 
@@ -363,7 +378,7 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.emit('error', asVoiceMLError(error));
-    this.statusValue = 'closed';
+    this.close();
     this.emit('disconnect', this);
   }
 

@@ -139,7 +139,8 @@ export class Device extends Emitter<DeviceEvents> {
   private readonly log: Logger;
   private readonly transport: Transport;
   private readonly options: ResolvedOptions;
-  private readonly callsList: Call[] = [];
+  private readonly callsList = new Set<Call>();
+  private readonly forgetCall = (call: Call) => this.callsList.delete(call);
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   private identityValue: string | null = null;
@@ -211,7 +212,7 @@ export class Device extends Emitter<DeviceEvents> {
    * The calls the device is on. A call leaves the list when it is over.
    */
   get calls(): Call[] {
-    return this.callsList.filter((call) => call.status() !== 'closed');
+    return [...this.callsList];
   }
 
   /**
@@ -298,9 +299,10 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     const media = this.transport.connect({ ...(options.params ?? {}) });
-    const call = new Call(media, 'OUTGOING', 'connecting');
+    const call = new Call(media, 'OUTGOING', 'connecting', this.forgetCall);
 
-    this.callsList.push(call);
+    this.callsList.add(call);
+    for (const pending of this.callsList) pending.ignore();
 
     return call;
   }
@@ -335,7 +337,7 @@ export class Device extends Emitter<DeviceEvents> {
 
     this.transport.destroy();
     this.setState('destroyed');
-    this.callsList.length = 0;
+    this.callsList.clear();
     this.removeAllListeners();
   }
 
@@ -421,7 +423,7 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   private activeCall(): Call | undefined {
-    return this.callsList.find((call) => call.status() !== 'closed');
+    return this.calls.find((call) => call.status() !== 'pending');
   }
 
   private setState(state: DeviceStateName): void {
@@ -483,9 +485,13 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    const call = new Call(media, 'INCOMING', 'pending');
+    const call = new Call(media, 'INCOMING', 'pending', this.forgetCall, (accepted) => {
+      for (const other of this.calls) {
+        if (other !== accepted) other.disconnect();
+      }
+    });
 
-    this.callsList.push(call);
+    this.callsList.add(call);
     this.emit('incoming', call);
   }
 

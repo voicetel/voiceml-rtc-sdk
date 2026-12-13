@@ -209,6 +209,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private locallyEnded = false;
   private ignored = false;
   private closedEmitted = false;
+  private setupPending = false;
   private openEmitted = false;
   private pendingDisconnect = false;
   /** How the far side ended the call, when its final response carried the reason. */
@@ -273,6 +274,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     this.attachSession(inviter);
+    this.setupPending = true;
 
     void inviter
       .invite({
@@ -343,7 +345,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         if (!this.locallyEnded) {
           this.failOutgoing(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
         }
-      });
+      })
+      .finally(() => this.finishSetup());
+  }
+
+  private finishSetup(): void {
+    this.setupPending = false;
+    if (String(this.session?.state) === SIP_STATE.Terminated && !this.locallyEnded && !this.ignored) {
+      this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+    }
   }
 
   /**
@@ -362,13 +372,18 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     const invitation = this.session as Invitation;
+    this.setupPending = true;
     try {
       await invitation.accept({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
         sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
       });
     } catch (error) {
-      throw asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+      const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+      this.pendingEnd = { cause: 'hangup', error: failure };
+      throw failure;
+    } finally {
+      this.finishSetup();
     }
   }
 
@@ -561,7 +576,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           // response to the delegate, so wait one microtask for onReject,
           // onRedirect, onCancel, or onBye to attach the cause and error.
           queueMicrotask(() => {
-            if (!this.locallyEnded && !this.ignored) {
+            // Media failures terminate the session before the setup promise rejects.
+            if (!this.setupPending && !this.locallyEnded && !this.ignored) {
               this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
             }
           });
