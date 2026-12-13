@@ -362,3 +362,91 @@ describe('destroy()', () => {
     await flush(200);
   });
 });
+
+/** Rewrites what the registrar answers, before the client reads it. */
+function rewriteAnswers(registrar: FakeRegistrar, rewrite: (raw: string) => string): () => void {
+  const socket = registrar.activeTransport!;
+  const deliver = socket.onMessage!;
+  socket.onMessage = (raw) => deliver(rewrite(raw));
+
+  return () => {
+    socket.onMessage = deliver;
+  };
+}
+
+describe('an answer sip.js keeps to itself', () => {
+  it('has the device unregistered when a refresh is refused, and registered again by the retry', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig({ registerExpires: 100 });
+    await device.register();
+    const states: string[] = [];
+    device.on('unregistered', () => states.push('unregistered'));
+    device.on('registered', () => states.push('registered'));
+
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable' };
+    await vi.advanceTimersByTimeAsync(99_000);
+    expect(device.state).toBe('unregistered');
+
+    registrar.script.registerReject = undefined;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(device.state).toBe('registered');
+    expect(states).toEqual(['unregistered', 'registered']);
+  });
+
+  it('says nothing when a refresh succeeds', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig({ registerExpires: 100 });
+    await device.register();
+    const unregistered = vi.fn();
+    device.on('unregistered', unregistered);
+    registrar.received.length = 0;
+
+    await vi.advanceTimersByTimeAsync(99_000 * 3);
+
+    // Challenged once; sip.js repeats the credentials after that.
+    expect(registers(registrar)).toHaveLength(4);
+    expect(unregistered).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('registered');
+  });
+
+  it.each([
+    ['names another contact', (raw: string) => raw.replace(/Contact: <sip:[^@]+@/, 'Contact: <sip:someone@')],
+    ['names no contact', (raw: string) => raw.replace(/Contact: .*\r\n/, '')],
+  ])('fails a registration whose answer %s, and the next one works', async (_, rewrite) => {
+    const { device, registrar, errors } = makeRig();
+    // Opens the socket, so that there is something to rewrite.
+    const call = await device.connect();
+    await flush();
+    call.disconnect();
+    await flush();
+    const restore = rewriteAnswers(registrar, (raw) => (/CSeq: \d+ REGISTER/.test(raw) ? rewrite(raw) : raw));
+
+    await device.register();
+    expect(device.state).toBe('unregistered');
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
+
+    restore();
+    await device.register();
+    expect(device.state).toBe('registered');
+  });
+
+  it('registers with the longer interval a registrar asks for', async () => {
+    const { device, registrar, errors } = makeRig({ registerExpires: 60 });
+    const call = await device.connect();
+    await flush();
+    call.disconnect();
+    await flush();
+    rewriteAnswers(registrar, (raw) =>
+      raw.startsWith('SIP/2.0 200') && raw.includes('expires=60') && raw.includes('REGISTER')
+        ? raw.replace('SIP/2.0 200 OK', 'SIP/2.0 423 Interval Too Brief').replace('Expires: 60', 'Min-Expires: 300')
+        : raw,
+    );
+
+    await device.register();
+
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('registered');
+    expect(headerOf(registers(registrar).at(-1)!, 'contact')).toContain('expires=300');
+  });
+});
