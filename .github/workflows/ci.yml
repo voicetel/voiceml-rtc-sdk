@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: The package packs only what a consumer needs
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e "
+            const pack = JSON.parse(require('node:fs').readFileSync('pack.json', 'utf8'))[0];
+            const files = pack.files.map((entry) => entry.path);
+            const allowed = (path) =>
+              path.startsWith('dist/') || path === 'package.json' ||
+              path === 'README.md' || path === 'LICENSE';
+            const stray = files.filter((path) => !allowed(path));
+            if (stray.length) {
+              console.error('Files in the package that a consumer does not need:', stray);
+              process.exit(1);
+            }
+            for (const required of ['dist/esm/index.js', 'dist/cjs/index.cjs', 'dist/types/index.d.ts']) {
+              if (!files.includes(required)) {
+                console.error('Missing from the package:', required);
+                process.exit(1);
+              }
+            }
+            console.log(files.join('\n'));
+          "

@@ -1,0 +1,16 @@
+# Build
+dist/
+.cjs-build/
+*.tsbuildinfo
+
+# Dependencies
+node_modules/
+
+# Coverage and caches
+coverage/
+.vitest/
+
+# Operating system and editor
+.DS_Store
+.vscode/
+.idea/

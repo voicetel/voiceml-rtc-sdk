@@ -1,0 +1,72 @@
+{
+  "name": "@voicetel/voiceml-rtc-sdk",
+  "version": "0.1.0",
+  "description": "VoiceML RTC SDK: browser and app voice calling over WebRTC on the VoiceML platform",
+  "type": "module",
+  "main": "./dist/cjs/index.cjs",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types",
+    "build:esm": "tsc -p tsconfig.esm.json",
+    "build:cjs": "node scripts/build-cjs.mjs",
+    "build:types": "tsc -p tsconfig.types.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src tests scripts"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "peerDependencies": {
+    "sip.js": "^0.21.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/node": "^26.1.1",
+    "@vitest/coverage-v8": "^4.1.8",
+    "eslint": "^10.0.0",
+    "globals": "^17.6.0",
+    "sip.js": "^0.21.2",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^4.1.7"
+  },
+  "keywords": [
+    "voiceml",
+    "voicetel",
+    "webrtc",
+    "rtc",
+    "sip",
+    "voice",
+    "softphone",
+    "compatible"
+  ],
+  "author": "VoiceTel <support@voicetel.com>",
+  "license": "MIT",
+  "homepage": "https://voiceml.voicetel.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/voicetel/voiceml-rtc-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/voicetel/voiceml-rtc-sdk/issues"
+  }
+}
