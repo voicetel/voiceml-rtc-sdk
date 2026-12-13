@@ -7,7 +7,7 @@ import { ErrorCode, VoiceMLError } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf, parseDigestHeader } from './helpers/fake-registrar.js';
-import { tokenExpiringAt } from './helpers/fake-transport.js';
+import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
 
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
@@ -73,7 +73,8 @@ describe('placing a call after the socket dropped', () => {
     const { device, registrar } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
     const first = await device.connect();
-    await flush();
+    await settled();
+    await settled();
     expect(first.status()).toBe('closed');
 
     registrar.script.connectError = undefined;

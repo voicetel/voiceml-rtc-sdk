@@ -384,7 +384,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     });
 
     if (this.destroyed) {
-      call.failOutgoing(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
+      this.failPlacing(call, voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
       return call;
     }
 
@@ -455,14 +455,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       await this.ensureConnected();
 
       if (this.destroyed || !this.userAgent || !this.currentCredentials || !this.sip) {
-        call.failOutgoing(voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.'));
+        this.failPlacing(call, voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.'));
         return;
       }
 
       const targetName = params.To && params.To.length > 0 ? params.To : DEFAULT_OUTGOING_TARGET;
       const targetUri = makeTargetUri(this.sip, targetName, this.currentCredentials.domain);
       if (!targetUri) {
-        call.failOutgoing(voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${targetName}`));
+        this.failPlacing(call, voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${targetName}`));
         return;
       }
 
@@ -475,8 +475,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
       call.startOutgoing(inviter);
     } catch (error) {
-      call.failOutgoing(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+      this.failPlacing(call, asVoiceMLError(error, ErrorCode.SignalingConnectionError));
     }
+  }
+
+  // Ends a call that was never sent. The application is given its call by a
+  // promise, so it attaches its listeners a microtask after the call is
+  // made, and a fault found before then would be raised to nobody. A timer
+  // runs after every microtask that is due.
+  private failPlacing(call: SipTransportCall, error: VoiceMLError): void {
+    setTimeout(() => call.failOutgoing(error), 0);
   }
 
   private async ensureConnected(): Promise<void> {
@@ -571,8 +579,19 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // The credentials for the next challenge: the current token, resolved
   // afresh, so a refreshed token reaches every request after updateToken().
+  //
+  // sip.js asks for them while it reads a challenge off the socket, where a
+  // throw would reach nobody. A token that cannot be read leaves the last
+  // one that could, which is enough to end what that one began.
   private requireCredentials(): SipCredentials {
-    this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
+    try {
+      this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
+    } catch (error) {
+      if (!this.currentCredentials) {
+        throw error;
+      }
+    }
+
     return this.currentCredentials;
   }
 
