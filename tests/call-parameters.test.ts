@@ -71,6 +71,20 @@ describe('the parameters of a call in', () => {
     expect((await arriving({ from })).parameters.From).toBe(party);
   });
 
+  it.each([
+    ['7501', 'client:7501'],
+    ['anonymous', 'client:Agent_7'],
+  ])('prefer the public client caller over the SIP user %s', async (from, publicFrom) => {
+    const call = await arriving({ from, publicFrom });
+    expect(call.parameters.From).toBe(publicFrom);
+    expect(call.callerInfo).toBeNull();
+  });
+
+  it.each(['client:', 'client:bad@domain', '7501'])('ignore an invalid client header %s', async (publicFrom) => {
+    const call = await arriving({ from: '+15550001111', publicFrom });
+    expect(call.parameters.From).toBe('+15550001111');
+  });
+
   it('name this client as one when its identity is all digits', async () => {
     expect((await arriving({ to: '7501' })).parameters.To).toBe('client:7501');
   });
