@@ -302,6 +302,7 @@ export class Device extends Emitter<DeviceEvents> {
     const call = new Call(media, 'OUTGOING', 'connecting', this.forgetCall);
 
     this.callsList.add(call);
+    for (const pending of this.callsList) pending.ignore();
 
     return call;
   }
@@ -422,7 +423,7 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   private activeCall(): Call | undefined {
-    return this.callsList.values().next().value;
+    return this.calls.find((call) => call.status() !== 'pending');
   }
 
   private setState(state: DeviceStateName): void {
@@ -484,7 +485,11 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    const call = new Call(media, 'INCOMING', 'pending', this.forgetCall);
+    const call = new Call(media, 'INCOMING', 'pending', this.forgetCall, (accepted) => {
+      for (const other of this.calls) {
+        if (other !== accepted) other.disconnect();
+      }
+    });
 
     this.callsList.add(call);
     this.emit('incoming', call);
