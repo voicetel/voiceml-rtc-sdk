@@ -245,6 +245,18 @@ const call = await device.connect({ params: { To: '+18005551234' } });
 
 Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your VoiceML SIP edge and domain in `sip`. Once the default platform edge and client domain are finalized, `new Device(token)` will work without explicit `sip` options.
 
+VoiceML prefers Opus. To match  Voice SDK 2.19.1's PCMU-first order, set
+`sip.codecPreferences` on both devices:
+
+```ts
+const device = new Device(token, {
+  sip: { server, domain, codecPreferences: ['pcmu', 'opus'] },
+});
+```
+
+This limits audio codecs to PCMU and Opus. The peer must also support PCMU
+for the call to use it. Check `call.codec` after `accept` to see what was negotiated.
+
 ## 🔗 Related Projects
 
 | Repository | Description |
