@@ -29,7 +29,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `sendDigits()` plays every digit, and starts a pause when the digits before it have been played.
 - A hangup from the far side is answered.
 - Wake-ups, token updates and retries that overlap make one registration, and no error.
-- A refused microphone is reported with `error` (31208) before `disconnect`.
+- A microphone that was refused (31401) or could not be opened (31402) is reported with `error` on the call, after `disconnect`, as in 's SDK.
 - A ringing call that has not been answered no longer stops another from being placed or taken.
 - Calls that are over are released by the device.
 - A call is kept through a dropped signalling connection, and its media is restored with an ICE restart.

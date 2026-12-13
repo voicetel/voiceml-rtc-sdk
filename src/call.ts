@@ -11,7 +11,7 @@
 // what those mean. Every rule here is the behaviour of 's own Call.
 
 import type { VoiceMLError } from './errors.js';
-import { InvalidArgumentError, InvalidStateError, asVoiceMLError } from './errors.js';
+import { InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError } from './errors.js';
 import { Emitter } from './emitter.js';
 import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
@@ -365,12 +365,27 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
-    if (end.error) {
-      this.emit('error', end.error);
+    this.fail(end.error);
+  }
+
+  // Ends the call, for a reason when there is one. The reason comes first, so
+  // that it is known by the time the call is disconnected. A microphone that
+  // could not be used is the exception, as in 's: the call never began,
+  // so it is disconnected and the reason follows, on the call alone. The
+  // device has let go of it by then.
+  private fail(error: VoiceMLError | undefined): void {
+    const after = error !== undefined && isMicrophoneError(error);
+
+    if (error && !after) {
+      this.emit('error', error);
     }
 
     this.close();
     this.emit('disconnect', this);
+
+    if (after) {
+      this.emit('error', error);
+    }
   }
 
   // The media could not be set up for an accepted call: the reason is
@@ -380,9 +395,7 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
-    this.emit('error', asVoiceMLError(error));
-    this.close();
-    this.emit('disconnect', this);
+    this.fail(asVoiceMLError(error));
   }
 
   private onReconnecting(error: VoiceMLError): void {
