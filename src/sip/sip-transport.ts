@@ -108,8 +108,15 @@ function makeTargetUri(
   if (/^sips?:/i.test(target)) {
     return sip.UserAgent.makeURI(target);
   }
-  const encodedUser = target.replace(/#/g, '%23');
-  return sip.UserAgent.makeURI(`sip:${encodedUser}@${domain}`);
+  // The URI is parsed with a user part that is known to parse, and the
+  // target is set on it. sip.js keeps a parsed user part decoded and decodes
+  // it again when it writes the URI, so a target with a literal percent sign
+  // would not survive being parsed; one that is set escaped is decoded once.
+  const uri = sip.UserAgent.makeURI(`sip:target@${domain}`);
+  if (uri) {
+    uri.user = encodeURIComponent(target);
+  }
+  return uri;
 }
 
 /**
