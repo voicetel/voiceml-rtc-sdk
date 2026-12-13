@@ -168,7 +168,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `server` | *(required)* | Secure WebSocket URI of the SIP edge (`wss://…`) |
 | `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`) |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
-| `codecPreferences` | `['opus', 'pcmu', 'pcma']` | Preferred audio codecs in SDP priority order |
+| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Preferred audio codecs in SDP priority order; CN and `telephone-event` follow. G.729 is retained when offered by WebRTC, never injected |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `1000` / `30000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Randomizes each reconnect delay across `[delay/2, delay]` |
