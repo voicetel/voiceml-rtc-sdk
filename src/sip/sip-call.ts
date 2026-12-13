@@ -515,7 +515,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         this.pendingEnd = { cause: 'cancel' };
         this.emitClosed(this.pendingEnd);
       },
-      onBye: () => {
+      onBye: (bye) => {
+        void bye.accept();
         if (this.locallyEnded || this.ignored) {
           return;
         }
