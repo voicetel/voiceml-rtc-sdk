@@ -8,6 +8,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - `Device` and `Call`, with the states, events, methods and error codes of 's Voice SDK.
 - `SipTransport`: registration, calls in and out, DTMF, messages during a call and reconnection, over SIP on a secure WebSocket and WebRTC. The access token is the credential.
+- Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, names and thresholds of 's Voice SDK 2.19.
+- `device.audio`: the microphones and speakers there are, and which is used, during a call too.
+- A log of each step of a registration and a call at `debug`, and of every SIP message at `trace`, without credentials.
+- A push adapter for apps that are woken for a call.
 - A demo page: `npm run demo`.
 - The package: TypeScript source, ESM, CommonJS and type builds, Vitest, ESLint, and a continuous integration workflow.
 
@@ -28,3 +32,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - A refused microphone is reported with `error` (31208) before `disconnect`.
 - A ringing call that has not been answered no longer stops another from being placed or taken.
 - Calls that are over are released by the device.
+- A call is kept through a dropped signalling connection, and its media is restored with an ICE restart.
+- `destroy()` gives the registration up before the connection closes.
+- A registration whose refresh is refused is announced and asked for again.
+- A call that cannot be placed raises `error` and `disconnect`, and a target with any character can be dialled.

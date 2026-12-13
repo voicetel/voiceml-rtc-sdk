@@ -15,6 +15,7 @@ import { Call } from './call.js';
 import { Emitter } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
+import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { SipTransport } from './sip/sip-transport.js';
@@ -139,6 +140,12 @@ export class Device extends Emitter<DeviceEvents> {
   private readonly log: Logger;
   private readonly transport: Transport;
   private readonly options: ResolvedOptions;
+  /**
+   * The microphones and speakers of the machine, and which are used. Null
+   * where the browser has no media devices.
+   */
+  readonly audio: AudioHelper | null;
+
   private readonly callsList = new Set<Call>();
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
@@ -167,6 +174,7 @@ export class Device extends Emitter<DeviceEvents> {
     this.log = new Logger('Device', parseLogLevel(options.logLevel));
 
     this.transport.setLogger?.(this.log);
+    this.audio = this.createAudio();
     this.transport.updateToken(token);
     this.transport.on('registered', () => this.onRegistered());
     this.transport.on('unregistered', () => this.onUnregistered());
@@ -340,6 +348,7 @@ export class Device extends Emitter<DeviceEvents> {
       this.setState('unregistered');
     }
 
+    this.audio?.destroy();
     this.transport.destroy();
     this.setState('destroyed');
     this.callsList.clear();
@@ -409,6 +418,19 @@ export class Device extends Emitter<DeviceEvents> {
         );
       }
     }
+  }
+
+  private createAudio(): AudioHelper | null {
+    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    const { transport } = this;
+    if (typeof devices?.enumerateDevices !== 'function' || !transport.useInput || !transport.useOutput) {
+      return null;
+    }
+
+    return new AudioHelper(devices, {
+      useInput: (constraints) => transport.useInput!(constraints),
+      useOutput: (deviceId) => transport.useOutput!(deviceId),
+    });
   }
 
   private throwIfDestroyed(): void {
@@ -504,6 +526,8 @@ export class Device extends Emitter<DeviceEvents> {
 
     this.callsList.add(call);
     call.on('error', relay);
+    // A browser names the devices once the page may use the microphone.
+    call.once('accept', () => void this.audio?.refresh());
     return call;
   }
 

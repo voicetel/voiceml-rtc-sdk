@@ -405,7 +405,8 @@ describe('SipTransportCall uncovered branches', () => {
       {},
       {
         codecModifier: (d) => Promise.resolve(d),
-        sdhOptions: {},
+        sdhOptions: () => ({}),
+        outputDeviceId: () => '',
         dtmfPauseMs: 10,
       },
     );

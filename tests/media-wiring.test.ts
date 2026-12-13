@@ -1,0 +1,259 @@
+// Call quality and audio devices through a Device and the SIP transport:
+// what the monitor measures is raised on the call, and what the application
+// chooses in device.audio reaches the calls.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionDescriptionHandlerFactory } from 'sip.js';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
+import { ErrorCode } from '../src/errors.js';
+import { FakeRegistrar } from './helpers/fake-registrar.js';
+import type { FakeSessionDescriptionHandler } from './helpers/fake-registrar.js';
+import { FakeTransport, tokenExpiringAt } from './helpers/fake-transport.js';
+
+const DOMAIN = 'client.vml.voice.tel';
+const devices: Device[] = [];
+
+interface Track {
+  id: string;
+  enabled: boolean;
+  stopped: boolean;
+  stop(): void;
+}
+
+const makeTrack = (id: string): Track => {
+  const track: Track = { id, enabled: true, stopped: false, stop: () => (track.stopped = true) };
+  return track;
+};
+
+let opened: Array<{ constraints: MediaStreamConstraints; track: Track }> = [];
+let refuseMicrophone: unknown;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  opened = [];
+  refuseMicrophone = undefined;
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: vi.fn(async () => [
+        { kind: 'audioinput', deviceId: 'headset', label: 'Headset' },
+        { kind: 'audiooutput', deviceId: 'speaker', label: 'Speaker' },
+      ]),
+      getUserMedia: async (constraints: MediaStreamConstraints) => {
+        if (refuseMicrophone !== undefined) {
+          throw refuseMicrophone;
+        }
+        const track = makeTrack(`track-${opened.length}`);
+        opened.push({ constraints, track });
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    },
+  });
+  vi.stubGlobal('HTMLAudioElement', class {
+    setSinkId(): void {}
+  });
+});
+
+afterEach(() => {
+  devices.splice(0).forEach((device) => device.destroy());
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+async function flush(turns = 80): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function makeRig() {
+  const registrar = new FakeRegistrar(DOMAIN);
+  const base = registrar.sdhFactory();
+  const offered: unknown[] = [];
+  const used: unknown[] = [];
+  const getStats = vi.fn(async () => new Map<string, unknown>([
+    ['O', { id: 'O', type: 'outbound-rtp', kind: 'audio', codecId: 'C', timestamp: 1, packetsSent: 50 }],
+    ['C', { id: 'C', type: 'codec', mimeType: 'audio/PCMU', timestamp: 1 }],
+  ]));
+  const factory: SessionDescriptionHandlerFactory = (session, options) => {
+    const sdh = base(session, options) as FakeSessionDescriptionHandler;
+    Object.assign(sdh.peerConnection, { getStats });
+    Object.assign(sdh, { setLocalMediaStream: async (stream: unknown) => void used.push(stream) });
+    const getDescription = sdh.getDescription.bind(sdh);
+    sdh.getDescription = (given, modifiers) => {
+      offered.push((given as { constraints?: unknown } | undefined)?.constraints);
+      return getDescription(given, modifiers);
+    };
+    return sdh;
+  };
+  const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), {
+    sip: {
+      server: 'wss://edge.example.com/ws',
+      domain: DOMAIN,
+      transportConstructor: registrar.transportConstructor(),
+      sessionDescriptionHandlerFactory: factory,
+    },
+  });
+  devices.push(device);
+  return { registrar, device, offered, used, getStats };
+}
+
+async function openCall(device: Device): Promise<Call> {
+  const call = await device.connect({ params: { To: '+15550001111' } });
+  await flush();
+  expect(call.status()).toBe('open');
+  return call;
+}
+
+describe('call quality', () => {
+  it('is raised on an open call once a second, and no more once the call is over', async () => {
+    const { device } = makeRig();
+    const call = await openCall(device);
+    const samples: string[] = [];
+    call.on('sample', (sample) => samples.push(sample.codecName));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(samples).toEqual(['pcmu', 'pcmu', 'pcmu']);
+    expect(call.codec).toBe('pcmu');
+
+    call.disconnect();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(samples).toHaveLength(3);
+  });
+
+  it.each(['the far side', 'this side'])('stops being measured when %s ends the call', async (side) => {
+    const { device, registrar, getStats } = makeRig();
+    const call = await openCall(device);
+    if (side === 'this side') {
+      call.disconnect();
+    } else {
+      registrar.sendRemoteBye('outgoing');
+    }
+    await flush();
+    getStats.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(getStats).not.toHaveBeenCalled();
+  });
+
+  it('warns on the call', async () => {
+    const { device } = makeRig();
+    const call = await openCall(device);
+    const warnings: string[] = [];
+    call.on('warning', (name) => warnings.push(name));
+    await vi.advanceTimersByTimeAsync(8_000);
+
+    expect(warnings).toEqual(expect.arrayContaining(['low-bytes-received', 'low-bytes-sent']));
+  });
+
+  it('keeps the codec that was negotiated while the browser names none', async () => {
+    const { device, getStats } = makeRig();
+    getStats.mockResolvedValue(new Map());
+    const call = await openCall(device);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(call.codec).toBe('opus');
+  });
+});
+
+describe('device.audio', () => {
+  it('is null where there are no media devices, or the transport cannot change them', () => {
+    const custom = new Device('t', { transport: new FakeTransport() });
+    devices.push(custom);
+    expect(custom.audio).toBeNull();
+
+    vi.stubGlobal('navigator', {});
+    expect(makeRig().device.audio).toBeNull();
+  });
+
+  it('has a call that starts later capture from the microphone chosen', async () => {
+    const { device, offered } = makeRig();
+    await openCall(device).then((call) => call.disconnect());
+    expect(offered).toEqual([{ audio: true, video: false }]);
+
+    await device.audio!.setInputDevice('headset');
+    expect(opened).toEqual([]);
+    await openCall(device);
+    expect(offered.at(-1)).toEqual({ audio: { deviceId: { exact: 'headset' } }, video: false });
+  });
+
+  it('has a ringing call answered with the microphone chosen while it rang', async () => {
+    const { device, registrar, offered } = makeRig();
+    await device.register();
+    let incoming: Call | undefined;
+    device.on('incoming', (call) => (incoming = call));
+    registrar.sendIncomingInvite();
+    await flush();
+    await device.audio!.setInputDevice('headset');
+    incoming!.accept();
+    await flush();
+
+    expect(incoming!.status()).toBe('open');
+    expect(offered).toEqual([{ audio: { deviceId: { exact: 'headset' } }, video: false }]);
+  });
+
+  it('changes the microphone of a call in progress, and keeps it muted', async () => {
+    const { device, used } = makeRig();
+    const call = await openCall(device);
+    call.mute();
+    await device.audio!.setInputDevice('headset');
+
+    expect(opened[0].constraints).toEqual({ audio: { deviceId: { exact: 'headset' } } });
+    expect(used).toHaveLength(1);
+    expect(opened[0].track.enabled).toBe(false);
+    expect(call.status()).toBe('open');
+  });
+
+  it('leaves a call alone when the microphone cannot be opened', async () => {
+    const { device, used } = makeRig();
+    const call = await openCall(device);
+    refuseMicrophone = new DOMException('denied', 'NotAllowedError');
+
+    await expect(device.audio!.setInputDevice('headset')).rejects.toMatchObject({
+      code: ErrorCode.MicrophonePermissionDenied,
+    });
+    expect(used).toEqual([]);
+    expect(device.audio!.inputDevice).toBeNull();
+    expect(call.status()).toBe('open');
+  });
+
+  it('closes a microphone that was opened for a call that ended meanwhile', async () => {
+    const { device, used } = makeRig();
+    const call = await openCall(device);
+    const change = device.audio!.setInputDevice('headset');
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    call.disconnect();
+    await change;
+
+    expect(opened[0].track.stopped || used.length === 1).toBe(true);
+    expect(opened[0].track.stopped).toBe(used.length === 0);
+  });
+
+  it('plays a call on the speaker chosen, before it and during it', async () => {
+    const sinks: string[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => ({ play: async () => undefined, pause: () => undefined, setSinkId: async (id: string) => void sinks.push(id) }),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device } = makeRig();
+    const first = await openCall(device);
+    expect(sinks).toEqual([]);
+    await device.audio!.speakerDevices.set('speaker');
+    expect(sinks).toEqual(['speaker']);
+
+    first.disconnect();
+    await openCall(device);
+    expect(sinks).toEqual(['speaker', 'speaker']);
+  });
+
+  it('reads the devices again once a call is accepted: only then does a browser name them', async () => {
+    const { device } = makeRig();
+    const read = vi.mocked(navigator.mediaDevices.enumerateDevices);
+    await flush();
+    read.mockClear();
+    await openCall(device);
+
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
