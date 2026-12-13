@@ -370,6 +370,28 @@ describe('SipTransport outgoing calls', () => {
 });
 
 describe('SipTransport incoming calls and re-INVITE', () => {
+  it.each(['incoming', 'outgoing'])('reports microphone denial before disconnect (%s)', async (direction) => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+    registrar.sdhOfferError = new DOMException('Permission denied', 'NotAllowedError');
+    const events: (string | number)[] = [];
+    const observe = (call: Call) => {
+      call.on('error', (e) => events.push(e.code));
+      call.on('disconnect', () => events.push('disconnect'));
+    };
+    if (direction === 'incoming') {
+      device.on('incoming', (call) => {
+        observe(call);
+        call.accept();
+      });
+      registrar.sendIncomingInvite({ from: 'bob', to: 'alice' });
+    } else {
+      observe(await device.connect({ params: { To: 'bob' } }));
+    }
+    await flushMicrotasks();
+    expect(events).toEqual([31208, 'disconnect']);
+  });
+
   it('delivers an incoming INVITE, extracts headers, answers with filtered SDP, and handles mid-call re-INVITE', async () => {
     const { device, registrar } = track(makeRig());
     await device.register();
