@@ -49,7 +49,7 @@ export const DeviceState = {
 export type DeviceState = (typeof DeviceState)[keyof typeof DeviceState];
 
 /**
- * A codec by name, as the browser reports it: "opus", "pcmu", "pcma".
+ * A codec by name, as the browser reports it: "opus", "pcmu", "pcma", "g729".
  */
 export type Codec = string;
 
