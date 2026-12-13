@@ -29,6 +29,7 @@ import {
 import type { CredentialsResolver, SipCredentials } from './auth.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
+import { RegistrationPolicy } from './registration-policy.js';
 
 type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' } });
 let cachedSipModule: Promise<SipModule> | undefined;
@@ -77,6 +78,9 @@ export interface SipTransportOptions {
 
   /** Maximum reconnect backoff delay in milliseconds. Defaults to 30000. */
   reconnectMaxMs?: number | undefined;
+
+  /** Randomize each retry between half and all of its backoff. Defaults to true. */
+  reconnectJitter?: boolean | undefined;
 
   /** Pause duration for `w` in sendDigits(), in milliseconds. Defaults to 500. */
   dtmfPauseMs?: number | undefined;
@@ -187,6 +191,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly registerExpires: number;
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
+  private readonly reconnectJitter: boolean;
   private readonly dtmfPauseMs: number;
   private readonly userAgentString: string;
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
@@ -205,6 +210,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private reconnecting = false;
 
   private wantRegistered = false;
+  private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
   private destroyed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -232,6 +238,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registerExpires = options.registerExpires ?? DEFAULT_REGISTER_EXPIRES;
     this.reconnectMinMs = options.reconnectMinMs ?? DEFAULT_RECONNECT_MIN_MS;
     this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
+    this.reconnectJitter = options.reconnectJitter ?? true;
     this.dtmfPauseMs = options.dtmfPauseMs ?? DEFAULT_DTMF_PAUSE_MS;
     this.userAgentString = options.userAgentString ?? `VoiceML-RTC-SDK/${VERSION}`;
     this.transportConstructor = options.transportConstructor;
@@ -241,6 +248,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   updateToken(token: string): void {
+    const resume = this.registrationPolicy.paused && token !== this.token;
+    if (token !== this.token) this.registrationPolicy.reset();
     this.token = token;
     if (this.destroyed || !this.userAgent) {
       return;
@@ -256,7 +265,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     clearRegistererAuthHeaders(this.registerer);
 
-    if (this.wantRegistered && this.userAgent.isConnected()) {
+    if (this.wantRegistered && resume && !this.userAgent.isConnected()) {
+      // A synchronous error listener may still be inside attemptReconnect.
+      queueMicrotask(() => this.reconnectNow());
+    } else if (this.wantRegistered && this.userAgent.isConnected() && !this.registrationPolicy.paused) {
       this.reregister();
     }
   }
@@ -285,10 +297,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         }
 
         this.reregisterQueued = false;
-        // The exchange may have been refused for its expired token, which
-        // ends the wish to be registered: the new token renews it.
-        this.wantRegistered = true;
-        if (!this.destroyed && this.userAgent?.isConnected()) {
+        if (!this.destroyed && this.wantRegistered && this.userAgent?.isConnected()) {
           this.registerWithNewToken();
         }
       });
@@ -317,8 +326,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       await this.sendRegister();
     } catch (error) {
       // This attempt took the place of an automatic retry that was due:
-      // when it fails, the retry is put back. An expired token has cleared
-      // wantRegistered by now, and scheduleReconnect leaves it alone.
+      // when it fails, put the retry back unless credentials are paused.
       if (wasRetrying) {
         this.scheduleReconnect();
       }
@@ -627,6 +635,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       let done = false;
       const accepted = (): void => {
         done = true;
+        this.registrationPolicy.reset();
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
@@ -672,6 +681,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       // The refresh sip.js sends by itself may be under way.
       const ready = isWaiting(reg) ? settled(reg) : undefined;
       const send = (): Promise<unknown> => {
+        const credential = this.token;
+        this.registrationPolicy.check(credential);
         clearRegistererAuthHeaders(reg);
         reg.stateChange.addListener(onChange);
         onWaitingChange(reg, onChange);
@@ -695,10 +706,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 response.message.reasonPhrase,
                 response.message.getHeader('X-Twilio-Error'),
               );
-              if (err.code === ErrorCode.AccessTokenExpired) {
-                // Stop retrying with an expired token until updateToken() is called.
-                this.wantRegistered = false;
-                this.clearReconnectTimer();
+              if (credential === this.token) {
+                this.registrationPolicy.rejected(response.message.statusCode ?? 403, err.code);
+                if (this.registrationPolicy.paused) this.clearReconnectTimer();
               }
               refused(err);
             },
@@ -802,11 +812,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private scheduleReconnect(): void {
-    if (this.destroyed || !this.wantRegistered || this.reconnectTimer !== undefined) {
+    if (this.destroyed || !this.wantRegistered || this.registrationPolicy.paused || this.reconnectTimer !== undefined) {
       return;
     }
 
-    const delay = this.reconnectDelayMs;
+    const delay = this.reconnectJitter
+      ? Math.ceil(this.reconnectDelayMs * (0.5 + Math.random() / 2))
+      : this.reconnectDelayMs;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, this.reconnectMaxMs);
 
     this.reconnectTimer = setTimeout(() => {
@@ -818,12 +830,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private async attemptReconnect(): Promise<void> {
     // One attempt at a time. Its failure is reported once and schedules the
     // next, whoever else asked for it.
-    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.reconnecting) {
+    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.reconnecting || this.registrationPolicy.paused) {
       return;
     }
 
     this.reconnecting = true;
     try {
+      this.registrationPolicy.check(this.token);
       await this.ensureConnected();
       if (!this.destroyed && this.wantRegistered) {
         await this.sendRegister();
