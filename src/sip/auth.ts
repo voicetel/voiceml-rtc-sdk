@@ -147,6 +147,9 @@ export function mapSipResponseError(
 
   if (errorHeader) {
     const parsed = Number.parseInt(errorHeader.trim(), 10);
+    // The registrar uses 32202 for all bad credentials, including
+    // expired tokens. Only an explicit expiry or the local exp is conclusive.
+    if (parsed === 32202) return voiceMLError(ErrorCode.Authorization, detail);
     if (Number.isFinite(parsed) && parsed > 0) {
       return voiceMLError(parsed, detail);
     }
