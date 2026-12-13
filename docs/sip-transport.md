@@ -8,6 +8,8 @@ Creating `new SipTransport(options)` or `new Device(token, { sip: options })` op
 
 `sip.js` 0.21.2 ships as an ES module (`"type": "module"`). To support both ESM (`import`) and CommonJS (`require`) consumers on Node 20.19+ and in bundlers, `SipTransport` loads `sip.js` dynamically via `import('sip.js')` on first connection rather than at module evaluation time.
 
+The deployed platform edge (OpenSIPS `proto_wss`) refuses a WSS handshake that carries no `Origin` header — its `require_origin` parameter defaults to 1. Browsers and webviews always send `Origin`, so real deployments need no configuration; Node-based harnesses do, because the WHATWG WebSocket cannot set request headers. `scripts/live-ws.mjs` is a minimal RFC 6455 client that injects the header and exposes the DOM WebSocket surface the `sip.js` transport uses; the live checks install it as the global `WebSocket` (which `sip.js` resolves at connect time) before creating a `Device`.
+
 ## Access-token SIP digest authentication
 
 The SDK never holds a SIP password. By default (`resolveTokenCredentials`), `SipTransport` extracts `grants.identity` from the VoiceML access token and authenticates SIP digest challenges (`401 Unauthorized`, `407 Proxy Authentication Required`) with:
