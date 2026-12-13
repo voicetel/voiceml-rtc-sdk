@@ -238,7 +238,8 @@ describe('SipTransport outgoing calls', () => {
     const { device, registrar } = track(makeRig());
     expect(device.state).toBe('unregistered');
 
-    const call = await device.connect({ params: { To: '+18029886911', LeadId: '42' } });
+    const params = { To: '+18029886911', LeadId: '42', ['__proto__']: 'custom' };
+    const call = await device.connect({ params });
     const events: string[] = [];
     let earlyMediaArg: boolean | undefined;
     call.on('ringing', (early) => {
@@ -261,6 +262,7 @@ describe('SipTransport outgoing calls', () => {
     expect(call.status()).toBe('connecting');
     expect(call.customParameters.get('To')).toBe('+18029886911');
     expect(call.customParameters.get('LeadId')).toBe('42');
+    expect(call.customParameters.get('__proto__')).toBe('custom');
 
     await flushMicrotasks();
 
@@ -290,10 +292,7 @@ describe('SipTransport outgoing calls', () => {
     expect(parseDigestHeader(proxyAuth!).token).toBe(TOKEN);
     expect(verifyDigest(parseDigestHeader(proxyAuth!), 'INVITE', TOKEN)).toBe(true);
     expect(authedInvite.requestUri).toBe(`sip:+18029886911@${DOMAIN}`);
-    expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual({
-      To: '+18029886911',
-      LeadId: '42',
-    });
+    expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual(params);
 
     // SDP sent in INVITE was filtered to Opus (with FEC), PCMU, PCMA, CN, telephone-event.
     expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
