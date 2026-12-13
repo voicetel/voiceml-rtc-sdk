@@ -17,6 +17,8 @@ import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError } fr
 import type { VoiceMLError } from './errors.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
+import { SipTransport } from './sip/sip-transport.js';
+import type { SipTransportOptions } from './sip/sip-transport.js';
 import { decodeToken, tokenLifetimeLeft } from './token.js';
 import type { Transport, TransportCall } from './transport.js';
 import { DeviceState } from './types.js';
@@ -86,16 +88,22 @@ export interface DeviceOptions {
   tokenRefreshMs?: number;
 
   /**
-   * What carries the device's signalling and its calls' media. The SDK
-   * takes the network through this and nothing else.
+   * What carries the device's signalling and its calls' media. Supply either
+   * a custom `transport` or `sip` options to construct a SipTransport.
    */
-  transport: Transport;
+  transport?: Transport;
+
+  /**
+   * Options for the built-in SIP-over-WSS transport (`SipTransport`). Used
+   * when `transport` is not supplied directly.
+   */
+  sip?: SipTransportOptions;
 }
 
 /**
  * The options that may be changed after a Device is created.
  */
-export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport'>;
+export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport' | 'sip'>;
 
 interface ResolvedOptions {
   allowIncomingWhileBusy: boolean;
@@ -145,12 +153,13 @@ export class Device extends Emitter<DeviceEvents> {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
 
-    if (!options || !options.transport) {
+    const transport = options?.transport ?? (options?.sip ? new SipTransport(options.sip) : undefined);
+    if (!transport) {
       throw new InvalidArgumentError('A `transport` is required: new Device(token, { transport })');
     }
 
     this.tokenValue = token;
-    this.transport = options.transport;
+    this.transport = transport;
     this.options = {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
       tokenRefreshMs: typeof options.tokenRefreshMs === 'number' && options.tokenRefreshMs >= 0 ? options.tokenRefreshMs : DEFAULT_TOKEN_REFRESH_MS,

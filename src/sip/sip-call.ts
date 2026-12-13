@@ -1,0 +1,724 @@
+// A single SIP call over sip.js 0.21.2, meeting the TransportCall seam.
+//
+// Wraps either an outgoing sip.js Inviter or an incoming sip.js Invitation.
+// The class translates SIP protocol events (180/183 ringing, 200 OK open,
+// CANCEL, BYE, 4xx/5xx/6xx failure, in-dialog MESSAGE, DTMF via RFC 4733
+// with SIP INFO fallback) into TransportCallEvents. All higher-level state
+// machine rules remain in Call.
+
+import type {
+  Invitation,
+  Inviter,
+  Message,
+  Session,
+  SessionDescriptionHandler,
+  SessionDescriptionHandlerModifier,
+  SessionDescriptionHandlerOptions,
+} from 'sip.js' with { 'resolution-mode': 'import' };
+import { Emitter } from '../emitter.js';
+import { ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
+import type { VoiceMLError } from '../errors.js';
+import type { TransportCall, TransportCallEvents } from '../transport.js';
+import type { CallMessage, CallerInfo, Codec } from '../types.js';
+import { mapSipResponseError } from './auth.js';
+
+const SIP_STATE = {
+  Initial: 'Initial',
+  Establishing: 'Establishing',
+  Established: 'Established',
+  Terminated: 'Terminated',
+} as const;
+
+const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
+const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
+const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
+
+/**
+ * Subset of sip.js Web.SessionDescriptionHandler that exposes WebRTC streams
+ * and the peer connection. Checked structurally so tests can inject a light
+ * in-memory SessionDescriptionHandler without a browser DOM.
+ */
+interface MediaCapableSdh extends SessionDescriptionHandler {
+  readonly localMediaStream?: MediaStream;
+  readonly remoteMediaStream?: MediaStream;
+  readonly peerConnection?: RTCPeerConnection;
+}
+
+export interface SipCallMediaConfig {
+  readonly codecModifier: SessionDescriptionHandlerModifier;
+  readonly sdhOptions: SessionDescriptionHandlerOptions;
+  readonly dtmfPauseMs: number;
+}
+
+/**
+ * Encodes application `connect({ params })` values into a single JSON
+ * `X-VoiceML-Params` SIP extension header carried on the outgoing INVITE.
+ * Using a JSON header preserves case-sensitive parameter names across SIP
+ * parsers (which lowercase header names) and prevents header-line injection
+ * because JSON escapes CR/LF control characters.
+ */
+export function encodeParamHeaders(params: Record<string, string>): string[] {
+  const clean: Record<string, string> = {};
+  let hasAny = false;
+  for (const [key, value] of Object.entries(params)) {
+    if (!key) {
+      continue;
+    }
+    clean[key] = String(value);
+    hasAny = true;
+  }
+  if (!hasAny) {
+    return [];
+  }
+  const serialized = JSON.stringify(clean).replace(/[\r\n]/g, '');
+  return [`${PARAMS_HEADER_NAME}: ${serialized}`];
+}
+
+function readHeader(
+  source: { getHeader(name: string): string | undefined },
+  name: string,
+): string | undefined {
+  const value = source.getHeader(name);
+  return value && value.length > 0 ? value : undefined;
+}
+
+export function extractCustomParameters(headers: Record<string, Array<{ raw: string }>>): Map<string, string> {
+  const result = new Map<string, string>();
+  const prefixes = [PARAM_HEADER_PREFIX.toLowerCase(), TWILIO_PARAM_PREFIX.toLowerCase()];
+  const jsonHeaderLower = PARAMS_HEADER_NAME.toLowerCase();
+  let jsonRaw: string | undefined;
+
+  for (const [name, values] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (lower === jsonHeaderLower && values.length > 0) {
+      jsonRaw = values[0].raw;
+      continue;
+    }
+    for (const prefix of prefixes) {
+      if (lower.startsWith(prefix) && values.length > 0) {
+        const paramKey = name.slice(prefix.length);
+        if (paramKey.length > 0) {
+          result.set(paramKey, values[0].raw);
+        }
+      }
+    }
+  }
+
+  if (jsonRaw) {
+    try {
+      const parsed: unknown = JSON.parse(jsonRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (key.length > 0 && value !== undefined && value !== null) {
+            result.set(key, String(value));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed X-VoiceML-Params header and keep any per-param fallbacks.
+    }
+  }
+
+  return result;
+}
+
+function extractIncomingParameters(invitation: Invitation): Record<string, string> {
+  const req = invitation.request;
+  const params: Record<string, string> = {};
+
+  const fromUser = req.from?.uri?.user;
+  if (fromUser) {
+    params.From = fromUser;
+  }
+
+  const toUser = req.to?.uri?.user;
+  if (toUser) {
+    params.To = toUser;
+  }
+
+  const callSid = readHeader(req, 'X-Call-Sid') ?? req.callId;
+  if (callSid) {
+    params.CallSid = callSid;
+  }
+
+  const accountSid = readHeader(req, 'X-Account-Sid');
+  if (accountSid) {
+    params.AccountSid = accountSid;
+  }
+
+  return params;
+}
+
+function extractCallerInfo(invitation: Invitation): CallerInfo | null {
+  const verified = readHeader(invitation.request, 'X-Caller-Verified');
+  if (verified === undefined) {
+    return null;
+  }
+  return { isVerified: verified.toLowerCase() === 'true' || verified === '1' };
+}
+
+function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
+  if (!sdp) {
+    return undefined;
+  }
+
+  const lines = sdp.split(/\r?\n/);
+  const audioLine = lines.find((line) => line.startsWith('m=audio '));
+  if (!audioLine) {
+    return undefined;
+  }
+
+  const pt = audioLine.split(' ')[3];
+  if (!pt) {
+    return undefined;
+  }
+  if (pt === '0') {
+    return 'pcmu';
+  }
+  if (pt === '8') {
+    return 'pcma';
+  }
+
+  const rtpmap = new RegExp(`^a=rtpmap:${pt}\\s+([^/\\s]+)`, 'i');
+  for (const line of lines) {
+    const match = rtpmap.exec(line);
+    if (match) {
+      return match[1].toLowerCase();
+    }
+  }
+
+  return undefined;
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export class SipTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
+  readonly parameters: Record<string, string>;
+  readonly customParameters: Map<string, string>;
+  readonly callerInfo: CallerInfo | null;
+
+  private readonly outgoing: boolean;
+  private session: Session | undefined;
+  private readonly mediaConfig: SipCallMediaConfig;
+  private codecValue: Codec | undefined;
+  private muted = false;
+  private locallyEnded = false;
+  private ignored = false;
+  private closedEmitted = false;
+  private openEmitted = false;
+  private pendingDisconnect = false;
+  /** How the far side ended the call, when its final response carried the reason. */
+  private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
+  private reconnectingMedia = false;
+  private trackedPc: RTCPeerConnection | undefined;
+  private onIceStateChange: (() => void) | undefined;
+  private audioElement: HTMLAudioElement | undefined;
+
+  private constructor(
+    outgoing: boolean,
+    parameters: Record<string, string>,
+    customParameters: Map<string, string>,
+    callerInfo: CallerInfo | null,
+    mediaConfig: SipCallMediaConfig,
+  ) {
+    super();
+    this.outgoing = outgoing;
+    this.parameters = parameters;
+    this.customParameters = customParameters;
+    this.callerInfo = callerInfo;
+    this.mediaConfig = mediaConfig;
+  }
+
+  /**
+   * Wraps an incoming sip.js Invitation.
+   */
+  static fromInvitation(invitation: Invitation, mediaConfig: SipCallMediaConfig): SipTransportCall {
+    const call = new SipTransportCall(
+      false,
+      extractIncomingParameters(invitation),
+      extractCustomParameters(invitation.request.headers),
+      extractCallerInfo(invitation),
+      mediaConfig,
+    );
+    call.codecValue = extractPrimaryCodec(invitation.body);
+    call.attachSession(invitation);
+    return call;
+  }
+
+  /**
+   * Creates an outgoing call holder immediately (before the socket or INVITE
+   * finishes starting), then attaches the sip.js Inviter once ready.
+   */
+  static createOutgoing(params: Record<string, string>, mediaConfig: SipCallMediaConfig): SipTransportCall {
+    return new SipTransportCall(true, {}, new Map(Object.entries(params)), null, mediaConfig);
+  }
+
+  get codec(): Codec | undefined {
+    return this.codecValue;
+  }
+
+  /**
+   * Binds an outgoing sip.js Inviter and sends the initial INVITE.
+   * Called by SipTransport once the UserAgent is connected.
+   */
+  startOutgoing(inviter: Inviter): void {
+    if (this.locallyEnded || this.pendingDisconnect) {
+      this.locallyEnded = true;
+      void inviter.dispose().catch(() => undefined);
+      return;
+    }
+
+    this.attachSession(inviter);
+
+    void inviter
+      .invite({
+        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
+        sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
+        requestDelegate: {
+          onProgress: (response) => {
+            const status = response.message.statusCode ?? 0;
+            if (status === 180 || status === 183) {
+              const callSid = readHeader(response.message, 'X-Call-Sid');
+              if (callSid) {
+                this.parameters.CallSid = callSid;
+              }
+              const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
+              this.emit('ringing', hasEarlyMedia);
+            }
+          },
+          onAccept: (response) => {
+            const callSid = readHeader(response.message, 'X-Call-Sid') ?? response.message.callId;
+            if (callSid) {
+              this.parameters.CallSid = callSid;
+            }
+            const accountSid = readHeader(response.message, 'X-Account-Sid');
+            if (accountSid) {
+              this.parameters.AccountSid = accountSid;
+            }
+            const toUser = response.message.to?.uri?.user;
+            if (toUser && !this.parameters.To) {
+              this.parameters.To = toUser;
+            }
+            const fromUser = response.message.from?.uri?.user;
+            if (fromUser && !this.parameters.From) {
+              this.parameters.From = fromUser;
+            }
+            const negotiated = extractPrimaryCodec(response.message.body);
+            if (negotiated) {
+              this.codecValue = negotiated;
+            }
+            this.emitOpen();
+          },
+          onReject: (response) => {
+            if (this.locallyEnded) {
+              return;
+            }
+            const err = mapSipResponseError(
+              response.message.statusCode ?? 500,
+              response.message.reasonPhrase,
+              readHeader(response.message, 'X-Twilio-Error'),
+            );
+            this.pendingEnd = { cause: 'hangup', error: err };
+            this.emitClosed(this.pendingEnd);
+          },
+          onRedirect: (response) => {
+            if (this.locallyEnded) {
+              return;
+            }
+            const err = mapSipResponseError(
+              response.message.statusCode ?? 302,
+              response.message.reasonPhrase,
+              readHeader(response.message, 'X-Twilio-Error'),
+            );
+            this.pendingEnd = { cause: 'hangup', error: err };
+            this.emitClosed(this.pendingEnd);
+          },
+        },
+      })
+      .catch((error: unknown) => {
+        if (!this.locallyEnded) {
+          this.failOutgoing(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+        }
+      });
+  }
+
+  /**
+   * Fails an outgoing call that could not even open a SIP session.
+   */
+  failOutgoing(error: VoiceMLError): void {
+    if (this.locallyEnded) {
+      return;
+    }
+    this.emitClosed({ cause: 'hangup', error });
+  }
+
+  async accept(): Promise<void> {
+    if (!this.session || this.outgoing) {
+      throw voiceMLError(ErrorCode.UnknownError, 'Cannot accept: not an incoming SIP invitation.');
+    }
+
+    const invitation = this.session as Invitation;
+    try {
+      await invitation.accept({
+        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
+        sessionDescriptionHandlerOptions: this.mediaConfig.sdhOptions,
+      });
+    } catch (error) {
+      throw asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+    }
+  }
+
+  reject(): void {
+    this.locallyEnded = true;
+    this.cleanupMediaHandlers();
+    if (!this.session || this.outgoing) {
+      return;
+    }
+    const invitation = this.session as Invitation;
+    if (String(invitation.state) === SIP_STATE.Initial) {
+      void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
+    }
+  }
+
+  ignore(): void {
+    this.locallyEnded = true;
+    this.ignored = true;
+    this.cleanupMediaHandlers();
+    // Deliberately sends no SIP final response: the caller continues ringing
+    // other registrations of the identity until another answers or times out.
+  }
+
+  disconnect(): void {
+    this.locallyEnded = true;
+    this.cleanupMediaHandlers();
+    if (!this.session) {
+      this.pendingDisconnect = true;
+      return;
+    }
+
+    const state = String(this.session.state);
+    if (this.outgoing) {
+      const inviter = this.session as Inviter;
+      if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
+        void inviter.cancel().catch(() => undefined);
+      } else if (state === SIP_STATE.Established) {
+        void inviter.bye().catch(() => undefined);
+      }
+      return;
+    }
+
+    const invitation = this.session as Invitation;
+    if (state === SIP_STATE.Established) {
+      void invitation.bye().catch(() => undefined);
+    } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
+      void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
+    }
+  }
+
+  mute(shouldMute = true): void {
+    this.muted = shouldMute;
+    this.applyMuteToTracks();
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  async sendDigits(digits: string): Promise<void> {
+    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF before the call is open.');
+    }
+
+    for (const ch of digits) {
+      if (ch === 'w') {
+        await pause(this.mediaConfig.dtmfPauseMs);
+        continue;
+      }
+
+      const sdh = this.session.sessionDescriptionHandler;
+      const sentViaRtp = sdh ? sdh.sendDtmf(ch) : false;
+      if (sentViaRtp) {
+        continue;
+      }
+
+      // RFC 2976 SIP INFO fallback when the peer connection has no DTMF sender.
+      await this.sendDtmfInfo(this.session, ch);
+    }
+  }
+
+  async sendMessage(message: CallMessage): Promise<void> {
+    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send message when call dialog is not established.');
+    }
+
+    const session = this.session;
+    const payload = JSON.stringify({
+      content: message.content,
+      contentType: message.contentType,
+      messageType: message.messageType,
+      voiceEventSid: message.voiceEventSid,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      void session
+        .message({
+          requestOptions: {
+            body: {
+              contentDisposition: 'render',
+              contentType: message.contentType || 'application/json',
+              content: payload,
+            },
+          },
+          requestDelegate: {
+            onAccept: () => resolve(),
+            onReject: (response) => {
+              reject(
+                mapSipResponseError(
+                  response.message.statusCode ?? 500,
+                  response.message.reasonPhrase,
+                  readHeader(response.message, 'X-Twilio-Error'),
+                ),
+              );
+            },
+          },
+        })
+        .catch((error: unknown) => {
+          reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+        });
+    });
+  }
+
+  getLocalStream(): MediaStream | undefined {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    return sdh?.localMediaStream;
+  }
+
+  getRemoteStream(): MediaStream | undefined {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    return sdh?.remoteMediaStream;
+  }
+
+  private attachSession(session: Session): void {
+    this.session = session;
+    session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier];
+    session.sessionDescriptionHandlerOptionsReInvite = this.mediaConfig.sdhOptions;
+
+    session.delegate = {
+      onCancel: () => {
+        if (this.locallyEnded || this.ignored) {
+          return;
+        }
+        this.pendingEnd = { cause: 'cancel' };
+        this.emitClosed(this.pendingEnd);
+      },
+      onBye: () => {
+        if (this.locallyEnded || this.ignored) {
+          return;
+        }
+        this.pendingEnd = { cause: 'hangup' };
+        this.emitClosed(this.pendingEnd);
+      },
+      onMessage: (message: Message) => {
+        this.onIncomingMessage(message);
+      },
+      onSessionDescriptionHandler: () => {
+        this.wireMediaHandlers();
+        this.applyMuteToTracks();
+      },
+    };
+
+    session.stateChange.addListener((state) => {
+      const stateName = String(state);
+      if (stateName === SIP_STATE.Established) {
+        this.wireMediaHandlers();
+        this.applyMuteToTracks();
+        // Outgoing Inviter emits 'open' from requestDelegate.onAccept so
+        // 200 OK headers (CallSid, AccountSid) and negotiated codec are
+        // populated before Call raises 'accept'.
+        if (!this.outgoing) {
+          this.emitOpen();
+        }
+      } else if (stateName === SIP_STATE.Terminated) {
+        this.cleanupMediaHandlers();
+        if (!this.locallyEnded && !this.ignored) {
+          // sip.js transitions to Terminated before it hands the final
+          // response to the delegate, so wait one microtask for onReject,
+          // onRedirect, onCancel, or onBye to attach the cause and error.
+          queueMicrotask(() => {
+            if (!this.locallyEnded && !this.ignored) {
+              this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+            }
+          });
+        }
+      }
+    });
+  }
+
+  private wireMediaHandlers(): void {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    if (!sdh) {
+      return;
+    }
+
+    const pc = sdh.peerConnection;
+    if (pc && pc !== this.trackedPc && typeof pc.addEventListener === 'function') {
+      this.cleanupIceListener();
+      this.trackedPc = pc;
+      this.onIceStateChange = () => {
+        if (this.closedEmitted || this.locallyEnded) {
+          return;
+        }
+        const ice = pc.iceConnectionState;
+        if ((ice === 'disconnected' || ice === 'failed') && !this.reconnectingMedia) {
+          this.reconnectingMedia = true;
+          this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, `ICE ${ice}`));
+        } else if ((ice === 'connected' || ice === 'completed') && this.reconnectingMedia) {
+          this.reconnectingMedia = false;
+          this.emit('reconnected');
+        }
+      };
+      pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
+    }
+
+    const remote = sdh.remoteMediaStream;
+    if (remote && !this.audioElement && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const el = document.createElement('audio');
+      el.autoplay = true;
+      el.srcObject = remote;
+      if (typeof el.play === 'function') {
+        void Promise.resolve(el.play()).catch(() => undefined);
+      }
+      this.audioElement = el;
+      this.emit('audio', el);
+    }
+  }
+
+  private cleanupIceListener(): void {
+    if (this.trackedPc && this.onIceStateChange && typeof this.trackedPc.removeEventListener === 'function') {
+      this.trackedPc.removeEventListener('iceconnectionstatechange', this.onIceStateChange);
+    }
+    this.trackedPc = undefined;
+    this.onIceStateChange = undefined;
+  }
+
+  private cleanupMediaHandlers(): void {
+    this.cleanupIceListener();
+    if (this.audioElement) {
+      if (typeof this.audioElement.pause === 'function') {
+        this.audioElement.pause();
+      }
+      this.audioElement.srcObject = null;
+      this.audioElement = undefined;
+    }
+  }
+
+  private onIncomingMessage(message: Message): void {
+    void message.accept().catch(() => undefined);
+
+    if (this.locallyEnded || this.ignored) {
+      return;
+    }
+
+    const rawBody = message.request.body;
+    const contentType = message.request.getHeader('Content-Type') ?? 'application/json';
+    const voiceEventSid = readHeader(message.request, 'X-Voice-Event-Sid');
+
+    let parsed: Record<string, unknown> | undefined;
+    if (rawBody) {
+      try {
+        const value: unknown = JSON.parse(rawBody);
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          parsed = value as Record<string, unknown>;
+        }
+      } catch {
+        // Non-JSON payload is delivered as raw string content.
+      }
+    }
+
+    const callMessage: CallMessage =
+      parsed && 'content' in parsed && typeof parsed.messageType === 'string'
+        ? {
+            content: parsed.content,
+            contentType: typeof parsed.contentType === 'string' ? parsed.contentType : contentType,
+            messageType: parsed.messageType,
+            voiceEventSid: typeof parsed.voiceEventSid === 'string' ? parsed.voiceEventSid : voiceEventSid,
+          }
+        : {
+            content: parsed ?? rawBody ?? '',
+            contentType,
+            messageType: 'user-defined-message',
+            voiceEventSid,
+          };
+
+    this.emit('messageReceived', callMessage);
+  }
+
+  private async sendDtmfInfo(session: Session, digit: string): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      void session
+        .info({
+          requestOptions: {
+            body: {
+              contentDisposition: 'render',
+              contentType: 'application/dtmf-relay',
+              content: `Signal=${digit}\r\nDuration=100`,
+            },
+          },
+          requestDelegate: {
+            onAccept: () => resolve(),
+            onReject: (response) => {
+              reject(
+                mapSipResponseError(
+                  response.message.statusCode ?? 500,
+                  response.message.reasonPhrase,
+                  readHeader(response.message, 'X-Twilio-Error'),
+                ),
+              );
+            },
+          },
+        })
+        .catch((error: unknown) => {
+          reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+        });
+    });
+  }
+
+  private applyMuteToTracks(): void {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    const localStream = sdh?.localMediaStream;
+    if (localStream && typeof localStream.getAudioTracks === 'function') {
+      for (const track of localStream.getAudioTracks()) {
+        track.enabled = !this.muted;
+      }
+    }
+    const pc = sdh?.peerConnection;
+    if (pc && typeof pc.getSenders === 'function') {
+      for (const sender of pc.getSenders()) {
+        if (sender.track && sender.track.kind === 'audio') {
+          sender.track.enabled = !this.muted;
+        }
+      }
+    }
+  }
+
+  private emitOpen(): void {
+    this.wireMediaHandlers();
+    this.applyMuteToTracks();
+    if (!this.openEmitted && !this.locallyEnded && !this.ignored) {
+      this.openEmitted = true;
+      this.emit('open');
+    }
+  }
+
+  private emitClosed(end: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined }): void {
+    if (this.closedEmitted) {
+      return;
+    }
+    this.closedEmitted = true;
+    this.emit('closed', end);
+  }
+}

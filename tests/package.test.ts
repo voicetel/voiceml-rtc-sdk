@@ -62,7 +62,9 @@ describe('the built package', () => {
     const cjsKeys = JSON.parse(cjsOut) as string[];
 
     expect(esmKeys).toEqual(cjsKeys);
-    expect(esmKeys).toEqual(expect.arrayContaining(['Call', 'Device', 'Emitter', 'ErrorCode', 'VERSION', 'VoiceMLError']));
+    expect(esmKeys).toEqual(
+      expect.arrayContaining(['Call', 'Device', 'Emitter', 'ErrorCode', 'SipTransport', 'VERSION', 'VoiceMLError']),
+    );
   });
 
   it.skipIf(!built)('ships type declarations for the entry', () => {

@@ -1,0 +1,870 @@
+// In-memory SIP registrar, WebSocket transport and headless WebRTC
+// SessionDescriptionHandler for testing SipTransport against the real
+// sip.js 0.21.2 UserAgent / Registerer / Inviter / Invitation stack with
+// zero network sockets and zero browser APIs.
+
+import { createHash } from 'node:crypto';
+import { TransportState } from 'sip.js';
+import type {
+  BodyAndContentType,
+  Emitter as SipEmitter,
+  SessionDescriptionHandler,
+  SessionDescriptionHandlerFactory,
+  SessionDescriptionHandlerModifier,
+  Transport as SipTransportInterface,
+} from 'sip.js';
+
+export const SAMPLE_OFFER_SDP = [
+  'v=0',
+  'o=- 123456 2 IN IP4 127.0.0.1',
+  's=-',
+  't=0 0',
+  'm=audio 49170 RTP/SAVPF 111 103 9 0 8 106 105 13 126',
+  'c=IN IP4 127.0.0.1',
+  'a=rtpmap:111 opus/48000/2',
+  'a=fmtp:111 minptime=10',
+  'a=rtpmap:103 ISAC/16000',
+  'a=rtpmap:9 G722/8000',
+  'a=rtpmap:0 PCMU/8000',
+  'a=rtpmap:8 PCMA/8000',
+  'a=rtpmap:106 CN/32000',
+  'a=rtpmap:105 CN/16000',
+  'a=rtpmap:13 CN/8000',
+  'a=rtpmap:126 telephone-event/8000',
+  'a=sendrecv',
+  '',
+].join('\r\n');
+
+export const SAMPLE_ANSWER_SDP = [
+  'v=0',
+  'o=- 654321 2 IN IP4 127.0.0.1',
+  's=-',
+  't=0 0',
+  'm=audio 49172 RTP/SAVPF 111 0 126',
+  'c=IN IP4 127.0.0.1',
+  'a=rtpmap:111 opus/48000/2',
+  'a=fmtp:111 minptime=10;useinbandfec=1',
+  'a=rtpmap:0 PCMU/8000',
+  'a=rtpmap:126 telephone-event/8000',
+  'a=sendrecv',
+  '',
+].join('\r\n');
+
+export interface ParsedSipMessage {
+  raw: string;
+  isResponse: boolean;
+  method?: string;
+  requestUri?: string;
+  statusCode?: number;
+  reasonPhrase?: string;
+  headers: Record<string, string[]>;
+  body: string;
+}
+
+export function parseSipMessage(raw: string): ParsedSipMessage {
+  const splitIdx = raw.indexOf('\r\n\r\n');
+  const head = splitIdx >= 0 ? raw.slice(0, splitIdx) : raw;
+  const body = splitIdx >= 0 ? raw.slice(splitIdx + 4) : '';
+  const lines = head.split('\r\n');
+  const startLine = lines[0] ?? '';
+
+  const headers: Record<string, string[]> = {};
+  for (let i = 1; i < lines.length; i += 1) {
+    const colon = lines[i].indexOf(':');
+    if (colon <= 0) {
+      continue;
+    }
+    const name = lines[i].slice(0, colon).trim().toLowerCase();
+    const value = lines[i].slice(colon + 1).trim();
+    (headers[name] ??= []).push(value);
+  }
+
+  if (startLine.startsWith('SIP/2.0 ')) {
+    const parts = startLine.split(' ');
+    return {
+      raw,
+      isResponse: true,
+      statusCode: Number.parseInt(parts[1] ?? '0', 10),
+      reasonPhrase: parts.slice(2).join(' '),
+      headers,
+      body,
+    };
+  }
+
+  const parts = startLine.split(' ');
+  return {
+    raw,
+    isResponse: false,
+    method: parts[0],
+    requestUri: parts[1],
+    headers,
+    body,
+  };
+}
+
+export function headerOf(msg: ParsedSipMessage, name: string): string | undefined {
+  return msg.headers[name.toLowerCase()]?.[0];
+}
+
+export function parseDigestHeader(header: string): Record<string, string> {
+  const trimmed = header.replace(/^Digest\s+/i, '');
+  const out: Record<string, string> = {};
+  const re = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]*))/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(trimmed)) !== null) {
+    out[match[1]] = match[2] ?? match[3] ?? '';
+  }
+  return out;
+}
+
+function md5(input: string): string {
+  return createHash('md5').update(input).digest('hex');
+}
+
+export function verifyDigest(
+  digest: Record<string, string>,
+  method: string,
+  expectedPassword: string,
+): boolean {
+  const { username, realm, nonce, uri, response, qop, nc, cnonce } = digest;
+  if (!username || !realm || !nonce || !uri || !response) {
+    return false;
+  }
+
+  const ha1 = md5(`${username}:${realm}:${expectedPassword}`);
+  const ha2 = md5(`${method}:${uri}`);
+  const expected =
+    qop === 'auth'
+      ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:auth:${ha2}`)
+      : md5(`${ha1}:${nonce}:${ha2}`);
+
+  return response === expected;
+}
+
+class SimpleSipEmitter<T> implements SipEmitter<T> {
+  private readonly listeners = new Set<{ fn: (data: T) => void; once: boolean }>();
+
+  addListener(listener: (data: T) => void, options?: { once?: boolean }): void {
+    this.listeners.add({ fn: listener, once: options?.once === true });
+  }
+
+  removeListener(listener: (data: T) => void): void {
+    for (const entry of this.listeners) {
+      if (entry.fn === listener) {
+        this.listeners.delete(entry);
+      }
+    }
+  }
+
+  on(listener: (data: T) => void): void {
+    this.addListener(listener);
+  }
+
+  off(listener: (data: T) => void): void {
+    this.removeListener(listener);
+  }
+
+  once(listener: (data: T) => void): void {
+    this.addListener(listener, { once: true });
+  }
+
+  emit(data: T): void {
+    for (const entry of [...this.listeners]) {
+      if (entry.once) {
+        this.listeners.delete(entry);
+      }
+      entry.fn(data);
+    }
+  }
+}
+
+export interface FakeMediaTrack {
+  kind: 'audio';
+  enabled: boolean;
+}
+
+export class FakePeerConnection {
+  iceConnectionState: RTCIceConnectionState = 'new';
+  private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly senders: Array<{ track: FakeMediaTrack | null }>;
+
+  constructor(audioTrack: FakeMediaTrack) {
+    this.senders = [{ track: audioTrack }];
+  }
+
+  addEventListener(event: string, listener: () => void): void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(event: string, listener: () => void): void {
+    this.listeners.get(event)?.delete(listener);
+  }
+
+  getSenders(): Array<{ track: FakeMediaTrack | null }> {
+    return this.senders;
+  }
+
+  setIceConnectionState(state: RTCIceConnectionState): void {
+    this.iceConnectionState = state;
+    for (const listener of [...(this.listeners.get('iceconnectionstatechange') ?? [])]) {
+      listener();
+    }
+  }
+}
+
+export class FakeSessionDescriptionHandler implements SessionDescriptionHandler {
+  readonly dtmfSent: string[] = [];
+  readonly remoteDescriptions: string[] = [];
+  readonly localDescriptions: string[] = [];
+  readonly audioTrack: FakeMediaTrack = { kind: 'audio', enabled: true };
+  readonly localMediaStream: MediaStream;
+  readonly remoteMediaStream: MediaStream;
+  readonly peerConnection: RTCPeerConnection;
+  readonly fakePeerConnection: FakePeerConnection;
+  closed = false;
+
+  private readonly allowRtpDtmf: () => boolean;
+  private readonly offerError: () => unknown;
+
+  constructor(allowRtpDtmf: () => boolean, offerError: () => unknown) {
+    this.allowRtpDtmf = allowRtpDtmf;
+    this.offerError = offerError;
+    this.fakePeerConnection = new FakePeerConnection(this.audioTrack);
+    this.peerConnection = this.fakePeerConnection as unknown as RTCPeerConnection;
+    this.localMediaStream = {
+      getAudioTracks: () => [this.audioTrack],
+    } as unknown as MediaStream;
+    this.remoteMediaStream = {
+      getAudioTracks: () => [{ kind: 'audio', enabled: true }],
+    } as unknown as MediaStream;
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  async getDescription(
+    _options?: unknown,
+    modifiers: SessionDescriptionHandlerModifier[] = [],
+  ): Promise<BodyAndContentType> {
+    const err = this.offerError();
+    if (err !== undefined) {
+      throw err;
+    }
+
+    let desc: RTCSessionDescriptionInit = { type: 'offer', sdp: SAMPLE_OFFER_SDP };
+    for (const mod of modifiers) {
+      desc = await mod(desc);
+    }
+    const sdp = desc.sdp ?? SAMPLE_OFFER_SDP;
+    this.localDescriptions.push(sdp);
+    return { body: sdp, contentType: 'application/sdp' };
+  }
+
+  hasDescription(contentType: string): boolean {
+    return contentType.toLowerCase().includes('application/sdp');
+  }
+
+  async setDescription(
+    sdp: string,
+    _options?: unknown,
+    modifiers: SessionDescriptionHandlerModifier[] = [],
+  ): Promise<void> {
+    let desc: RTCSessionDescriptionInit = { type: 'answer', sdp };
+    for (const mod of modifiers) {
+      desc = await mod(desc);
+    }
+    this.remoteDescriptions.push(desc.sdp ?? sdp);
+  }
+
+  sendDtmf(tones: string): boolean {
+    if (!this.allowRtpDtmf()) {
+      return false;
+    }
+    this.dtmfSent.push(tones);
+    return true;
+  }
+}
+
+export interface RegistrarScript {
+  /** Reject connect() while set. */
+  connectError?: Error | undefined;
+  /** Require digest auth challenge on REGISTER (default true). */
+  challengeRegister: boolean;
+  /** Require 407 proxy auth challenge on INVITE (default true). */
+  challengeInvite: boolean;
+  /** If set, reject authenticated REGISTER with this status/reason/X-Twilio-Error. */
+  registerReject?: { status: number; reason: string; errorCode?: number } | undefined;
+  /** Outgoing INVITE behaviour after auth succeeds. */
+  inviteBehavior:
+    | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string }
+    | { mode: 'ring-only'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string }
+    | { mode: 'reject'; status: number; reason: string; errorCode?: number };
+  /** Whether in-dialog INFO DTMF is accepted (default 200). */
+  infoStatus: number;
+  /** Whether in-dialog MESSAGE is accepted (default 200). */
+  messageStatus: number;
+}
+
+export class FakeRegistrar {
+  readonly domain: string;
+  readonly realm: string;
+  readonly nonce = 'vml-test-nonce-0001';
+  readonly received: ParsedSipMessage[] = [];
+  readonly sdhs: FakeSessionDescriptionHandler[] = [];
+  readonly sdhFactoryOptionsSeen: unknown[] = [];
+
+  allowRtpDtmf = true;
+  sdhOfferError: unknown = undefined;
+
+  script: RegistrarScript = {
+    challengeRegister: true,
+    challengeInvite: true,
+    inviteBehavior: {
+      mode: 'answer',
+      ringCode: 180,
+      ringWithSdp: false,
+      callSid: 'CA11111111111111111111111111111111',
+      accountSid: 'AC11111111111111111111111111111111',
+    },
+    infoStatus: 200,
+    messageStatus: 200,
+  };
+
+  activeTransport: InMemorySipTransport | undefined;
+  connectCount = 0;
+
+  // Tracks the most recent established/pending dialog so tests can inject
+  // remote BYE, CANCEL, MESSAGE, or re-INVITE cleanly.
+  private lastContact = 'sip:alice@client.invalid;transport=ws';
+  private lastOutgoingDialog:
+    | { callId: string; fromHeader: string; toHeader: string; toTag: string; remoteCSeq: number }
+    | undefined;
+  private lastIncomingDialog:
+    | {
+        callId: string;
+        fromHeader: string;
+        toHeader: string;
+        viaBranch: string;
+        cseq: number;
+        requestUri: string;
+      }
+    | undefined;
+
+  constructor(domain = 'example.vml.voice.tel') {
+    this.domain = domain;
+    this.realm = domain;
+  }
+
+  /**
+   * Returns a sip.js transportConstructor bound to this FakeRegistrar.
+   */
+  transportConstructor(): new (logger: unknown, options: unknown) => SipTransportInterface {
+    return bindTransportConstructor(this);
+  }
+
+  /**
+   * Returns a sip.js SessionDescriptionHandlerFactory that records every SDH
+   * created without requiring browser WebRTC APIs.
+   */
+  sdhFactory(): SessionDescriptionHandlerFactory {
+    return (_session, options) => {
+      this.sdhFactoryOptionsSeen.push(options);
+      const sdh = new FakeSessionDescriptionHandler(
+        () => this.allowRtpDtmf,
+        () => this.sdhOfferError,
+      );
+      this.sdhs.push(sdh);
+      return sdh;
+    };
+  }
+
+  /**
+   * Simulates an unexpected WebSocket drop from the network.
+   */
+  dropConnection(message = 'socket closed unexpectedly'): void {
+    this.activeTransport?.simulateDrop(new Error(message));
+  }
+
+  /**
+   * Sends a server-initiated incoming INVITE to the registered UA.
+   */
+  sendIncomingInvite(options: {
+    from?: string;
+    to?: string;
+    callSid?: string;
+    accountSid?: string;
+    customParams?: Record<string, string>;
+    callerVerified?: boolean;
+    sdp?: string;
+  } = {}): string {
+    const callId = `in-call-${Math.random().toString(16).slice(2, 10)}`;
+    const viaBranch = `z9hG4bK${Math.random().toString(16).slice(2, 10)}`;
+    const fromUser = options.from ?? '+15550001111';
+    const toUser = options.to ?? 'alice';
+    const fromTag = `srv-${Math.random().toString(16).slice(2, 8)}`;
+    const fromHeader = `<sip:${fromUser}@${this.domain}>;tag=${fromTag}`;
+    const toHeader = `<sip:${toUser}@${this.domain}>`;
+    const sdp = options.sdp ?? SAMPLE_OFFER_SDP;
+
+    const lines = [
+      `INVITE ${this.lastContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=${viaBranch}`,
+      'Max-Forwards: 70',
+      `To: ${toHeader}`,
+      `From: ${fromHeader}`,
+      `Call-ID: ${callId}`,
+      'CSeq: 1 INVITE',
+      `Contact: <sip:edge@${this.domain};transport=ws>`,
+      `X-Call-Sid: ${options.callSid ?? 'CA22222222222222222222222222222222'}`,
+    ];
+
+    if (options.accountSid) {
+      lines.push(`X-Account-Sid: ${options.accountSid}`);
+    }
+    if (options.callerVerified !== undefined) {
+      lines.push(`X-Caller-Verified: ${String(options.callerVerified)}`);
+    }
+    if (options.customParams && Object.keys(options.customParams).length > 0) {
+      lines.push(`X-VoiceML-Params: ${JSON.stringify(options.customParams)}`);
+    }
+
+    lines.push('Content-Type: application/sdp', `Content-Length: ${Buffer.byteLength(sdp)}`, '', sdp);
+
+    this.lastIncomingDialog = {
+      callId,
+      fromHeader,
+      toHeader,
+      viaBranch,
+      cseq: 1,
+      requestUri: this.lastContact,
+    };
+
+    this.deliverToClient(lines.join('\r\n'));
+    return callId;
+  }
+
+  /**
+   * Cancels the most recent pending incoming INVITE.
+   */
+  sendIncomingCancel(): void {
+    const dlg = this.lastIncomingDialog;
+    if (!dlg) {
+      throw new Error('No incoming dialog to cancel');
+    }
+
+    const msg = [
+      `CANCEL ${dlg.requestUri} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=${dlg.viaBranch}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.toHeader}`,
+      `From: ${dlg.fromHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.cseq} CANCEL`,
+      'Content-Length: 0',
+      '',
+      '',
+    ].join('\r\n');
+
+    this.deliverToClient(msg);
+  }
+
+  /**
+   * Sends a remote BYE on the most recent established outgoing or incoming dialog.
+   */
+  sendRemoteBye(which: 'outgoing' | 'incoming' = 'outgoing'): void {
+    if (which === 'outgoing') {
+      const dlg = this.lastOutgoingDialog;
+      if (!dlg) {
+        throw new Error('No outgoing dialog for remote BYE');
+      }
+      dlg.remoteCSeq += 1;
+      const msg = [
+        `BYE ${this.lastContact} SIP/2.0`,
+        `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKbye${dlg.remoteCSeq}`,
+        'Max-Forwards: 70',
+        `To: ${dlg.fromHeader}`,
+        `From: ${dlg.toHeader}`,
+        `Call-ID: ${dlg.callId}`,
+        `CSeq: ${dlg.remoteCSeq} BYE`,
+        'Content-Length: 0',
+        '',
+        '',
+      ].join('\r\n');
+      this.deliverToClient(msg);
+      return;
+    }
+
+    const dlg = this.lastIncomingDialog;
+    if (!dlg) {
+      throw new Error('No incoming dialog for remote BYE');
+    }
+    dlg.cseq += 1;
+    const msg = [
+      `BYE ${dlg.requestUri} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKinbye${dlg.cseq}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.toHeader}`,
+      `From: ${dlg.fromHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.cseq} BYE`,
+      'Content-Length: 0',
+      '',
+      '',
+    ].join('\r\n');
+    this.deliverToClient(msg);
+  }
+
+  /**
+   * Sends a remote in-dialog SIP MESSAGE to the SDK on the active outgoing dialog.
+   */
+  sendRemoteMessage(payload: object, contentType = 'application/json'): void {
+    const dlg = this.lastOutgoingDialog;
+    if (!dlg) {
+      throw new Error('No outgoing dialog for remote MESSAGE');
+    }
+    dlg.remoteCSeq += 1;
+    const body = JSON.stringify(payload);
+    const msg = [
+      `MESSAGE ${this.lastContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKmsg${dlg.remoteCSeq}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.fromHeader}`,
+      `From: ${dlg.toHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.remoteCSeq} MESSAGE`,
+      `Content-Type: ${contentType}`,
+      `Content-Length: ${Buffer.byteLength(body)}`,
+      '',
+      body,
+    ].join('\r\n');
+    this.deliverToClient(msg);
+  }
+
+  /**
+   * Sends an in-dialog re-INVITE from the remote side on the active outgoing dialog.
+   */
+  sendRemoteReInvite(sdp = SAMPLE_OFFER_SDP): void {
+    const dlg = this.lastOutgoingDialog;
+    if (!dlg) {
+      throw new Error('No outgoing dialog for remote re-INVITE');
+    }
+    dlg.remoteCSeq += 1;
+    const msg = [
+      `INVITE ${this.lastContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKreinv${dlg.remoteCSeq}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.fromHeader}`,
+      `From: ${dlg.toHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.remoteCSeq} INVITE`,
+      `Contact: <sip:edge@${this.domain};transport=ws>`,
+      'Content-Type: application/sdp',
+      `Content-Length: ${Buffer.byteLength(sdp)}`,
+      '',
+      sdp,
+    ].join('\r\n');
+    this.deliverToClient(msg);
+  }
+
+  // --- internal SIP request dispatcher ---
+
+  handleClientMessage(raw: string): void {
+    const msg = parseSipMessage(raw);
+    this.received.push(msg);
+
+    if (msg.isResponse) {
+      // Capture client's To tag on 200 OK to incoming INVITE so we can send ACK / BYE.
+      if (msg.statusCode === 200 && this.lastIncomingDialog && headerOf(msg, 'call-id') === this.lastIncomingDialog.callId) {
+        const to = headerOf(msg, 'to');
+        if (to) {
+          this.lastIncomingDialog.toHeader = to;
+        }
+        const ack = [
+          `ACK ${this.lastIncomingDialog.requestUri} SIP/2.0`,
+          `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKack${this.lastIncomingDialog.cseq}`,
+          'Max-Forwards: 70',
+          `To: ${this.lastIncomingDialog.toHeader}`,
+          `From: ${this.lastIncomingDialog.fromHeader}`,
+          `Call-ID: ${this.lastIncomingDialog.callId}`,
+          `CSeq: ${this.lastIncomingDialog.cseq} ACK`,
+          'Content-Length: 0',
+          '',
+          '',
+        ].join('\r\n');
+        queueMicrotask(() => this.deliverToClient(ack));
+      }
+      return;
+    }
+
+    const contact = headerOf(msg, 'contact');
+    if (contact) {
+      const m = /<([^>]+)>/.exec(contact);
+      if (m) {
+        this.lastContact = m[1];
+      }
+    }
+
+    switch (msg.method) {
+      case 'REGISTER':
+        this.handleRegister(msg);
+        break;
+      case 'INVITE':
+        this.handleInvite(msg);
+        break;
+      case 'CANCEL':
+        this.handleCancel(msg);
+        break;
+      case 'BYE':
+        this.reply(msg, 200, 'OK');
+        break;
+      case 'INFO':
+        this.reply(msg, this.script.infoStatus, this.script.infoStatus === 200 ? 'OK' : 'Server Error');
+        break;
+      case 'MESSAGE':
+        this.reply(msg, this.script.messageStatus, this.script.messageStatus === 200 ? 'OK' : 'Forbidden');
+        break;
+      case 'ACK':
+        break;
+      default:
+        this.reply(msg, 200, 'OK');
+        break;
+    }
+  }
+
+  private handleRegister(msg: ParsedSipMessage): void {
+    const auth = headerOf(msg, 'authorization');
+    if (this.script.challengeRegister && !auth) {
+      this.reply(msg, 401, 'Unauthorized', [
+        `WWW-Authenticate: Digest realm="${this.realm}", nonce="${this.nonce}", algorithm=MD5, qop="auth"`,
+      ]);
+      return;
+    }
+
+    if (auth) {
+      const digest = parseDigestHeader(auth);
+      const token = digest.token;
+      if (!token || !verifyDigest(digest, 'REGISTER', token)) {
+        this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31204']);
+        return;
+      }
+    }
+
+    if (this.script.registerReject) {
+      const { status, reason, errorCode } = this.script.registerReject;
+      const extra = errorCode !== undefined ? [`X-Twilio-Error: ${errorCode}`] : [];
+      this.reply(msg, status, reason, extra);
+      return;
+    }
+
+    const expires = headerOf(msg, 'expires') ?? '600';
+    const contact = headerOf(msg, 'contact') ?? `<${this.lastContact}>`;
+    const contactHeader = contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
+    this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`]);
+  }
+
+  private handleInvite(msg: ParsedSipMessage): void {
+    const proxyAuth = headerOf(msg, 'proxy-authorization');
+    if (this.script.challengeInvite && !proxyAuth) {
+      this.reply(msg, 407, 'Proxy Authentication Required', [
+        `Proxy-Authenticate: Digest realm="${this.realm}", nonce="${this.nonce}", algorithm=MD5, qop="auth"`,
+      ]);
+      return;
+    }
+
+    if (proxyAuth) {
+      const digest = parseDigestHeader(proxyAuth);
+      const token = digest.token;
+      if (!token || !verifyDigest(digest, 'INVITE', token)) {
+        this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31204']);
+        return;
+      }
+    }
+
+    const behavior = this.script.inviteBehavior;
+    if (behavior.mode === 'reject') {
+      const extra = behavior.errorCode !== undefined ? [`X-Twilio-Error: ${behavior.errorCode}`] : [];
+      this.reply(msg, behavior.status, behavior.reason, extra);
+      return;
+    }
+
+    const toTag = `out-${Math.random().toString(16).slice(2, 8)}`;
+    const callId = headerOf(msg, 'call-id') ?? '';
+    const fromHeader = headerOf(msg, 'from') ?? '';
+    const rawTo = headerOf(msg, 'to') ?? '';
+    const toHeader = rawTo.includes(';tag=') ? rawTo : `${rawTo};tag=${toTag}`;
+
+    this.lastOutgoingDialog = { callId, fromHeader, toHeader, toTag, remoteCSeq: 100 };
+
+    const ringCode = behavior.ringCode ?? 180;
+    const ringReason = ringCode === 183 ? 'Session Progress' : 'Ringing';
+    const ringHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
+    if (behavior.callSid) {
+      ringHeaders.push(`X-Call-Sid: ${behavior.callSid}`);
+    }
+
+    this.reply(msg, ringCode, ringReason, ringHeaders, behavior.ringWithSdp ? SAMPLE_ANSWER_SDP : '', toTag);
+
+    if (behavior.mode === 'answer') {
+      const okHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
+      if (behavior.callSid) {
+        okHeaders.push(`X-Call-Sid: ${behavior.callSid}`);
+      }
+      if (behavior.accountSid) {
+        okHeaders.push(`X-Account-Sid: ${behavior.accountSid}`);
+      }
+      this.reply(msg, 200, 'OK', okHeaders, SAMPLE_ANSWER_SDP, toTag);
+    }
+  }
+
+  private handleCancel(msg: ParsedSipMessage): void {
+    this.reply(msg, 200, 'OK');
+    const invite = [...this.received]
+      .reverse()
+      .find((m) => !m.isResponse && m.method === 'INVITE' && headerOf(m, 'call-id') === headerOf(msg, 'call-id'));
+    if (invite) {
+      this.reply(invite, 487, 'Request Terminated');
+    }
+  }
+
+  private reply(
+    req: ParsedSipMessage,
+    status: number,
+    reason: string,
+    extraHeaders: string[] = [],
+    body = '',
+    toTag?: string,
+  ): void {
+    const via = req.headers.via ?? [];
+    const from = headerOf(req, 'from') ?? '';
+    const rawTo = headerOf(req, 'to') ?? '';
+    const to = toTag && !rawTo.includes(';tag=') ? `${rawTo};tag=${toTag}` : rawTo;
+    const callId = headerOf(req, 'call-id') ?? '';
+    const cseq = headerOf(req, 'cseq') ?? '';
+
+    const lines = [
+      `SIP/2.0 ${status} ${reason}`,
+      ...via.map((v) => `Via: ${v}`),
+      `From: ${from}`,
+      `To: ${to}`,
+      `Call-ID: ${callId}`,
+      `CSeq: ${cseq}`,
+      ...extraHeaders,
+    ];
+
+    if (body) {
+      lines.push('Content-Type: application/sdp');
+    }
+    lines.push(`Content-Length: ${Buffer.byteLength(body)}`, '', body);
+
+    const serialized = lines.join('\r\n');
+    queueMicrotask(() => this.deliverToClient(serialized));
+  }
+
+  private deliverToClient(raw: string): void {
+    if (this.activeTransport?.isConnected()) {
+      this.activeTransport.onMessage?.(raw);
+    }
+  }
+}
+
+function bindTransportConstructor(
+  registrar: FakeRegistrar,
+): new (logger: unknown, options: unknown) => SipTransportInterface {
+  return class BoundInMemoryTransport extends InMemorySipTransport {
+    constructor() {
+      super(registrar);
+    }
+  };
+}
+
+export class InMemorySipTransport implements SipTransportInterface {
+  readonly protocol = 'WSS';
+  private stateValue: TransportState = TransportState.Disconnected;
+  private readonly emitter = new SimpleSipEmitter<TransportState>();
+  private readonly registrar: FakeRegistrar;
+
+  onConnect: (() => void) | undefined;
+  onDisconnect: ((error?: Error) => void) | undefined;
+  onMessage: ((message: string) => void) | undefined;
+
+  constructor(registrar: FakeRegistrar) {
+    this.registrar = registrar;
+    this.registrar.activeTransport = this;
+  }
+
+  get state(): TransportState {
+    return this.stateValue;
+  }
+
+  get stateChange(): SipEmitter<TransportState> {
+    return this.emitter;
+  }
+
+  isConnected(): boolean {
+    return this.stateValue === TransportState.Connected;
+  }
+
+  async connect(): Promise<void> {
+    if (this.stateValue === TransportState.Connected) {
+      return;
+    }
+
+    this.registrar.connectCount += 1;
+    this.transition(TransportState.Connecting);
+
+    if (this.registrar.script.connectError) {
+      const err = this.registrar.script.connectError;
+      this.transition(TransportState.Disconnected);
+      throw err;
+    }
+
+    this.transition(TransportState.Connected);
+    this.onConnect?.();
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.stateValue === TransportState.Disconnected) {
+      return;
+    }
+
+    const wasConnected = this.stateValue === TransportState.Connected;
+    this.transition(TransportState.Disconnecting);
+    this.transition(TransportState.Disconnected);
+    if (wasConnected) {
+      this.onDisconnect?.();
+    }
+  }
+
+  async dispose(): Promise<void> {
+    await this.disconnect();
+  }
+
+  async send(message: string): Promise<void> {
+    if (this.stateValue !== TransportState.Connected) {
+      throw new Error('Transport not connected');
+    }
+    this.registrar.handleClientMessage(message);
+  }
+
+  simulateDrop(error: Error): void {
+    if (this.stateValue !== TransportState.Connected) {
+      return;
+    }
+    this.transition(TransportState.Disconnected);
+    this.onDisconnect?.(error);
+  }
+
+  private transition(next: TransportState): void {
+    if (next === this.stateValue) {
+      return;
+    }
+    this.stateValue = next;
+    this.emitter.emit(next);
+  }
+}
