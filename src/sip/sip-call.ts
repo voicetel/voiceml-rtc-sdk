@@ -428,25 +428,36 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.muted;
   }
 
-  async sendDigits(digits: string): Promise<void> {
+  private tones = Promise.resolve();
+
+  sendDigits(digits: string): Promise<void> {
+    const result = this.tones.then(() => this.playDigits(digits));
+    this.tones = result.catch(() => undefined);
+    return result;
+  }
+
+  private async playDigits(digits: string): Promise<void> {
     if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
       throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF before the call is open.');
     }
 
-    for (const ch of digits) {
-      if (ch === 'w') {
+    for (const run of digits.match(/w|[^w]+/g) ?? []) {
+      if (String(this.session.state) !== SIP_STATE.Established) return;
+      if (run === 'w') {
         await pause(this.mediaConfig.dtmfPauseMs);
         continue;
       }
 
       const sdh = this.session.sessionDescriptionHandler;
-      const sentViaRtp = sdh ? sdh.sendDtmf(ch) : false;
-      if (sentViaRtp) {
+      // insertDTMF replaces queued tones. Drain the run (100 ms tone,
+      // 70 ms gap per WebRTC defaults) before a pause or another insertion.
+      if (sdh?.sendDtmf(run)) {
+        await pause(run.length * 170);
         continue;
       }
 
       // RFC 2976 SIP INFO fallback when the peer connection has no DTMF sender.
-      await this.sendDtmfInfo(this.session, ch);
+      for (const ch of run) await this.sendDtmfInfo(this.session, ch);
     }
   }
 
