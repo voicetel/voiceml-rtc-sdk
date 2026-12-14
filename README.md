@@ -54,15 +54,13 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 
 ## 🚀 Installation
 
-While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency:
+While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source.
 
 ```bash
 npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@^0.21.2
-# or
-pnpm add git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@^0.21.2
-# or
-yarn add git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@^0.21.2
 ```
+
+If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout. Install the resulting `.tgz` alongside `sip.js@^0.21.2` in your application.
 
 ### Requirements
 
