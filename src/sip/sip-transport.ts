@@ -163,12 +163,14 @@ function isWaiting(registerer: Registerer): boolean {
   return (registerer as unknown as { waiting?: boolean }).waiting === true;
 }
 
-/** Calls back when a registerer sends a REGISTER, and when one is settled. */
-function onWaitingChange(registerer: Registerer, listener: () => void, options?: { once: boolean }): void {
-  const { waitingChange } = registerer as unknown as {
-    waitingChange: { addListener(listener: () => void, options?: { once: boolean }): void };
-  };
-  waitingChange.addListener(listener, options);
+interface WaitingChange {
+  addListener(listener: () => void, options?: { once: boolean }): void;
+  removeListener(listener: () => void): void;
+}
+
+/** Raised when a registerer sends a REGISTER, and when one is settled. */
+function waitingChange(registerer: Registerer): WaitingChange {
+  return (registerer as unknown as { waitingChange: WaitingChange }).waitingChange;
 }
 
 /** Resolves once the REGISTER a registerer has unanswered is settled. */
@@ -178,7 +180,7 @@ function settled(registerer: Registerer): Promise<void> {
   }
 
   return new Promise((resolve) => {
-    onWaitingChange(registerer, resolve, { once: true });
+    waitingChange(registerer).addListener(resolve, { once: true });
   });
 }
 
@@ -245,6 +247,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private startPromise: Promise<void> | undefined;
   private registerPromise: Promise<void> | undefined;
   private reregisterQueued = false;
+  /** How many calls of register() await the REGISTER under way: each reports its failure. */
+  private registerCalls = 0;
   private abandonRegister: ((error: VoiceMLError) => void) | undefined;
   private reconnecting = false;
 
@@ -387,10 +391,22 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   private registerWithNewToken(): void {
     void this.sendRegister().catch((error: unknown) => {
-      if (!this.destroyed) {
-        this.emit('error', asVoiceMLError(error, ErrorCode.Authorization));
-      }
+      this.onRegisterFailed(asVoiceMLError(error, ErrorCode.Authorization));
     });
+  }
+
+  // A REGISTER nobody awaits has failed: reported once, and tried again
+  // while there is a token worth trying.
+  private onRegisterFailed(error: VoiceMLError): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    // A socket that dropped during the attempt has been reported already.
+    if (error.code !== ErrorCode.SignalingConnectionClosed) {
+      this.emit('error', error);
+    }
+    this.scheduleReconnect();
   }
 
   async register(): Promise<void> {
@@ -405,7 +421,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     try {
       await this.ensureConnected();
-      await this.sendRegister();
+      this.registerCalls += 1;
+      try {
+        await this.sendRegister();
+      } finally {
+        this.registerCalls -= 1;
+      }
     } catch (error) {
       // This attempt took the place of an automatic retry that was due:
       // when it fails, put the retry back unless credentials are paused.
@@ -802,30 +823,37 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const reg = this.registerer;
     await new Promise<void>((resolve, reject) => {
       let done = false;
-      const accepted = (): void => {
+      // The registerer is kept for the next exchange, and its listeners with
+      // it: this one's are removed as it ends.
+      const finish = (): void => {
         done = true;
+        reg.stateChange.removeListener(onChange);
+        waitingChange(reg).removeListener(onChange);
+      };
+      const accepted = (): void => {
+        finish();
         this.registrationPolicy.reset();
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
         this.log.debug(`Registered${wasRegistered ? ' again' : ''}`);
+        resolve();
         if (!wasRegistered) {
           this.emit('registered');
         }
-        resolve();
       };
       const refused = (error: VoiceMLError): void => {
-        done = true;
+        finish();
         this.log.error(`REGISTER refused: ${error.message}`);
+        reject(error);
         if (this.registered) {
           this.registered = false;
           this.emit('unregistered');
         }
-        reject(error);
       };
 
       this.abandonRegister = (error): void => {
-        done = true;
+        finish();
         reject(error);
       };
 
@@ -856,7 +884,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.registrationPolicy.check(credential);
         clearRegistererAuthHeaders(reg);
         reg.stateChange.addListener(onChange);
-        onWaitingChange(reg, onChange);
+        waitingChange(reg).addListener(onChange);
         this.log.debug('REGISTER sent');
         return reg.register({
           requestDelegate: {
@@ -889,6 +917,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       };
 
       (ready ? ready.then(send) : send()).catch((error: unknown) => {
+        finish();
         reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
       });
     });
@@ -933,7 +962,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // Gives up the REGISTER under way: its socket is gone, so its answer
   // cannot come, and sip.js would hold the registerer until the request
   // timed out. The next REGISTER is sent by a registerer of its own.
-  private giveUpRegister(): void {
+  private giveUpRegister(reason?: Error): void {
     const reg = this.registerer;
     if (!reg || !isWaiting(reg)) {
       return;
@@ -944,7 +973,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const abandon = this.abandonRegister;
     this.registerPromise = undefined;
     this.abandonRegister = undefined;
-    abandon?.(voiceMLError(ErrorCode.SignalingConnectionClosed));
+    abandon?.(voiceMLError(ErrorCode.SignalingConnectionClosed, reason?.message, reason));
   }
 
   private onTransportDisconnect(error?: Error): void {
@@ -953,14 +982,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.log.warn(`Disconnected${error ? `: ${error.message}` : ''}`);
-    this.giveUpRegister();
+    const abandoned = this.registerPromise;
+    this.giveUpRegister(error);
+    // register() fails with the same error, for its caller to report.
+    const told = this.registerCalls > 0 && abandoned !== undefined && this.registerPromise === undefined;
 
     if (this.registered) {
       this.registered = false;
       this.emit('unregistered');
     }
 
-    if (error) {
+    if (error && !told) {
       this.emit('error', voiceMLError(ErrorCode.SignalingConnectionClosed, error.message, error));
     }
 
@@ -1020,17 +1052,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         await this.sendRegister();
       }
     } catch (error) {
-      if (this.destroyed) {
-        return;
-      }
-      const mapped = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
-      // A socket that dropped during the attempt has been reported already.
-      if (mapped.code !== ErrorCode.SignalingConnectionClosed) {
-        this.emit('error', mapped);
-      }
-      if (this.wantRegistered && mapped.code !== ErrorCode.AccessTokenExpired && mapped.code !== ErrorCode.AccessTokenExpiredVoice) {
-        this.scheduleReconnect();
-      }
+      this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
     } finally {
       this.reconnecting = false;
     }
