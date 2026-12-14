@@ -262,6 +262,15 @@ function waitingChange(registerer: Registerer): WaitingChange {
   return (registerer as unknown as { waitingChange: WaitingChange }).waitingChange;
 }
 
+/**
+ * Has a registerer leave its contact at the registrar and do nothing more.
+ * dispose() would unregister, and stopping the user agent leaves the timers of
+ * the refresh running, which a page the browser brings back would go on with.
+ */
+function abandonRegistration(registerer: Registerer): void {
+  (registerer as unknown as { clearTimers: () => void }).clearTimers();
+}
+
 /** Resolves once the REGISTER a registerer has unanswered is settled. */
 function settled(registerer: Registerer): Promise<void> {
   if (!isWaiting(registerer)) {
@@ -478,19 +487,30 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // Has the registrar let go of contacts this device has replaced. It keeps a
   // push contact for weeks, and would ring and wake it for every call. One
   // that could not be removed is tried again with the next registration.
-  private removeBindings(ua: UserAgent, contact: PushContact, replaced: string[]): void {
+  // Resolves once each has been answered.
+  private async removeBindings(ua: UserAgent, contact: PushContact, replaced: string[]): Promise<void> {
     const { uri } = ua.configuration;
     const registrar = this.sip?.UserAgent.makeURI(`sip:${uri.host}`);
     if (!registrar) {
       return;
     }
 
-    for (const old of replaced) {
+    const remove = (old: string) => new Promise<void>((resolve) => {
       this.log.debug('Removing a contact that was replaced');
       const extraHeaders = [`Contact: <${old}>;expires=0`, 'Expires: 0'];
       const request = ua.userAgentCore.makeOutgoingRequestMessage('REGISTER', registrar, uri, uri, {}, extraHeaders);
-      ua.userAgentCore.register(request, { onAccept: () => contact.release(old) });
-    }
+      ua.userAgentCore.register(request, {
+        onAccept: () => {
+          const inUse = contact.removed(old);
+          if (inUse && this.wantRegistered && contact === this.contact) {
+            this.reregister();
+          }
+          resolve();
+        },
+        onReject: () => resolve(),
+      });
+    });
+    await Promise.all(replaced.map(remove));
   }
 
   /**
@@ -552,10 +572,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // with, and the new one is registered if the old one was to be.
   private changeIdentity(ua: UserAgent, old: SipCredentials, token: string, next: SipCredentials): void {
     this.log.debug('Another identity: giving the old registration up');
-    const { registerer, registered } = this;
+    const { registerer, registered, contact } = this;
     this.retired.set(ua, old);
     this.userAgent = undefined;
     this.registerer = undefined;
+    this.contact = undefined;
     this.startPromise = undefined;
     this.registered = false;
     this.unsent = [];
@@ -563,7 +584,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.clearReconnectTimer();
     this.reconnectDelayMs = this.reconnectMinMs;
     this.adoptToken(token, next);
-    void this.shutDown(ua, registerer);
+    void this.shutDown(ua, registerer, contact);
 
     if (registered) {
       this.emit('unregistered');
@@ -692,14 +713,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const reg = this.registerer;
+    const { contact, userAgent } = this;
     clearRegistererAuthHeaders(reg);
+    contact?.offer();
     await new Promise<void>((resolve, reject) => {
       void reg
         .unregister({
           requestDelegate: {
             onAccept: () => {
               clearRegistererAuthHeaders(reg);
-              this.contact?.release();
+              if (contact && userAgent) {
+                void this.removeBindings(userAgent, contact, contact.unbind());
+              }
               this.registered = false;
               this.log.debug('Unregistered');
               this.emit('unregistered');
@@ -890,25 +915,37 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const reg = this.registerer;
     this.registerer = undefined;
-    const ua = this.userAgent;
+    const { userAgent: ua, contact } = this;
     this.userAgent = undefined;
+    this.contact = undefined;
     this.startPromise = undefined;
-    if (ua) {
-      void this.shutDown(ua, leaveBinding ? undefined : reg);
+    if (ua && leaveBinding) {
+      if (reg) {
+        abandonRegistration(reg);
+      }
+      void ua.stop().catch(() => undefined);
+    } else if (ua) {
+      void this.shutDown(ua, reg, contact);
     }
 
     this.removeAllListeners();
   }
 
-  // Gives the registration up and closes the socket once the registrar has
+  // Gives the registration up, with the contacts that were replaced and are
+  // at the registrar still, and closes the socket once the registrar has
   // answered, or at the deadline when it does not. The un-REGISTER needs a
   // challenge answered, so the socket cannot close behind the request.
   // destroy() does not wait for this: the transport is over for its caller.
-  private async shutDown(ua: UserAgent, reg: Registerer | undefined): Promise<void> {
-    if (reg && ua.isConnected()) {
+  private async shutDown(ua: UserAgent, reg: Registerer | undefined, contact: PushContact | undefined): Promise<void> {
+    contact?.offer();
+    const replaced = contact?.unbind() ?? [];
+    if (ua.isConnected() && (reg || replaced.length > 0)) {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        releaseRegistration(reg).catch(() => undefined),
+        Promise.all([
+          reg && releaseRegistration(reg).catch(() => undefined),
+          contact && this.removeBindings(ua, contact, replaced),
+        ]),
         new Promise<void>((resolve) => {
           deadline = setTimeout(resolve, UNREGISTER_DEADLINE_MS);
         }),
@@ -1200,7 +1237,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         finish();
         this.registrationPolicy.accepted(this.token);
         if (this.contact && this.userAgent) {
-          this.removeBindings(this.userAgent, this.contact, this.contact.bind());
+          void this.removeBindings(this.userAgent, this.contact, this.contact.bind());
         }
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
@@ -1303,7 +1340,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
-    requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request']);
+    requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request', 'clearTimers']);
 
     // sip.js refreshes the registration by itself and tells nobody when the
     // registrar refuses. Its state does: a registration that ends without
