@@ -4,6 +4,20 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `sip.iceGatheringTimeoutMs`: how long a call waits for its ICE candidates. The default is 2 seconds, where it was sip.js's 5.
+
+### Changed
+
+- `updateToken()` with a token for another identity unregisters the old address and registers the new one, once the calls in progress are over. Before, the device reported the new identity and stayed registered as the old one.
+- A token that is past its expiry by the local clock is offered to the platform, which decides. A machine with a wrong clock could not register before.
+- `sip.domain` has to be a host name, and the options that are lengths of time have to be positive numbers: `InvalidArgumentError` otherwise.
+
+### Fixed
+
+- `updateToken()` with a token that cannot be read raises `error` (31204), and the device goes on with the one it has. With the token it has already, it does nothing.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
