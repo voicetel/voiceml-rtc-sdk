@@ -7,6 +7,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `sip.iceGatheringTimeoutMs`: how long a call waits for its ICE candidates. The default is 2 seconds, where it was sip.js's 5.
+- `sip.keepAliveIntervalMs`: how often the platform is asked whether the signalling connection still works, every 30 seconds by default.
 
 ### Changed
 
@@ -17,6 +18,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - `updateToken()` with a token that cannot be read raises `error` (31204), and the device goes on with the one it has. With the token it has already, it does nothing.
+- A signalling connection that looks open and is dead, as after a sleep or a change of network, is found out and opened again: within 5 seconds of the page waking, and within 40 otherwise. The device stayed `registered` and unreachable for up to ten minutes before.
 - The refusal of a token that was replaced meanwhile raises no `error`, and no longer cancels `tokenWillExpire` for the one in use.
 
 ## [0.2.0] - 2026-12-14
