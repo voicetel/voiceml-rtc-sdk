@@ -40,8 +40,9 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
 | `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
+| non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | a page that enters the back/forward cache with no call is left as it was |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
-| `registered` | transport `error(31205)` | unchanged | `error(err)` (stops expiry timer until `updateToken`) | — |
+| non-`destroyed` | transport `error(20104)` or `error(31205)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
 | non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once, next tick if already in window) | — |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |

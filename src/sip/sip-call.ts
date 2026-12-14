@@ -23,6 +23,7 @@ import type { CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError } from './auth.js';
+import { startPlayback } from './playback.js';
 
 const SIP_STATE = {
   Initial: 'Initial',
@@ -31,6 +32,7 @@ const SIP_STATE = {
   Terminated: 'Terminated',
 } as const;
 
+const ICE_DISCONNECTED_GRACE_MS = 3_000;
 const ICE_RESTART_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
@@ -300,6 +302,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
   private audioElement: HTMLAudioElement | undefined;
+  private stopPlayback: (() => void) | undefined;
 
   private constructor(
     outgoing: boolean,
@@ -494,6 +497,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return Promise.resolve();
     }
 
+    // A failure or signalling recovery supersedes the disconnected grace period.
+    clearTimeout(this.iceRestartTimer);
     this.iceRestartPending = true;
     if (!this.reconnectingMedia) {
       this.reconnectingMedia = true;
@@ -891,6 +896,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           void this.restartIce();
         } else if (ice === 'disconnected' && !this.reconnectingMedia) {
           this.reconnectingMedia = true;
+          this.iceRestartTimer = setTimeout(() => {
+            if (this.isIceConnected()) this.finishIceRestart();
+            else void this.restartIce();
+          }, ICE_DISCONNECTED_GRACE_MS);
           this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
         } else if (ice === 'connected' || ice === 'completed') {
           this.finishIceRestart();
@@ -902,16 +911,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const remote = sdh.remoteMediaStream;
     if (remote && !this.audioElement && typeof document !== 'undefined' && typeof document.createElement === 'function') {
       const el = document.createElement('audio');
-      el.autoplay = true;
-      el.srcObject = remote;
       const deviceId = this.mediaConfig.outputDeviceId();
-      if (deviceId !== '' && typeof el.setSinkId === 'function') {
-        void el.setSinkId(deviceId).catch(() => undefined);
-      }
-      if (typeof el.play === 'function') {
-        void Promise.resolve(el.play()).catch(() => undefined);
-      }
+      el.autoplay = !deviceId;
+      el.srcObject = remote;
       this.audioElement = el;
+      this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
       this.emit('audio', el);
     }
   }
@@ -986,6 +990,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.monitor.stop();
     this.clearIceRestart();
     this.cleanupIceListener();
+    this.stopPlayback?.();
+    this.stopPlayback = undefined;
     if (this.audioElement) {
       if (typeof this.audioElement.pause === 'function') {
         this.audioElement.pause();

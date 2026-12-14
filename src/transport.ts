@@ -35,6 +35,13 @@ export interface TransportEvents {
  */
 export interface Transport extends Emitter<TransportEvents> {
   /**
+   * Who the transport registers as, when it knows better than the token
+   * given last: see updateToken(). A transport without it registers as the
+   * identity that token grants.
+   */
+  readonly identity?: string | undefined;
+
+  /**
    * Gives the transport the device's log to write to. Called once, when the
    * device is created. A transport that logs nothing does without it.
    */
@@ -44,6 +51,10 @@ export interface Transport extends Emitter<TransportEvents> {
    * Gives the transport its credential: the access token. Called when the
    * device is created and whenever its token is updated, before anything
    * else is asked of the transport.
+   *
+   * May throw for a token it cannot read, and goes on with the one it has.
+   * A token for another identity has the old one unregistered and the new
+   * one registered, each announced with its event.
    */
   updateToken(token: string): void;
 

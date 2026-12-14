@@ -67,19 +67,39 @@ export async function readStats(connection: RTCPeerConnection): Promise<MediaSta
 
   const inbound = audio('inbound-rtp');
   const outbound = audio('outbound-rtp');
-  const codec = report.get(outbound?.codecId ?? inbound?.codecId ?? '');
 
   return {
-    timestamp: outbound?.timestamp ?? inbound?.timestamp ?? entries[0]?.timestamp ?? Date.now(),
-    bytesReceived: inbound?.bytesReceived ?? 0,
-    bytesSent: outbound?.bytesSent ?? 0,
-    packetsReceived: inbound?.packetsReceived ?? 0,
-    packetsSent: outbound?.packetsSent ?? 0,
-    packetsLost: inbound?.packetsLost ?? 0,
-    jitter: (inbound?.jitter ?? 0) * SECOND,
+    timestamp: timestampOf(outbound, inbound, entries),
+    bytesReceived: count(inbound, 'bytesReceived'),
+    bytesSent: count(outbound, 'bytesSent'),
+    packetsReceived: count(inbound, 'packetsReceived'),
+    packetsSent: count(outbound, 'packetsSent'),
+    packetsLost: count(inbound, 'packetsLost'),
+    jitter: jitterOf(inbound),
     rtt: roundTrip(report, entries),
-    codecName: codec?.mimeType?.split('/').at(-1)?.toLowerCase() ?? '',
+    codecName: codecOf(report, outbound, inbound),
   };
+}
+
+// A counter the entry may not have, read as zero.
+function count(
+  entry: StatsEntry | undefined,
+  key: 'bytesReceived' | 'bytesSent' | 'packetsReceived' | 'packetsSent' | 'packetsLost',
+): number {
+  return entry?.[key] ?? 0;
+}
+
+function jitterOf(entry: StatsEntry | undefined): number {
+  return (entry?.jitter ?? 0) * SECOND;
+}
+
+function timestampOf(outbound: StatsEntry | undefined, inbound: StatsEntry | undefined, entries: StatsEntry[]): number {
+  return outbound?.timestamp ?? inbound?.timestamp ?? entries[0]?.timestamp ?? Date.now();
+}
+
+function codecOf(report: ReadonlyMap<string, StatsEntry>, outbound: StatsEntry | undefined, inbound: StatsEntry | undefined): string {
+  const codec = report.get(outbound?.codecId ?? inbound?.codecId ?? '');
+  return codec?.mimeType?.split('/').at(-1)?.toLowerCase() ?? '';
 }
 
 // The round trip the far side's RTCP reports measured, or else the one ICE
