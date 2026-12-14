@@ -16,10 +16,15 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
 - `codecPreferences` puts codecs first and no longer leaves the others out, as in 's SDK: a call offers every codec the browser has, with Opus first and in-band FEC as before. To offer some codecs alone, name them with the new `sip.codecs`. **`codecPreferences: ['pcmu']` no longer rules Opus out; `sip: { codecs: ['pcmu'] }` does.**
 - An access token that cannot be read is raised as 20101 and no longer as 31204, and one the platform calls expired is always raised as 20104 and no longer sometimes as 31205, as in 's SDK. **Code that checks for `ErrorCode.AccessTokenExpired` or `ErrorCode.AccessTokenInvalid` has to check for `AccessTokenExpiredVoice` or `AccessTokenInvalidVoice`.**
+- The volume is polled from when the remote media arrives, a call's early media included, as in 's SDK, and no longer from when the call opens. The samples still start when it opens.
+- The five seconds before the first warning count from the making of the call, as in 's SDK, so a call that rang for long has its warnings ready at the answer.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Added
 
+- `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
+- The call's `warning` raises `ice-connectivity-lost` when its ICE connection is lost, without data as in 's SDK, and `warning-cleared` follows when the media recovers.
+- The call's samples carry `localAddress` and `remoteAddress`, the addresses of the ICE pair in use, where the browser reports them.
 - `maxAverageBitrate`, on the `Device` as in 's SDK or in `sip`: the average bitrate of Opus to ask the other side for at most.
 
 ### Fixed
