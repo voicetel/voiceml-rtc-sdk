@@ -36,6 +36,7 @@ jobs:
           node --input-type=module -e "import { Device } from '@voicetel/voiceml-rtc-sdk'; if (!Device.version) process.exit(1)"
           node -e "if (!require('@voicetel/voiceml-rtc-sdk').Device.version) process.exit(1)"
           test -s node_modules/@voicetel/voiceml-rtc-sdk/dist/types/index.d.ts
+          test -s node_modules/@voicetel/voiceml-rtc-sdk/dist/cjs/index.d.cts
       - name: Lint
         run: npm run lint
       - name: Typecheck
@@ -60,7 +61,7 @@ jobs:
               console.error('Files in the package that a consumer does not need:', stray);
               process.exit(1);
             }
-            for (const required of ['dist/esm/index.js', 'dist/cjs/index.cjs', 'dist/types/index.d.ts']) {
+            for (const required of ['dist/esm/index.js', 'dist/types/index.d.ts', 'dist/cjs/index.cjs', 'dist/cjs/index.d.cts']) {
               if (!files.includes(required)) {
                 console.error('Missing from the package:', required);
                 process.exit(1);
@@ -68,3 +69,5 @@ jobs:
             }
             console.log(files.join('\n'));
           "
+      - name: The package resolves for every kind of TypeScript consumer
+        run: npm run check:exports
