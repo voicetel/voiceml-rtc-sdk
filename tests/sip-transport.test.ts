@@ -702,7 +702,7 @@ describe('SipTransport reconnection and wake recovery', () => {
 
     expect(device.state).toBe('unregistered');
     expect(call.status()).toBe('open');
-    expect(deviceEvents).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`]);
+    expect(deviceEvents).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`, 'unregistered']);
 
     // First retry at 100 ms fails.
     await vi.advanceTimersByTimeAsync(100);
@@ -733,12 +733,12 @@ describe('SipTransport reconnection and wake recovery', () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     registrar.script.connectError = new Error('offline');
     registrar.dropConnection();
-    await vi.advanceTimersByTimeAsync(49);
+    await vi.advanceTimersByTimeAsync(59);
     expect(registrar.connectCount).toBe(1);
-    random.mockReturnValue(0.5);
+    random.mockReturnValue(0.75);
     await vi.advanceTimersByTimeAsync(1);
     expect(registrar.connectCount).toBe(2);
-    await vi.advanceTimersByTimeAsync(149);
+    await vi.advanceTimersByTimeAsync(239);
     expect(registrar.connectCount).toBe(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(registrar.connectCount).toBe(3);

@@ -28,6 +28,12 @@ export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | '
    * that does not raise it, it is counted from the first registration or call.
    */
   connected: () => void;
+  /**
+   * The identity is being registered again without having been asked for:
+   * after a connection that was lost, or with a new token. `registered` or
+   * `unregistered` follows.
+   */
+  registering: () => void;
   /** The identity is registered: the device can be reached for calls. */
   registered: () => void;
   /** The registration is gone: the connection dropped, or the platform ended it. */
