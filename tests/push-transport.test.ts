@@ -67,6 +67,7 @@ function makeRig(adapter: PushAdapter, logLevel?: 'trace') {
 function registerContacts(registrar: FakeRegistrar): string[] {
   return registrar.received
     .filter((message) => !message.isResponse && message.method === 'REGISTER' && headerOf(message, 'authorization'))
+    .filter((message) => !headerOf(message, 'contact')?.includes('expires=0'))
     .map((message) => /<([^>]+)>/.exec(headerOf(message, 'contact') ?? '')?.[1] ?? '');
 }
 

@@ -403,6 +403,9 @@ export class FakeRegistrar {
   // Tracks the most recent established/pending dialog so tests can inject
   // remote BYE, CANCEL, MESSAGE, or re-INVITE cleanly.
   private lastContact = 'sip:alice@client.invalid;transport=ws';
+
+  /** The contacts each address has, as a registrar that tells them apart by the whole URI. */
+  readonly bindings = new Map<string, Set<string>>();
   private lastOutgoingDialog:
     | { callId: string; fromHeader: string; toHeader: string; toTag: string; remoteCSeq: number }
     | undefined;
@@ -669,7 +672,7 @@ export class FakeRegistrar {
     }
 
     const contact = headerOf(msg, 'contact');
-    if (contact) {
+    if (contact && !/;expires=0\b/.test(contact)) {
       const m = /<([^>]+)>/.exec(contact);
       if (m) {
         this.lastContact = m[1];
@@ -727,7 +730,20 @@ export class FakeRegistrar {
     const expires = headerOf(msg, 'expires') ?? '600';
     const contact = headerOf(msg, 'contact') ?? `<${this.lastContact}>`;
     const contactHeader = contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
+    this.bind(headerOf(msg, 'to') ?? '', contactHeader);
     this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`]);
+  }
+
+  private bind(to: string, contact: string): void {
+    const address = /sip:([^>;]+)/.exec(to)?.[1] ?? '';
+    const uri = /<([^>]+)>/.exec(contact)?.[1] ?? '';
+    const contacts = this.bindings.get(address) ?? new Set();
+    this.bindings.set(address, contacts);
+    if (/;expires=0\b/.test(contact)) {
+      contacts.delete(uri);
+    } else {
+      contacts.add(uri);
+    }
   }
 
   private handleInvite(msg: ParsedSipMessage): void {

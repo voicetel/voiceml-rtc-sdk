@@ -6,6 +6,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `incomingPush`, `callEndedPush` and `wakeTimeout` on `Device`, with `handlePushNotification()` and `declinePushCall()`.
 - `sip.iceGatheringTimeoutMs`: how long a call waits for its ICE candidates. The default is 2 seconds, where it was sip.js's 5.
 - The audio of a `183 Session Progress` is played: the ringback, or an announcement, where there was silence until the answer. `ringing(true)` announces it.
 - `sip.keepAliveIntervalMs`: how often the platform is asked whether the signalling connection still works, every 30 seconds by default.
@@ -15,7 +16,6 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `updateToken()` with a token for another identity unregisters the old address and registers the new one, once the calls in progress are over. Before, the device reported the new identity and stayed registered as the old one.
 - A token that is past its expiry by the local clock is offered to the platform, which decides. A machine with a wrong clock could not register before.
 - `sip.domain` has to be a host name, and the options that are lengths of time have to be positive numbers: `InvalidArgumentError` otherwise.
-
 - An outgoing call is always addressed to the client's own domain. A `sip:` address given as `To` still reaches the application in the parameters. Before, the call went to that address, which the platform's edge refuses and can block the caller's network for.
 - `ringing` is raised once for a call, and once more if early media begins after that, where every `180` and `183` raised it.
 - A `MESSAGE`, an `INFO` and an `INVITE` without any answer fail after 10 seconds (53000), where it took 32.
@@ -25,6 +25,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A phone that is woken by push has one contact at the registrar, where each start of the app and each new push token added one that was called and pushed to for weeks. A page that closes leaves it, so that a push can still find the phone.
 - A microphone or speaker that one call cannot change to is changed for none: calls that had changed go back, the choice for later calls stays, and the new microphone is closed.
 - An incoming call was declined by itself after ringing for 60 seconds, an ignored one included.
 - `destroy()` of a `SipTransport` used without a `Device` ends its calls and closes their media.

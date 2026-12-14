@@ -21,6 +21,7 @@ import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '.
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
 import { buildPushContactParams } from '../push/contact-params.js';
+import { PushContact } from '../push/push-contact.js';
 import { PushWakeController } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification } from '../push/types.js';
 import type { Transport, TransportCall, TransportEvents } from '../transport.js';
@@ -338,6 +339,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly retired = new WeakMap<UserAgent, SipCredentials>();
   private sip: SipModule | undefined;
   private userAgent: UserAgent | undefined;
+  private contact: PushContact | undefined;
   private registerer: Registerer | undefined;
   private startPromise: Promise<void> | undefined;
   private registerPromise: Promise<void> | undefined;
@@ -447,10 +449,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const ua = this.userAgent;
-    if (ua) {
-      this.pushController?.applyToContact(ua.contact.uri);
-    }
-    if (!ua || !this.wantRegistered) {
+    if (!ua || !this.updateContact() || !this.wantRegistered) {
       return;
     }
 
@@ -459,6 +458,34 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.reregister();
     } else {
       this.reconnectNow();
+    }
+  }
+
+  // A phone whose app is closed is woken through the contact it leaves.
+  private leavesBinding(options?: { pageClosing?: boolean }): boolean {
+    return options?.pageClosing === true && (this.pushController?.currentRegistration ?? null) !== null;
+  }
+
+  /** Brings the contact in line with the push registration, as far as calls in progress let it. */
+  private updateContact(): boolean {
+    return this.contact?.update(this.pushController?.currentRegistration ?? null, this.calls.size > 0) === true;
+  }
+
+  // Has the registrar let go of contacts this device has replaced. It keeps a
+  // push contact for weeks, and would ring and wake it for every call. One
+  // that could not be removed is tried again with the next registration.
+  private removeBindings(ua: UserAgent, contact: PushContact, replaced: string[]): void {
+    const { uri } = ua.configuration;
+    const registrar = this.sip?.UserAgent.makeURI(`sip:${uri.host}`);
+    if (!registrar) {
+      return;
+    }
+
+    for (const old of replaced) {
+      this.log.debug('Removing a contact that was replaced');
+      const extraHeaders = [`Contact: <${old}>;expires=0`, 'Expires: 0'];
+      const request = ua.userAgentCore.makeOutgoingRequestMessage('REGISTER', registrar, uri, uri, {}, extraHeaders);
+      ua.userAgentCore.register(request, { onAccept: () => contact.release(old) });
     }
   }
 
@@ -668,6 +695,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           requestDelegate: {
             onAccept: () => {
               clearRegistererAuthHeaders(reg);
+              this.contact?.release();
               this.registered = false;
               this.log.debug('Unregistered');
               this.emit('unregistered');
@@ -796,7 +824,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     call.onTerminated = () => {
       this.calls.delete(call);
       // Not from inside the change of state sip.js is making.
-      queueMicrotask(() => this.useWaitingToken());
+      queueMicrotask(() => {
+        this.useWaitingToken();
+        this.onPushRegistrationChange();
+      });
     };
     call.whenConnected = (send) => this.whenConnected(send);
     call.onUnanswered = () => this.liveness.check(WAKE_ANSWER_MS);
@@ -808,11 +839,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
-  destroy(): void {
+  destroy(options?: { pageClosing?: boolean }): void {
     if (this.destroyed) {
       return;
     }
 
+    const leaveBinding = this.leavesBinding(options);
     this.destroyed = true;
     this.releasePushStartup?.();
     this.pushController?.destroy();
@@ -835,7 +867,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.userAgent = undefined;
     this.startPromise = undefined;
     if (ua) {
-      void this.shutDown(ua, reg);
+      void this.shutDown(ua, leaveBinding ? undefined : reg);
     }
 
     this.removeAllListeners();
@@ -1073,6 +1105,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     installTokenAuthentication(ua, () => this.retired.get(ua) ?? this.requireCredentials());
 
     this.userAgent = ua;
+    this.contact = new PushContact(ua.contact.uri, `${creds.identity}@${creds.domain}`);
+    this.updateContact();
     this.attachBrowserListeners();
   }
 
@@ -1137,6 +1171,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const accepted = (): void => {
         finish();
         this.registrationPolicy.accepted(this.token);
+        if (this.contact && this.userAgent) {
+          this.removeBindings(this.userAgent, this.contact, this.contact.bind());
+        }
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
@@ -1189,6 +1226,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         clearRegistererAuthHeaders(reg);
         reg.stateChange.addListener(onChange);
         waitingChange(reg).addListener(onChange);
+        this.contact?.offer();
         this.log.debug('REGISTER sent');
         unanswered = setTimeout(() => this.liveness.check(WAKE_ANSWER_MS), REGISTER_ANSWER_MS);
         return reg.register({

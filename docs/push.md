@@ -19,7 +19,24 @@ push. A subsequent incoming-call push requests registration again. On
 logout, disable native delivery and destroy the device.
 
 The SDK waits up to five seconds for the initial push registration before
-continuing the SIP connection. A late token can refresh the Contact of an
-already registered device. A new token replaces the push parameters sent
-in subsequent REGISTER requests. Verify binding replacement and wake on
-the deployed registrar with a real adapter before relying on mobile push.
+continuing the SIP connection. A late token refreshes the Contact of an
+already registered device. Verify wake with a real adapter before relying
+on mobile push.
+
+## The registrar's side
+
+The registrar keeps a push contact for weeks, so that a phone that is asleep
+can still be woken, and rings and pushes to every contact there is. The SDK
+keeps it at one for each phone:
+
+- The address of the Contact follows from the identity and the push token, so
+  an app that was killed and starts again refreshes the contact it had.
+- When the token changes, the contact is replaced: the new one is registered
+  and the old one removed. This works offline too: the old one is removed
+  after the next registration. During a call the address stays, because the
+  call is reached through it, and changes once the call is over.
+- A page or app that closes leaves the contact in place, since a push has to
+  find the phone through it. `device.destroy()` removes it.
+
+`tests/push-bindings.test.ts` covers these against a registrar that tells
+contacts apart by their whole address, as the platform's does.
