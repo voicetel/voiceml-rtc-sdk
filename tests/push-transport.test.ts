@@ -77,6 +77,41 @@ afterEach(() => {
 });
 
 describe('SipTransport push registration', () => {
+  it('registers without a stalled adapter and refreshes the Contact on late resolution', async () => {
+    vi.useFakeTimers();
+    let finish!: (registration: PushRegistration) => void;
+    const read = new Promise<PushRegistration>((resolve) => { finish = resolve; });
+    const { device, registrar } = makeRig({ getRegistration: () => read });
+    const registering = device.register();
+    await vi.advanceTimersByTimeAsync(5000);
+    await registering;
+    expect(registerContacts(registrar)).toHaveLength(1);
+    expect(registerContacts(registrar)[0]).not.toContain('pn-prid');
+    finish({ provider: 'fcm', token: 'late-token' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerContacts(registrar).at(-1)).toContain('pn-prid=late-token');
+  });
+
+  it('forwards native wake, end and timeout events through Device', async () => {
+    vi.useFakeTimers();
+    const { device } = makeRig({ getRegistration: () => null });
+    const events: string[] = [];
+    device.on('incomingPush', (push) => events.push(`wake:${push.callId}`));
+    device.on('callEndedPush', (push) => events.push(`end:${push.callId}`));
+    device.on('wakeTimeout', (push) => events.push(`timeout:${push.callId}`));
+    await device.register();
+    await device.unregister();
+    expect(device.handlePushNotification({ type: 'incoming_call', callId: 'one' })?.callId).toBe('one');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(device.state).toBe('registered');
+    device.handlePushNotification({ type: 'call_ended', callId: 'one' });
+    device.handlePushNotification({ type: 'incoming_call', callId: 'two' });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(events).toEqual(['wake:one', 'end:one', 'wake:two', 'timeout:two']);
+    device.destroy();
+    expect(device.handlePushNotification({ type: 'incoming_call', callId: 'three' })).toBeNull();
+  });
+
   it('carries RFC 8599 Contact parameters, re-registers on rotation and opt-out, and cleans up', async () => {
     const initial: PushRegistration = {
       provider: 'apns',
@@ -150,7 +185,7 @@ describe('SipTransport push registration', () => {
   it.each(['call_ended', 'decline'])('rejects a pre-INVITE %s notification', async (action) => {
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
-    const { registrar, transport, device } = makeRig(mock.adapter);
+    const { registrar, device } = makeRig(mock.adapter);
     await device.register();
     const incoming = vi.fn();
     device.on('incoming', incoming);
@@ -158,7 +193,7 @@ describe('SipTransport push registration', () => {
     if (action === 'call_ended') {
       mock.emitNotification({ type: 'call_ended', callId: 'in-call-8', reason: 'cancelled' });
     } else {
-      transport.declinePushCall('in-call-8');
+      device.declinePushCall('in-call-8');
     }
     registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
     await flush();
