@@ -7,6 +7,7 @@
 // machine rules remain in Call.
 
 import type {
+  Core,
   Invitation,
   Inviter,
   Message,
@@ -22,7 +23,7 @@ import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
-import { mapSipResponseError } from './auth.js';
+import { mapSipResponseError, requireMembers } from './auth.js';
 import { startPlayback } from './playback.js';
 
 const SIP_STATE = {
@@ -34,6 +35,8 @@ const SIP_STATE = {
 
 const ICE_DISCONNECTED_GRACE_MS = 3_000;
 const ICE_RESTART_TIMEOUT_MS = 10_000;
+/** How long a request may go without an answer of any kind. */
+const ANSWER_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
 const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
@@ -256,6 +259,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Internal transport bookkeeping; invoked when the SIP session is over. */
   onTerminated: (() => void) | undefined;
 
+  /** Set by the transport. A request had no answer in time: the connection may be dead. */
+  onUnanswered: (() => void) | undefined;
+
   /**
    * Set by the transport. Runs a send at once when signalling is up, and
    * reports that it did. Otherwise keeps it for when signalling is back, if
@@ -371,12 +377,21 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.setupPending = true;
 
     let rang = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let heard = false;
+    const onHeard = (): void => {
+      heard = true;
+      clearTimeout(deadline);
+    };
     void inviter
       .invite({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
         sessionDescriptionHandlerOptions: this.sdhOptions,
         requestDelegate: {
+          // The platform says at once that it has the call.
+          onTrying: onHeard,
           onProgress: (response) => {
+            onHeard();
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
               rang = true;
@@ -386,6 +401,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             }
           },
           onAccept: (response) => {
+            onHeard();
             readCallHeaders(response.message, this.parameters);
             const toUser = response.message.to?.uri?.user;
             if (toUser && !this.parameters.To) {
@@ -402,6 +418,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             this.emitOpen();
           },
           onReject: (response) => {
+            onHeard();
             if (this.locallyEnded) {
               return;
             }
@@ -415,6 +432,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             this.emitClosed(this.pendingEnd);
           },
           onRedirect: (response) => {
+            onHeard();
             if (this.locallyEnded) {
               return;
             }
@@ -427,6 +445,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             this.emitClosed(this.pendingEnd);
           },
         },
+      })
+      .then(() => {
+        if (!heard && !this.hasEnded()) {
+          deadline = this.expectAnswer((error) => this.fail(error));
+        }
       })
       .catch((error: unknown) => {
         if (!this.locallyEnded) {
@@ -630,7 +653,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private failIceRestart(error: VoiceMLError): void {
     this.clearIceRestart();
-    if (this.closedEmitted || this.locallyEnded || this.ignored) {
+    this.fail(error);
+  }
+
+  // Ends the call at both ends, for a reason found here.
+  private fail(error: VoiceMLError): void {
+    if (this.hasEnded()) {
       return;
     }
     this.pendingEnd = { cause: 'hangup', error };
@@ -655,6 +683,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.cleanupMediaHandlers();
     // Deliberately sends no SIP final response: the caller continues ringing
     // other registrations of the identity until another answers or times out.
+    // Nothing is left to do for it here, so the transport forgets it.
+    this.onTerminated?.();
   }
 
   disconnect(): void {
@@ -765,34 +795,55 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       voiceEventSid: message.voiceEventSid,
     });
 
-    await new Promise<void>((resolve, reject) => {
-      void session
-        .message({
-          requestOptions: {
-            body: {
-              contentDisposition: 'render',
-              // The SIP body is the envelope, regardless of the enclosed content.
-              contentType: 'application/json',
-              content: payload,
-            },
+    await this.request((requestDelegate) =>
+      session.message({
+        requestOptions: {
+          body: {
+            contentDisposition: 'render',
+            // The SIP body is the envelope, regardless of the enclosed content.
+            contentType: 'application/json',
+            content: payload,
           },
-          requestDelegate: {
-            onAccept: () => resolve(),
-            onReject: (response) => {
-              reject(
-                mapSipResponseError(
-                  response.message.statusCode ?? 500,
-                  response.message.reasonPhrase,
-                  readHeader(response.message, 'X-Twilio-Error'),
-                ),
-              );
-            },
-          },
-        })
-        .catch((error: unknown) => {
-          reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
-        });
+        },
+        requestDelegate,
+      }),
+    );
+  }
+
+  // Sends a request in the dialog, and settles with its answer. sip.js would
+  // wait 32 seconds for one that does not come.
+  private request(send: (delegate: Core.OutgoingRequestDelegate) => Promise<unknown>): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const deadline = this.expectAnswer(reject);
+      send({
+        onAccept: () => {
+          clearTimeout(deadline);
+          resolve();
+        },
+        onReject: (response) => {
+          clearTimeout(deadline);
+          reject(
+            mapSipResponseError(
+              response.message.statusCode ?? 500,
+              response.message.reasonPhrase,
+              readHeader(response.message, 'X-Twilio-Error'),
+            ),
+          );
+        },
+      }).catch((error: unknown) => {
+        clearTimeout(deadline);
+        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+      });
     });
+  }
+
+  private expectAnswer(fail: (error: VoiceMLError) => void): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      this.onUnanswered?.();
+      fail(
+        voiceMLError(ErrorCode.SignalingConnectionError, `The platform did not answer within ${ANSWER_TIMEOUT_MS / 1000} seconds.`),
+      );
+    }, ANSWER_TIMEOUT_MS);
   }
 
   getLocalStream(): MediaStream | undefined {
@@ -813,6 +864,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const guarded = session as unknown as {
       onInviteRequest(request: { reject(options: { statusCode: number }): unknown }): void;
     };
+    requireMembers('Session', session, ['onInviteRequest']);
     const answer = guarded.onInviteRequest.bind(session);
     guarded.onInviteRequest = (request) => {
       if (this.makingOffer) {
@@ -898,7 +950,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.cleanupIceListener();
       this.trackedPc = pc;
       this.onIceStateChange = () => {
-        if (this.closedEmitted || this.locallyEnded) {
+        // Early media has a connection before the call is open. What becomes
+        // of it is dealt with once there is a dialog to restart it in.
+        if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
           return;
         }
         const ice = pc.iceConnectionState;
@@ -1077,33 +1131,18 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private async sendDtmfInfo(session: Session, digit: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      void session
-        .info({
-          requestOptions: {
-            body: {
-              contentDisposition: 'render',
-              contentType: 'application/dtmf-relay',
-              content: `Signal=${digit}\r\nDuration=100`,
-            },
+    await this.request((requestDelegate) =>
+      session.info({
+        requestOptions: {
+          body: {
+            contentDisposition: 'render',
+            contentType: 'application/dtmf-relay',
+            content: `Signal=${digit}\r\nDuration=100`,
           },
-          requestDelegate: {
-            onAccept: () => resolve(),
-            onReject: (response) => {
-              reject(
-                mapSipResponseError(
-                  response.message.statusCode ?? 500,
-                  response.message.reasonPhrase,
-                  readHeader(response.message, 'X-Twilio-Error'),
-                ),
-              );
-            },
-          },
-        })
-        .catch((error: unknown) => {
-          reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
-        });
-    });
+        },
+        requestDelegate,
+      }),
+    );
   }
 
   private applyMuteToTracks(): void {
@@ -1131,6 +1170,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.openEmitted = true;
       this.emit('open');
       this.startMonitor();
+      this.onIceStateChange?.();
     }
   }
 
