@@ -269,10 +269,10 @@ describe.each([
     expect(call.status()).toBe(isSetUp ? 'ringing' : stays());
     expect(events).toEqual(isSetUp ? ['ringing'] : []);
 
-    // Once for the ring, and once for early media that begins later.
+    // Every notification is raised while the call is being set up.
     media.ring();
     media.ring(true);
-    expect(events).toEqual(isSetUp ? ['ringing'] : []);
+    expect(events).toEqual(isSetUp ? ['ringing', 'ringing', 'ringing'] : []);
   });
 
   it(`answered on the wire: ${isOver || wasOpened ? 'nothing: the call was open already, and accept is raised once' : 'the call is open, and raises accept'}`, () => {
