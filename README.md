@@ -289,7 +289,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `appName`, `appVersion`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
 | `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
 | `Device` members | `edge`, `home` | |
