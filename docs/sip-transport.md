@@ -34,9 +34,33 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 
 - **Codecs**: `createCodecModifier()` orders SDP audio payloads to `['opus', 'pcmu', 'pcma', 'g729']` by default (then `CN` and `telephone-event`), strips other codecs, and sets `useinbandfec=1` on Opus `a=fmtp`. G.729 is recognized as static payload type 18 or a dynamic `a=rtpmap` entry and is retained only when the WebRTC implementation offers it; the modifier never injects a codec the browser did not offer.
 - **ICE**: defaults to `stun:stun.l.google.com:19302` (`DEFAULT_ICE_SERVERS`); callers may pass platform TURN/STUN servers via `iceServers`.
-- **ICE recovery**: ICE `disconnected` raises `reconnecting` and is allowed to recover on its own. ICE `failed`, or a signalling socket reconnection with an established dialog, sends one re-INVITE with `sessionDescriptionHandlerOptions.offerOptions.iceRestart: true`; repeated triggers share the same restart. A `491 Request Pending` glare response rolls back the unaccepted offer and retries after an RFC 3261 §14.1 random delay; `481` and `408` end the call with `MediaConnectionFailed` (53405). On a call whose ICE media remained `connected` / `completed`, an accepted or non-fatal refused restart settles as `reconnected` without tearing down healthy audio; if lost media does not recover within 10 seconds, the call ends with `MediaConnectionFailed` (53405). Outside Firefox the restart's offer is applied to the browser together with its answer, and all descriptions carry `a=tls-id` (RFC 8842): `rtpengine` answers a restart on the same port, and without these the call goes silent (`src/sip/ice-restart.ts` says why). Tested offline in `tests/ice-restart.test.ts`, and on the deployed platform by the "Live call check" workflow: Chromium and Firefox, with the signalling connection of each side dropped in turn. A change of network during a call has not been tested live, nor has Safari.
+- **ICE recovery**: ICE `disconnected` raises `reconnecting` and allows three seconds for recovery before restarting ICE. ICE `failed` or a signalling socket reconnection with an established dialog starts the restart immediately. Repeated triggers share one re-INVITE with `sessionDescriptionHandlerOptions.offerOptions.iceRestart: true`. A `491 Request Pending` glare response rolls back the unaccepted offer and retries after an RFC 3261 §14.1 random delay; `481` and `408` end the call with `MediaConnectionFailed` (53405). If media stays `connected` / `completed`, an accepted or non-fatal refused restart settles as `reconnected`. If lost media does not recover within 10 seconds of starting the restart, the call ends with `MediaConnectionFailed` (53405). Outside Firefox the restart's offer is applied to the browser together with its answer, and all descriptions carry `a=tls-id` (RFC 8842): `rtpengine` answers a restart on the same port, and without these the call goes silent (`src/sip/ice-restart.ts` says why). Tested offline in `tests/ice-restart.test.ts` and `tests/ice-disconnected.test.ts`. The deployed "Live call check" covers Chromium and Firefox with the signalling connection of each side dropped in turn. A network change during a call has not been tested live.
 - **DTMF**: sends digits over RFC 4733 RTP (`SessionDescriptionHandler.sendDtmf`), pausing `dtmfPauseMs` (default 500 ms) on `w`, and falling back to RFC 2976 SIP `INFO` (`application/dtmf-relay`) when RTP DTMF is unavailable.
 - **In-dialog messaging**: `sendMessage()` sends the `CallMessage` as the JSON body of an in-dialog SIP `MESSAGE`. The body's type is always `application/json`; the message's own `contentType` describes its `content`, and defaults to `application/json`. Incoming in-dialog `MESSAGE` requests are accepted and emitted as `messageReceived`.
+
+## Safari validation
+
+Safari on macOS and iOS has not passed a device check yet. A WebKit test
+runner cannot verify Safari's permissions, audio routing or sleep behavior.
+Record each OS and Safari version separately, with the SDK revision and a
+pass or failure for each step. Omit tokens, phone numbers and raw logs.
+
+1. Use two test identities on a development domain with browser-to-browser
+   routing. Open the demo (`npm run demo`) on localhost or serve it over
+   HTTPS for a physical device. Register Safari and a second browser.
+2. Call `client:<other identity>` from Safari, grant microphone access and
+   accept on the other side. Verify speech by ear in both directions. Mute
+   Safari, verify silence at the other end, then unmute and verify speech.
+3. During the call, replace Safari's token with a fresh one for the same
+   identity and select **Update token**. Verify uninterrupted audio. Hang
+   up and confirm the microphone indicator clears.
+4. Reverse the call and accept in Safari. Check playback with the site's
+   default autoplay policy. A `PlaybackError` on the call is nonfatal.
+   When `play()` is refused with `NotAllowedError`, the SDK retries once
+   on the next click or keydown. Verify audible recovery, not just packets.
+5. Background and restore Safari during a call. Record any interruption,
+   recovery time and call state. After hangup, sleep and wake the device,
+   then verify that a fresh incoming browser call reaches Safari.
 
 ## Call quality and audio devices
 
