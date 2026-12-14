@@ -165,11 +165,63 @@ export class Device extends Emitter<DeviceEvents> {
   /** The states of a device, as .Device.State has them. */
   static readonly State = DeviceState;
 
+  /** The events a device raises, by name, as .Device.EventName has them. */
+  static readonly EventName = {
+    Error: 'error',
+    Incoming: 'incoming',
+    Destroyed: 'destroyed',
+    Unregistered: 'unregistered',
+    Registering: 'registering',
+    Registered: 'registered',
+    TokenWillExpire: 'tokenWillExpire',
+  } as const;
+
+  /**
+   * The sounds 's SDK plays, by name. This SDK plays none of them,
+   * so the names exist only so that code written for  compiles; the
+   * application plays its own sounds.
+   */
+  static readonly SoundName = {
+    Incoming: 'incoming',
+    Outgoing: 'outgoing',
+    Disconnect: 'disconnect',
+    Dtmf0: 'dtmf0',
+    Dtmf1: 'dtmf1',
+    Dtmf2: 'dtmf2',
+    Dtmf3: 'dtmf3',
+    Dtmf4: 'dtmf4',
+    Dtmf5: 'dtmf5',
+    Dtmf6: 'dtmf6',
+    Dtmf7: 'dtmf7',
+    Dtmf8: 'dtmf8',
+    Dtmf9: 'dtmf9',
+    DtmfS: 'dtmfs',
+    DtmfP: 'dtmfp',
+    DtmfW: 'dtmfw',
+  } as const;
+
   /** The name of this package. */
   static readonly packageName = '@voicetel/voiceml-rtc-sdk';
 
   /** The version of this package. */
   static readonly version = VERSION;
+
+  /**
+   * Which sound file extension is supported, as 's getter: none are
+   * played, so the answer names the format that would be used.
+   */
+  static get extension(): 'mp3' | 'ogg' {
+    return 'ogg';
+  }
+
+  /**
+   * The shared audio context  keeps for its sounds. This SDK plays
+   * no sounds and keeps none of its own; the call's volume meter makes
+   * its own context. Undefined, as on a browser with no audio at all.
+   */
+  static get audioContext(): AudioContext | undefined {
+    return undefined;
+  }
 
   /**
    * Whether this SDK runs in the current browser: it needs a peer

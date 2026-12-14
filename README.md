@@ -293,13 +293,13 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 | `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
 | `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
 | `Device` members | `edge`, `home` | |
-| `Device` statics | `audioContext`, `extension`, `runPreflight()`, `EventName`, `SoundName` | |
+| `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
 | `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `inputStream`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
 
 ### Sounds
 
-**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event.
+**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event. `Device.SoundName` carries 's sound names, so code that names them compiles, and `Device.audioContext` is `undefined` because there is nothing to play.
 
 ### Codecs
 
