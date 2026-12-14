@@ -7,18 +7,12 @@ import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
 import type { CallMessage } from '../src/types.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
-import { tokenExpiringAt } from './helpers/fake-transport.js';
+import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
 
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
 const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
-
-async function flushMicrotasks(turns = 32): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
-  }
-}
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -84,8 +78,7 @@ describe('SipTransportCall uncovered branches', () => {
     registrar.script.infoStatus = 500;
 
     const call = await device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
-    expect(call.status()).toBe('open');
+    await waitForOpen(call);
 
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => errors.push(err));
@@ -102,8 +95,7 @@ describe('SipTransportCall uncovered branches', () => {
     registrar.script.messageStatus = 403;
 
     const call = await device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
-    expect(call.status()).toBe('open');
+    await waitForOpen(call);
 
     const errors: VoiceMLError[] = [];
     const sent: CallMessage[] = [];
@@ -250,7 +242,7 @@ describe('SipTransportCall uncovered branches', () => {
     const audioEvents: unknown[] = [];
     call.on('audio', (el) => audioEvents.push(el));
 
-    await flushMicrotasks();
+    await waitForOpen(call);
 
     expect(audioEvents).toEqual([fakeAudio]);
     expect(fakeAudio.autoplay).toBe(true);
@@ -312,8 +304,7 @@ describe('SipTransportCall uncovered branches', () => {
   it('wraps non-envelope JSON and plain-text incoming SIP MESSAGE bodies cleanly', async () => {
     const { device, registrar } = makeRig();
     const call = await device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
-    expect(call.status()).toBe('open');
+    await waitForOpen(call);
 
     const received: CallMessage[] = [];
     call.on('messageReceived', (m) => received.push(m));
