@@ -123,6 +123,14 @@ export interface DeviceOptions {
   logLevel?: LogLevel;
 
   /**
+   * For how long after its signalling connection drops a call has it retried
+   * at least once a second, in milliseconds, as 's Device option for
+   * the edge the call is on. The same as `sip.maxCallSignalingTimeoutMs`, and
+   * overridden by it. A custom `transport` ignores it. Default 0.
+   */
+  maxCallSignalingTimeoutMs?: number;
+
+  /**
    * How long before the token expires that `tokenWillExpire` is raised, in
    * milliseconds. Default 10000.
    */
@@ -180,6 +188,9 @@ function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
 }
 
+/** The options of 's Device that are the transport's here. */
+const TRANSPORT_OPTIONS = ['codecPreferences', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
+
 /** The transport that was given, or the built-in one. */
 function transportOf(token: string, options: DeviceOptions | undefined): Transport {
   if (options?.transport) {
@@ -197,8 +208,7 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
   return new SipTransport({
     ...sip,
     domain,
-    codecPreferences: sip.codecPreferences ?? options?.codecPreferences,
-    maxAverageBitrate: sip.maxAverageBitrate ?? options?.maxAverageBitrate,
+    ...Object.fromEntries(TRANSPORT_OPTIONS.map((name) => [name, sip[name] ?? options?.[name]])),
   });
 }
 
@@ -326,6 +336,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.audio = this.createAudio();
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
+    this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
     this.transport.on('unregistered', () => this.onUnregistered());
     this.transport.on('error', (error) => this.onTransportError(error));
@@ -693,6 +704,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (this.stateValue !== 'destroyed') {
       this.connected = true;
       this.startExpiryTimer();
+    }
+  }
+
+  private onRegistering(): void {
+    if (this.stateValue === 'unregistered') {
+      this.setState('registering');
     }
   }
 
