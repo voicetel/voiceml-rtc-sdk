@@ -762,11 +762,15 @@ describe('updateOptions()', () => {
     type Listener = (event: { preventDefault: () => void; returnValue: unknown }) => void;
     const listeners = new Set<Listener>();
     vi.stubGlobal('window', {
-      addEventListener: (_name: string, handler: Listener): void => {
-        listeners.add(handler);
+      addEventListener: (name: string, handler: Listener): void => {
+        if (name === 'beforeunload') {
+          listeners.add(handler);
+        }
       },
-      removeEventListener: (_name: string, handler: Listener): void => {
-        listeners.delete(handler);
+      removeEventListener: (name: string, handler: Listener): void => {
+        if (name === 'beforeunload') {
+          listeners.delete(handler);
+        }
       },
     });
 
@@ -972,15 +976,19 @@ describe('error', () => {
 describe('closeProtection', () => {
   type Listener = (event: { preventDefault: () => void; returnValue: unknown }) => void;
 
-  function stubWindow(): { added: Array<[string, Listener]>; removed: Array<[string, Listener]>; leave: () => { preventDefault: Mock<() => void>; returnValue: unknown } } {
+  function stubWindow(): {
+    added: Array<[string, Listener]>;
+    removed: Array<[string, Listener]>;
+    leave: () => { preventDefault: Mock<() => void>; returnValue: unknown };
+  } {
     const added: Array<[string, Listener]> = [];
     const removed: Array<[string, Listener]> = [];
-    let listener: Listener | undefined;
+    const listeners = new Map<string, Listener>();
 
     vi.stubGlobal('window', {
       addEventListener: (name: string, handler: Listener): void => {
         added.push([name, handler]);
-        listener = handler;
+        listeners.set(name, handler);
       },
       removeEventListener: (name: string, handler: Listener): void => {
         removed.push([name, handler]);
@@ -992,7 +1000,7 @@ describe('closeProtection', () => {
       removed,
       leave: () => {
         const event = { preventDefault: vi.fn<() => void>(), returnValue: undefined as unknown };
-        listener?.(event);
+        listeners.get('beforeunload')?.(event);
 
         return event;
       },
@@ -1004,7 +1012,7 @@ describe('closeProtection', () => {
     const { device } = await registered();
     await device.connect();
 
-    expect(window.added).toEqual([]);
+    expect(window.added.map(([name]) => name)).toEqual(['pagehide']);
   });
 
   it('with true, asks to confirm leaving while on a call, in the SDK\'s words', async () => {
@@ -1014,7 +1022,7 @@ describe('closeProtection', () => {
 
     const event = window.leave();
 
-    expect(window.added.map(([name]) => name)).toEqual(['beforeunload']);
+    expect(window.added.map(([name]) => name)).toEqual(['beforeunload', 'pagehide']);
     expect(event.preventDefault).toHaveBeenCalledOnce();
     expect(event.returnValue).toBe(DEFAULT_CLOSE_PROTECTION);
   });
@@ -1053,7 +1061,74 @@ describe('closeProtection', () => {
 
     device.destroy();
 
-    expect(window.removed.map(([name]) => name)).toEqual(['beforeunload']);
+    expect(window.removed.map(([name]) => name)).toEqual(['beforeunload', 'pagehide']);
+  });
+});
+
+describe('the page being hidden', () => {
+  function stubWindow(): {
+    added: Array<[string, (event: { persisted: boolean }) => void]>;
+    removed: Array<[string, (event: { persisted: boolean }) => void]>;
+    hide: (persisted: boolean) => void;
+  } {
+    const added: Array<[string, (event: { persisted: boolean }) => void]> = [];
+    const removed: Array<[string, (event: { persisted: boolean }) => void]> = [];
+    const listeners = new Map<string, (event: { persisted: boolean }) => void>();
+
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, handler: (event: { persisted: boolean }) => void): void => {
+        added.push([name, handler]);
+        listeners.set(name, handler);
+      },
+      removeEventListener: (name: string, handler: (event: { persisted: boolean }) => void): void => {
+        removed.push([name, handler]);
+      },
+    });
+
+    return { added, removed, hide: (persisted) => listeners.get('pagehide')?.({ persisted }) };
+  }
+
+  it('ends the device, its call and its registration when the page is hidden', async () => {
+    const window = stubWindow();
+    const { device, transport } = await registered();
+    const call = await device.connect();
+
+    window.hide(false);
+
+    expect(window.added.map(([name]) => name)).toEqual(['pagehide']);
+    expect(device.state).toBe('destroyed');
+    expect(call.status()).toBe('closed');
+    expect(transport.calls[0].disconnected).toBeGreaterThan(0);
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('leaves a device without a call alone when the page is kept for restoration', async () => {
+    const window = stubWindow();
+    const { device, transport } = await registered();
+
+    window.hide(true);
+
+    expect(device.state).toBe('registered');
+    expect(transport.destroyed).toBe(false);
+  });
+
+  it('does not spare a device on a call, even when the page is kept for restoration', async () => {
+    const window = stubWindow();
+    const { device } = await registered();
+    await device.connect();
+
+    window.hide(true);
+
+    expect(device.state).toBe('destroyed');
+  });
+
+  it('is taken down when the device is destroyed', async () => {
+    const window = stubWindow();
+    const { device } = await registered();
+
+    device.destroy();
+
+    expect(window.removed.map(([name]) => name)).toEqual(['pagehide']);
   });
 });
 
