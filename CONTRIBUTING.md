@@ -51,7 +51,7 @@ All existing tests must pass. Add meaningful tests for new behaviour, including 
 
 ### Review thresholds
 
-The requirements below are merge criteria. Check `.github/workflows/ci.yml` for what runs automatically. The current workflow installs the lockfile, lints, typechecks, tests, builds and checks the package. For checks not yet automated, include the tool, version and result in the PR. A green workflow alone does not verify those criteria.
+The requirements below are merge criteria. Check `.github/workflows/ci.yml` for what runs automatically. The current workflow installs the lockfile, lints, typechecks, tests, builds and checks the package. It also audits the dependencies, scans the history for secrets and analyses the sources. For checks not yet automated, include the tool, version and result in the PR. A green workflow alone does not verify those criteria.
 
 - Run ESLint with the TypeScript rules and `npm run typecheck` (`tsc --noEmit`). Keep cyclomatic complexity at **10 or less per function**. Check changed files with ESLint's `complexity` rule. Refactor violations or justify an exception in the PR for maintainer review.
 - Compare duplication against the base branch with a clone detector such as jscpd. Reject new duplicate blocks of **50 tokens or more** by default. Configure the same minimum in both runs and document any threshold change.
@@ -60,9 +60,9 @@ The requirements below are merge criteria. Check `.github/workflows/ci.yml` for 
 ### Dependencies and security
 
 - Commit `package-lock.json` with dependency changes. CI uses `npm ci` so manifest and lockfile drift fails installation.
-- Run `npm audit` on every PR. High and critical findings block merge. Moderate findings require a linked remediation task or explicit maintainer approval.
-- Scan changes for secrets before committing or in CI, for example with Gitleaks. Use synthetic fixtures; never check in real credentials. If a secret was exposed, notify the owner privately so it can be revoked.
-- Where supported, run static security analysis such as Semgrep's JavaScript and TypeScript rules. Review findings for unsafe evaluation, injection and prototype pollution before merge.
+- CI runs `npm audit` on every PR. High and critical findings fail it and block merge. Moderate findings are listed in its log and require a linked remediation task or explicit maintainer approval.
+- CI scans every commit for secrets with Gitleaks. Use synthetic fixtures; never check in real credentials. `.gitleaks.toml` allows one kind of token, the unsigned one. If a secret was exposed, notify the owner privately so it can be revoked.
+- CI runs Semgrep's JavaScript and TypeScript rules. Findings of severity WARNING and ERROR fail it. Three rules about expressions, method names and markup built from variables only print theirs: review those for unsafe evaluation, injection and prototype pollution before merge.
 
 ## Tests and live verification
 
