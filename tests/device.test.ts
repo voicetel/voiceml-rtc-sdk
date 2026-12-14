@@ -687,12 +687,42 @@ describe('updateToken()', () => {
     expect(transport.token).toBe(TOKEN);
   });
 
-  it('is the identity of the new token once registered', async () => {
-    const { device } = await registered();
+  it('is the identity of the new token once that is registered, and not before', async () => {
+    const { device, transport } = await registered();
 
     device.updateToken(tokenExpiringAt((NOW + HOUR) / 1000, 'bob'));
+    expect(device.identity).toBe('alice');
 
+    transport.emit('unregistered');
+    transport.emit('registered');
     expect(device.identity).toBe('bob');
+  });
+
+  it('goes on with the token it has when the transport cannot read the new one', async () => {
+    const { device, transport } = await registered();
+    const errors: number[] = [];
+    device.on('error', (error) => errors.push(error.code));
+    vi.spyOn(transport, 'updateToken').mockImplementation(() => {
+      throw new Error('unreadable');
+    });
+
+    expect(() => device.updateToken('not-a-token')).not.toThrow();
+
+    expect(errors).toEqual([31204]);
+    expect(device.token).toBe(TOKEN);
+    expect(device.identity).toBe('alice');
+    expect(device.state).toBe('registered');
+  });
+
+  it('does nothing with the token the device has, the expiry notice included', async () => {
+    const { device, transport, events } = await registered({}, tokenExpiringAt(NOW / 1000 + 60));
+    const given = vi.spyOn(transport, 'updateToken');
+    device.on('tokenWillExpire', () => device.updateToken(device.token));
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(events.filter((event) => event === 'tokenWillExpire')).toHaveLength(1);
+    expect(given).not.toHaveBeenCalled();
   });
 
   it('changes no state', async () => {

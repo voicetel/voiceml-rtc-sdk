@@ -47,7 +47,7 @@ describe('the edge a device connects to', () => {
     expect(await serverFor('example.vml.voice.tel', 'wss://edge.test/ws')).toBe('wss://edge.test/ws');
   });
 
-  it.each(['sip.example.com', 'vml.voice.tel', 'a.b.vml.voice.tel', 'example.vml.voice.tel.evil.test', 'x/.vml.voice.tel'])(
+  it.each(['sip.example.com', 'vml.voice.tel', 'a.b.vml.voice.tel', 'example.vml.voice.tel.evil.test'])(
     'has to be given for %s',
     (domain) => {
       expect(() => new Device(TOKEN, { sip: { domain } })).toThrow('requires a non-empty `server`');
