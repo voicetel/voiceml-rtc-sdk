@@ -50,8 +50,20 @@ const SECOND = 1_000;
 export async function readStats(connection: RTCPeerConnection): Promise<MediaStats> {
   const report = (await connection.getStats()) as unknown as ReadonlyMap<string, StatsEntry>;
   const entries = [...report.values()];
-  const audio = (type: string): StatsEntry | undefined =>
-    entries.find((entry) => entry.type === type && (entry.kind === undefined || entry.kind === 'audio'));
+  // The newest entry of a kind: after a renegotiation the browser can keep
+  // the old one's counters beside the new one's, and only the new one
+  // counts.
+  const audio = (type: string): StatsEntry | undefined => {
+    let newest: StatsEntry | undefined;
+    for (const entry of entries) {
+      if (entry.type === type && (entry.kind === undefined || entry.kind === 'audio')) {
+        if (newest === undefined || entry.timestamp > newest.timestamp) {
+          newest = entry;
+        }
+      }
+    }
+    return newest;
+  };
 
   const inbound = audio('inbound-rtp');
   const outbound = audio('outbound-rtp');
