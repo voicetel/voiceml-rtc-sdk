@@ -85,7 +85,7 @@ describe('SipTransport construction and configuration', () => {
 
     const invite = registrar.received.find((message) =>
       message.method === 'INVITE' && headerOf(message, 'proxy-authorization'));
-    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 106 105 13 126$/m);
+    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 103 9 8 106 105 13 126$/m);
   });
 
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
@@ -226,7 +226,7 @@ describe('SipTransport registration and token digest auth', () => {
 });
 
 describe('SipTransport outgoing calls', () => {
-  it('places an outgoing call without registering, answers 407 proxy auth with token, passes params and codec-filtered SDP, and opens', async () => {
+  it('places an outgoing call without registering, answers 407 proxy auth with token, passes params and codec-ordered SDP, and opens', async () => {
     const { device, registrar } = track(makeRig());
     expect(device.state).toBe('unregistered');
 
@@ -286,8 +286,8 @@ describe('SipTransport outgoing calls', () => {
     expect(authedInvite.requestUri).toBe(`sip:+18005550123@${DOMAIN}`);
     expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual(params);
 
-    // SDP sent in INVITE was filtered to Opus (with FEC), PCMU, PCMA, CN, telephone-event.
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+    // The SDP of the INVITE has Opus (with FEC), PCMU and PCMA first, and the others after them.
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
     expect(registrar.sdhs[0].localDescriptions[0]).toContain('useinbandfec=1');
 
     // Hang up locally -> sends BYE.

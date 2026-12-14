@@ -95,6 +95,14 @@ export interface DeviceOptions {
   codecPreferences?: readonly string[];
 
   /**
+   * The average bitrate of Opus to ask the far side for at most, in bits a
+   * second, as 's Device option: from 6000 to 510000, and any other
+   * value is ignored. The same as `sip.maxAverageBitrate`, and overridden by
+   * it. A custom `transport` ignores it.
+   */
+  maxAverageBitrate?: number;
+
+  /**
    * Asks the user to confirm leaving or reloading the page while on a
    * call. `true` uses the SDK's message; a string is the message. Default
    * false.
@@ -190,6 +198,7 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
     ...sip,
     domain,
     codecPreferences: sip.codecPreferences ?? options?.codecPreferences,
+    maxAverageBitrate: sip.maxAverageBitrate ?? options?.maxAverageBitrate,
   });
 }
 

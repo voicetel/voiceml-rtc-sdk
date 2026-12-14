@@ -12,7 +12,7 @@ import { parseDigestHeader, SAMPLE_OFFER_SDP, verifyDigest } from './helpers/fak
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 describe('createCodecModifier()', () => {
-  it('orders Opus+FEC, PCMU, PCMA, G729, CN and telephone-event and strips unsupported codecs', async () => {
+  it('puts Opus+FEC, PCMU, PCMA and G729 first and keeps the others after them', async () => {
     expect(DEFAULT_CODEC_PREFERENCES).toEqual(['opus', 'pcmu', 'pcma', 'g729']);
     const input = SAMPLE_OFFER_SDP.replace(
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 106 105 13 126',
@@ -22,17 +22,16 @@ describe('createCodecModifier()', () => {
     const result = await modify({ type: 'offer', sdp: input });
     const sdp = result.sdp ?? '';
 
-    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 18 106 105 13 126');
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 18 103 9 106 105 13 126');
     expect(sdp).toContain('a=fmtp:18 annexb=no');
-    expect(sdp).not.toContain('ISAC');
-    expect(sdp).not.toContain('G722');
+    expect(sdp).toContain('a=rtpmap:103 ISAC/16000');
+    expect(sdp).toContain('a=rtpmap:9 G722/8000');
     expect(sdp).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
   });
 
   it('does not inject G729 into an SDP that did not offer it', async () => {
     const result = await createCodecModifier()({ type: 'offer', sdp: SAMPLE_OFFER_SDP });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
-    expect(result.sdp).not.toContain('m=audio 49170 RTP/SAVPF 111 0 8 18 ');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
   });
 
   it('retains a dynamically mapped G729 payload after PCMA', async () => {
@@ -41,7 +40,7 @@ describe('createCodecModifier()', () => {
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 96 106 105 13 126',
     ).replace('a=rtpmap:8 PCMA/8000', 'a=rtpmap:8 PCMA/8000\r\na=rtpmap:96 G729/8000');
     const result = await createCodecModifier()({ type: 'offer', sdp: input });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 96 106 105 13 126');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 96 103 9 106 105 13 126');
     expect(result.sdp).toContain('a=rtpmap:96 G729/8000');
   });
 
@@ -51,9 +50,16 @@ describe('createCodecModifier()', () => {
     const result = await modify({ type: 'offer', sdp: input });
     const sdp = result.sdp ?? '';
 
-    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 106 105 13 126');
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 106 105 13 126');
     expect(sdp).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
-    expect(sdp).not.toContain('a=rtpmap:8 PCMA');
+  });
+
+  it('keeps to the codecs it is told to, in the order of preference', async () => {
+    const modify = createCodecModifier(['pcma', 'opus'], ['Opus', 'PCMA']);
+    const sdp = (await modify({ type: 'offer', sdp: SAMPLE_OFFER_SDP })).sdp ?? '';
+
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 8 111 106 105 13 126');
+    expect(sdp).not.toMatch(/ISAC|G722|PCMU/);
   });
 
   it('leaves non-audio sections and unmatched SDPs untouched', async () => {
@@ -64,7 +70,7 @@ describe('createCodecModifier()', () => {
     const noAudio = await modify({ type: 'offer', sdp: 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' });
     expect(noAudio.sdp).toContain('m=application');
 
-    const unmatched = await createCodecModifier(['g729'])({
+    const unmatched = await createCodecModifier(['g729'], ['g729'])({
       type: 'offer',
       sdp: 'v=0\r\nm=audio 49170 RTP/SAVPF 9\r\na=rtpmap:9 G722/8000\r\n',
     });
