@@ -1072,7 +1072,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
       this.log.debug(`Connecting to ${this.server}`);
       this.startPromise = opening
-        .then(() => this.log.debug('Connected'))
+        .then(() => {
+          this.log.debug('Connected');
+          if (ua === this.userAgent && !this.suspended) {
+            this.emit('connected');
+          }
+        })
         .catch((error: unknown) => {
           throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
         })
