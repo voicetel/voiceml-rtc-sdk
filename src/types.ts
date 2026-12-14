@@ -61,8 +61,8 @@ export type Codec = string;
 export interface CallMessage {
   /** What the application and the client say to each other. A JSON value. */
   content: unknown;
-  /** The type of `content`: "application/json". */
-  contentType: string;
+  /** The media type of `content`. Defaults to "application/json". */
+  contentType?: string | undefined;
   /** The kind of message: "user-defined-message". */
   messageType: string;
   /** The identifier of the message, for logging and tracking. */

@@ -8,7 +8,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - `Device` and `Call`, with the states, events, methods and error codes of 's Voice SDK.
 - `SipTransport`: registration, calls in and out, DTMF, messages during a call and reconnection, over SIP on a secure WebSocket and WebRTC. The access token is the credential.
-- Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, names and thresholds of 's Voice SDK 2.19.
+- Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public warning names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
 - `device.audio`: the microphones and speakers there are, and which is used, during a call too.
 - A log of each step of a registration and a call at `debug`, and of every SIP message at `trace`, without credentials.
 - A push adapter for apps that are woken for a call.
