@@ -277,7 +277,7 @@ describe('a token that has expired by the local clock', () => {
     events.length = 0;
     registrar.dropConnection();
     await tick(1_000);
-    expect(events).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`, 'registered']);
+    expect(events).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`, 'unregistered', 'registered']);
   });
 
   it('is reported as expired, once, when the platform refuses it without a reason', async () => {

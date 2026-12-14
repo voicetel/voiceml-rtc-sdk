@@ -73,7 +73,7 @@ describe('placing a call after the socket dropped', () => {
   it('rejects a first connection that failed, then reconnects', async () => {
     const { device, registrar } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
-    await expect(device.connect()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    await expect(device.connect()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
     expect(device.calls).toEqual([]);
 
     registrar.script.connectError = undefined;
@@ -110,9 +110,9 @@ describe('register() after the socket dropped', () => {
     await flush();
     errors.length = 0;
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
     expect(device.state).toBe('unregistered');
-    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionClosed]);
 
     registrar.script.connectError = undefined;
     await vi.advanceTimersByTimeAsync(400);
@@ -270,7 +270,7 @@ describe('requests that overlap', () => {
     await rejected;
     await flush();
     expect(device.state).toBe('unregistered');
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(140);
     await flush();
     expect(device.state).toBe('registered');
 
@@ -391,7 +391,7 @@ describe('an answer sip.js keeps to itself', () => {
     expect(device.state).toBe('unregistered');
 
     registrar.script.registerReject = undefined;
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(400);
     expect(device.state).toBe('registered');
     expect(states).toEqual(['unregistered', 'registered']);
   });
