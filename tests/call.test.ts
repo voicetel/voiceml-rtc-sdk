@@ -547,10 +547,11 @@ describe('mute()', () => {
 });
 
 describe('sendDigits()', () => {
-  it('sends the digits it is given', async () => {
+  it('sends the digits it is given and returns void', async () => {
     const { call, media } = open();
 
-    await call.sendDigits('1234w*#');
+    expect(call.sendDigits('1234w*#')).toBeUndefined();
+    await settled();
 
     expect(media.digits).toEqual(['1234w*#']);
   });
@@ -559,13 +560,14 @@ describe('sendDigits()', () => {
     const { call, media, events } = open();
     events.length = 0;
 
-    await expect(call.sendDigits('')).resolves.toBeUndefined();
+    expect(call.sendDigits('')).toBeUndefined();
+    await settled();
 
     expect(media.digits).toEqual(['']);
     expect(events).toEqual([]);
   });
 
-  it.each(['a', '1 2', '12,3', '+', 'wW'])('refuses %j: a digit outside 0-9, *, # and w', async (digits) => {
+  it.each(['a', '1 2', '12,3', '+', 'wW'])('refuses %j: a digit outside 0-9, *, # and w', (digits) => {
     const { call, media, events } = open();
 
     expect(() => call.sendDigits(digits)).toThrow(InvalidArgumentError);
@@ -574,12 +576,13 @@ describe('sendDigits()', () => {
     expect(events).toEqual([]);
   });
 
-  it('reports a tone that could not be sent with error, and resolves all the same', async () => {
+  it('reports a tone that could not be sent with error, and returns void', async () => {
     const { call, media, events, args } = open();
     events.length = 0;
 
     media.sendError = new Error('the tone was dropped');
-    await expect(call.sendDigits('5')).resolves.toBeUndefined();
+    expect(call.sendDigits('5')).toBeUndefined();
+    await settled();
 
     expect(events).toEqual(['error']);
     expect(codeOf(args('error'))).toBe(31000);
@@ -589,7 +592,8 @@ describe('sendDigits()', () => {
   it('does nothing on a closed call', async () => {
     const { call, media, events } = closed();
 
-    await call.sendDigits('5');
+    expect(call.sendDigits('5')).toBeUndefined();
+    await settled();
 
     expect(media.digits).toEqual([]);
     expect(events).toEqual([]);
@@ -599,8 +603,12 @@ describe('sendDigits()', () => {
 describe('sendMessage()', () => {
   it('defaults the media type for both the transport and the sent event', async () => {
     const { call, media, args } = open();
-    await call.sendMessage({ content: {}, messageType: 'user-defined-message' });
+    const sid = call.sendMessage({ content: {}, messageType: 'user-defined-message' });
     expect(media.messages[0].contentType).toBe('application/json');
+    expect(media.messages[0].voiceEventSid).toBe(sid);
+    expect(args('messageSent')).toEqual([]);
+
+    await settled();
     expect(args('messageSent')[0]).toEqual(media.messages[0]);
   });
 
@@ -613,29 +621,35 @@ describe('sendMessage()', () => {
     },
   );
 
-  it('sends the message with an identifier of its own, and raises messageSent with it', async () => {
+  it('returns the identifier on the wire, and raises messageSent with it after acceptance', async () => {
     const { call, media, events, args } = open();
     events.length = 0;
 
-    await call.sendMessage(message());
+    const sid = call.sendMessage(message());
 
-    expect(events).toEqual(['messageSent']);
+    expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
+    expect(events).toEqual([]);
     expect(media.messages).toHaveLength(1);
 
     const sent = media.messages[0];
+    expect(sent.voiceEventSid).toBe(sid);
+    await settled();
 
+    expect(events).toEqual(['messageSent']);
     expect(sent).toEqual(args('messageSent')[0]);
     expect(sent.content).toEqual({ hello: 'world' });
-    expect(sent.voiceEventSid).toMatch(/^KX[0-9a-f]{32}$/);
   });
 
   it('gives each message an identifier of its own', async () => {
     const { call, media } = open();
 
-    await call.sendMessage(message());
-    await call.sendMessage(message());
+    const first = call.sendMessage(message());
+    const second = call.sendMessage(message());
+    await settled();
 
-    expect(media.messages[0].voiceEventSid).not.toBe(media.messages[1].voiceEventSid);
+    expect(first).not.toBe(second);
+    expect(media.messages[0].voiceEventSid).toBe(first);
+    expect(media.messages[1].voiceEventSid).toBe(second);
   });
 
   it.each([{ content: undefined }, { content: null }])('refuses a message whose content is $content', ({ content }) => {
@@ -674,17 +688,21 @@ describe('sendMessage()', () => {
     const { call, media } = outgoing();
 
     media.parameters.CallSid = 'CA33333333333333333333333333333333';
-    await call.sendMessage(message());
+    const sid = call.sendMessage(message());
+    await settled();
 
+    expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
     expect(media.messages).toHaveLength(1);
   });
 
-  it('reports a message that could not be sent with error, raises no messageSent, and resolves', async () => {
+  it('returns the SID, then reports a message that could not be sent with error and no messageSent', async () => {
     const { call, media, events } = open();
     events.length = 0;
 
     media.sendError = new Error('the message was refused');
-    await expect(call.sendMessage(message())).resolves.toBeUndefined();
+    const sid = call.sendMessage(message());
+    expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
+    await settled();
 
     expect(events).toEqual(['error']);
   });

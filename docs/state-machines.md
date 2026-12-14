@@ -82,7 +82,9 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | ignored outside `open` |
 | `reconnecting` | media restored (`reconnected`) | `open` | `reconnected` | does not re-emit `accept` |
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
-| any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
-| non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` or `error(err)` | throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |
+| any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | returns `void`; throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
+| non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` after signalling acceptance, or `error(err)` | returns its generated `voiceEventSid` immediately; throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |
 | `closed` | `accept()` / `reject()` / `ignore()` / `disconnect()` / `mute()` | `closed` | none | no-op |
-| `closed` | any transport event | `closed` | none | ignored |
+| `closed` | any transport event or completion of a send started earlier | `closed` | none | ignored |
+
+`sendDigits()` and `sendMessage()` keep their transport work asynchronous internally but return no promise. Transport failures raise `error`; an unawaited send therefore causes no unhandled rejection. Closing a call before its send completes suppresses that send's late `messageSent` or `error`, matching the removal of 's signalling listeners on disconnect.

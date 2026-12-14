@@ -189,13 +189,14 @@ describe('the public API surface', () => {
     expect(outgoing.isMuted()).toBe(true);
     outgoing.mute(false);
     expect(outgoing.isMuted()).toBe(false);
-    await outgoing.sendDigits('123#');
+    expect(outgoing.sendDigits('123#')).toBeUndefined();
     const message: CallMessage = {
       content: { hello: 'world' },
       contentType: 'application/json',
       messageType: 'user-defined-message',
     };
-    await outgoing.sendMessage(message);
+    const messageSid = outgoing.sendMessage(message);
+    expect(messageSid).toBe(transport.calls[0].messages[0].voiceEventSid);
 
     // Incoming call while busy (enabled above)
     let incoming: Call | undefined;

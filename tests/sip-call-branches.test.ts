@@ -83,7 +83,8 @@ describe('SipTransportCall uncovered branches', () => {
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => errors.push(err));
 
-    await call.sendDigits('5');
+    expect(call.sendDigits('5')).toBeUndefined();
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
 
     expect(errors).toHaveLength(1);
     expect(errors[0].code).toBe(ErrorCode.SignalingConnectionError);
@@ -102,14 +103,16 @@ describe('SipTransportCall uncovered branches', () => {
     call.on('error', (err) => errors.push(err));
     call.on('messageSent', (msg) => sent.push(msg));
 
-    await call.sendMessage({
+    const sid = call.sendMessage({
       content: { step: 'blocked' },
       contentType: 'application/json',
       messageType: 'user-defined-message',
     });
 
+    expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
     expect(sent).toHaveLength(0);
-    expect(errors).toHaveLength(1);
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(sent).toHaveLength(0);
     expect(errors[0].code).toBe(ErrorCode.Authorization);
   });
 
@@ -205,14 +208,15 @@ describe('SipTransportCall uncovered branches', () => {
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => errors.push(err));
 
-    await call.sendDigits('1');
-    await call.sendMessage({
+    call.sendDigits('1');
+    const sid = call.sendMessage({
       content: { early: true },
       contentType: 'application/json',
       messageType: 'user-defined-message',
     });
 
-    expect(errors).toHaveLength(2);
+    expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
+    await vi.waitFor(() => expect(errors).toHaveLength(2));
     expect(errors[0].code).toBe(ErrorCode.SignalingConnectionError);
     expect(errors[1].code).toBe(ErrorCode.SignalingConnectionError);
     expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(
