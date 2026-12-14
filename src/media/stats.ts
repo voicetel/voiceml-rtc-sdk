@@ -52,12 +52,13 @@ export async function readStats(connection: RTCPeerConnection): Promise<MediaSta
   const entries = [...report.values()];
   // The newest entry of a kind: after a renegotiation the browser can keep
   // the old one's counters beside the new one's, and only the new one
-  // counts.
+  // counts. One sweep stamps the entries it updates with the same time, so
+  // of two that tie, the later read is the newer entry.
   const audio = (type: string): StatsEntry | undefined => {
     let newest: StatsEntry | undefined;
     for (const entry of entries) {
       if (entry.type === type && (entry.kind === undefined || entry.kind === 'audio')) {
-        if (newest === undefined || entry.timestamp > newest.timestamp) {
+        if (newest === undefined || entry.timestamp >= newest.timestamp) {
           newest = entry;
         }
       }
