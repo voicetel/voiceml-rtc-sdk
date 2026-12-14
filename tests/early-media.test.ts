@@ -17,24 +17,36 @@ afterEach(() => {
   for (const device of devices.splice(0)) {
     device.destroy();
   }
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
 
-async function ring(ringWithSdp: boolean) {
+async function ring(ringWithSdp: boolean, descriptions: string[] = []) {
   const registrar = new FakeRegistrar(DOMAIN);
   registrar.script.inviteBehavior = { mode: 'ring-only', ringCode: ringWithSdp ? 183 : 180, ringWithSdp };
+  const factory = registrar.sdhFactory();
   const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'), {
     sip: {
       domain: DOMAIN,
       transportConstructor: registrar.transportConstructor(),
-      sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      sessionDescriptionHandlerFactory: (session, options) => {
+        const sdh = factory(session, options);
+        const apply = sdh.setDescription.bind(sdh);
+        sdh.setDescription = async (...args) => {
+          descriptions.push('setDescription:start');
+          await apply(...args);
+          descriptions.push('setDescription:end');
+        };
+        return sdh;
+      },
     },
   });
   devices.push(device);
   const call = await device.connect({ params: { To: '+15555550100' } });
   const events: string[] = [];
+  call.on('audio', () => events.push('audio'));
   call.on('ringing', (hasEarlyMedia) => events.push(`ringing:${hasEarlyMedia}`));
   call.on('accept', () => events.push('accept'));
   call.on('reconnecting', () => events.push('reconnecting'));
@@ -66,6 +78,38 @@ async function ring(ringWithSdp: boolean) {
 }
 
 describe('early media', () => {
+  it('applies and plays the 183 before the 200, with ringing before accept', async () => {
+    const descriptions: string[] = [];
+    const audio = {
+      autoplay: false,
+      srcObject: null as MediaStream | null,
+      play: vi.fn(() => Promise.resolve()),
+      pause: vi.fn(),
+    };
+    vi.stubGlobal('document', {
+      createElement: vi.fn((tag: string) => (tag === 'audio' ? audio : {})),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const { registrar, call, events, respond } = await ring(true, descriptions);
+
+    // No final response is needed for the answer, its audio or the ring event.
+    expect(descriptions).toEqual(['setDescription:start', 'setDescription:end']);
+    expect(registrar.sdhs[0].remoteDescriptions).toEqual([SAMPLE_ANSWER_SDP]);
+    expect(events).toEqual(['audio', 'ringing:true']);
+    expect(audio.srcObject).toBe(registrar.sdhs[0].remoteMediaStream);
+    expect(audio.play).toHaveBeenCalledOnce();
+    expect(call.status()).toBe('ringing');
+
+    respond('200 OK', SAMPLE_ANSWER_SDP);
+    await tick();
+
+    expect(events).toEqual(['audio', 'ringing:true', 'accept']);
+    expect(descriptions).toEqual(['setDescription:start', 'setDescription:end']);
+    expect(audio.play).toHaveBeenCalledOnce();
+  });
+
   it('is set up by the 183 that carries it, and the answer changes nothing of it', async () => {
     const { registrar, call, events, respond } = await ring(true);
 
