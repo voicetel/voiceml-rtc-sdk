@@ -17,6 +17,7 @@ async function flush(turns = 64): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
+  await settled();
 }
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {
@@ -69,17 +70,15 @@ describe('placing a call after the socket dropped', () => {
     expect(device.state).toBe('unregistered');
   });
 
-  it('reconnects after a first connection that failed', async () => {
+  it('rejects a first connection that failed, then reconnects', async () => {
     const { device, registrar } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
-    const first = await device.connect();
-    await settled();
-    await settled();
-    expect(first.status()).toBe('closed');
+    await expect(device.connect()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    expect(device.calls).toEqual([]);
 
     registrar.script.connectError = undefined;
     const second = await device.connect();
-    await flush();
+    await settled();
 
     expect(second.status()).toBe('open');
   });

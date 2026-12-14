@@ -1,5 +1,7 @@
 // A microphone that cannot be used, through a Device and the SIP transport:
-// what the application hears of it, where, and in which order.
+// what the application hears of it, where, and in which order. Outgoing
+// initial acquisition rejects connect(); an incoming Call already exists and
+// reports accept() media failures with its events.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -14,7 +16,10 @@ afterEach(() => {
   devices.splice(0).forEach((device) => device.destroy());
 });
 
-async function failCall(direction: 'incoming' | 'outgoing', fault: unknown): Promise<string[]> {
+async function failCall(
+  direction: 'incoming' | 'outgoing',
+  fault: unknown,
+): Promise<{ heard: string[]; failure: unknown }> {
   const registrar = new FakeRegistrar(DOMAIN);
   const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), {
     sip: {
@@ -35,6 +40,7 @@ async function failCall(direction: 'incoming' | 'outgoing', fault: unknown): Pro
   };
   device.on('error', (error, call) => heard.push(`device.error ${error.code} ${call ? 'with' : 'without'} call`));
 
+  let failure: unknown;
   if (direction === 'incoming') {
     device.on('incoming', (call) => {
       watch(call);
@@ -42,32 +48,52 @@ async function failCall(direction: 'incoming' | 'outgoing', fault: unknown): Pro
     });
     registrar.sendIncomingInvite();
   } else {
-    watch(await device.connect({ params: { To: 'bob' } }));
+    try {
+      watch(await device.connect({ params: { To: 'bob' } }));
+    } catch (error) {
+      failure = error;
+    }
   }
   await settled();
   await settled();
   expect(device.calls).toEqual([]);
 
-  return heard;
+  return { heard, failure };
 }
 
 describe.each(['incoming', 'outgoing'] as const)('an %s call', (direction) => {
+  const early = direction === 'outgoing';
+
   it.each([
     ['refused', 31401, new DOMException('Permission denied', 'NotAllowedError')],
     ['not found', 31402, new DOMException('Requested device not found', 'NotFoundError')],
-  ])('whose microphone is %s disconnects, and then says why (%i), on the call alone', async (_, code, fault) => {
-    expect(await failCall(direction, fault)).toEqual([
-      'call.disconnect closed',
-      `call.error ${code} closed busy:false`,
-    ]);
+  ])(`whose microphone is %s: ${early ? 'connect() rejects %i before exposing a Call' : 'disconnects, then reports %i on the call alone'}`, async (_, code, fault) => {
+    const { heard, failure } = await failCall(direction, fault);
+
+    if (early) {
+      expect(failure).toMatchObject({ code });
+      expect(heard).toEqual([]);
+    } else {
+      expect(failure).toBeUndefined();
+      expect(heard).toEqual([
+        'call.disconnect closed',
+        `call.error ${code} closed busy:false`,
+      ]);
+    }
   });
 
-  it('whose media fails otherwise says why on the device and the call, and then disconnects', async () => {
-    const heard = await failCall(direction, new DOMException('no such codec', 'InvalidAccessError'));
+  it(`whose media fails otherwise: ${early ? 'connect() rejects without a Call event' : 'device and call errors precede disconnect'}`, async () => {
+    const { heard, failure } = await failCall(direction, new DOMException('no such codec', 'InvalidAccessError'));
 
-    expect(heard).toHaveLength(3);
-    expect(heard[0]).toMatch(/^device\.error 53\d{3} with call/);
-    expect(heard[1]).toMatch(/^call\.error 53\d{3} connecting/);
-    expect(heard[2]).toBe('call.disconnect closed');
+    if (early) {
+      expect(failure).toMatchObject({ code: 53000 });
+      expect(heard).toEqual([]);
+    } else {
+      expect(failure).toBeUndefined();
+      expect(heard).toHaveLength(3);
+      expect(heard[0]).toMatch(/^device\.error 53\d{3} with call/);
+      expect(heard[1]).toMatch(/^call\.error 53\d{3} connecting/);
+      expect(heard[2]).toBe('call.disconnect closed');
+    }
   });
 });
