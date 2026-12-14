@@ -365,7 +365,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onProgress: (response) => {
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
-              if (status === 180) rang = true;
+              rang = true;
               readCallHeaders(response.message, this.parameters);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
               this.emit('ringing', hasEarlyMedia);
