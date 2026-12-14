@@ -335,9 +335,9 @@ describe('SipTransport outgoing calls', () => {
     expect(registrar.received.some((m) => !m.isResponse && m.method === 'CANCEL')).toBe(true);
   });
 
-  it('reports a ringing client rejection on the call alone before disconnect', async () => {
+  it.each([180, 183] as const)('reports client rejection after %i on the call alone before disconnect', async (ringCode) => {
     const { device, registrar } = track(makeRig());
-    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    registrar.script.inviteBehavior = { mode: 'ring-only', ringCode };
     let cause: unknown;
     const events: string[] = [];
     device.on('error', () => events.push('device.error'));
