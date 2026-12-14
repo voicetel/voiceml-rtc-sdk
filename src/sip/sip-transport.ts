@@ -301,6 +301,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** How many calls of register() await the REGISTER under way: each reports its failure. */
   private registerCalls = 0;
   private abandonRegister: ((error: VoiceMLError) => void) | undefined;
+  /** The refusal of a token that had been replaced by then. */
+  private staleRefusal: VoiceMLError | undefined;
   private reconnecting = false;
 
   private wantRegistered = false;
@@ -520,7 +522,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // A REGISTER nobody awaits has failed: reported once, and tried again
   // while there is a token worth trying.
   private onRegisterFailed(error: VoiceMLError): void {
-    if (this.destroyed) {
+    // What became of a token replaced since is no news of the one in use,
+    // whose REGISTER follows.
+    if (this.destroyed || error === this.staleRefusal) {
       return;
     }
 
@@ -1072,6 +1076,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (credential === this.token) {
                 err = this.registrationPolicy.rejected(status, err, credential);
                 if (this.registrationPolicy.paused) this.clearReconnectTimer();
+              } else {
+                this.staleRefusal = err;
               }
               refused(err);
             },
