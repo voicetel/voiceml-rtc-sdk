@@ -317,26 +317,17 @@ describe('the volumes', () => {
     expect(samples[0].audioOutputLevel).toBe(32_767);
   });
 
-  it('warn of a level that holds still for ten seconds, until it moves', async () => {
+  it('warns of an input level that holds still for ten seconds, until it moves; the output level is never warned about', async () => {
     const { events, data, seconds } = makeRig(undefined, true);
     await seconds(9);
     expect(events).toEqual([]);
     await seconds(2);
-    expect(events).toEqual([
-      '+audio-level-constant-audio-input-level',
-      '+audio-level-constant-audio-output-level',
-    ]);
+    expect(events).toEqual(['+audio-level-constant-audio-input-level']);
     expect(data[0]).toMatchObject({ name: 'audioInputLevel', value: 0, threshold: { name: 'minStandardDeviation' } });
-    expect(data[1]).toMatchObject({ name: 'audioOutputLevel', value: 0, threshold: { name: 'minStandardDeviation' } });
 
     level = 120;
     await seconds(6);
-    expect(events).toEqual([
-      '+audio-level-constant-audio-input-level',
-      '+audio-level-constant-audio-output-level',
-      '-audio-level-constant-audio-input-level',
-      '-audio-level-constant-audio-output-level',
-    ]);
+    expect(events).toEqual(['+audio-level-constant-audio-input-level', '-audio-level-constant-audio-input-level']);
   });
 
   it('do not warn of a microphone that is muted', async () => {
