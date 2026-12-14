@@ -4,76 +4,62 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Added
-
-- `incomingPush`, `callEndedPush` and `wakeTimeout` on `Device`, with `handlePushNotification()` and `declinePushCall()`.
-- `sip.iceGatheringTimeoutMs`: how long a call waits for its ICE candidates. The default is 2 seconds, where it was sip.js's 5.
-- The audio of a `183 Session Progress` is played: the ringback, or an announcement, where there was silence until the answer. `ringing(true)` announces it.
-- `sip.keepAliveIntervalMs`: how often the platform is asked whether the signalling connection still works, every 30 seconds by default.
-
-### Changed
-
-- `updateToken()` with a token for another identity unregisters the old address and registers the new one, once the calls in progress are over. Before, the device reported the new identity and stayed registered as the old one.
-- A token that is past its expiry by the local clock is offered to the platform, which decides. A machine with a wrong clock could not register before.
-- `sip.domain` has to be a host name, and the options that are lengths of time have to be positive numbers: `InvalidArgumentError` otherwise.
-- An outgoing call is always addressed to the client's own domain. A `sip:` address given as `To` still reaches the application in the parameters. Before, the call went to that address, which the platform's edge refuses and can block the caller's network for.
-- `ringing` is raised once for a call, and once more if early media begins after that, where every `180` and `183` raised it.
-- A `MESSAGE`, an `INFO` and an `INVITE` without any answer fail after 10 seconds (53000), where it took 32.
-- `sip.js` is pinned to 0.21.2 exactly, in place of `^0.21.2`.
-- `call.parameters` of an outgoing call has no `To` and `From` any more, as in 's SDK. The target is in `call.customParameters`.
-- A version of `sip.js` without the internals this package goes by is refused with an error that names them.
-
-### Fixed
-
-- A phone that is woken by push has one contact at the registrar, where each start of the app and each new push token added one that was called and pushed to for weeks. A page that closes leaves it, so that a push can still find the phone.
-- A microphone or speaker that one call cannot change to is changed for none: calls that had changed go back, the choice for later calls stays, and the new microphone is closed.
-- An incoming call was declined by itself after ringing for 60 seconds, an ignored one included.
-- `destroy()` of a `SipTransport` used without a `Device` ends its calls and closes their media.
-- A call whose `To` has two colons or more is placed, where it stayed `connecting`.
-- `updateToken()` with a token that cannot be read raises `error` (31204), and the device goes on with the one it has. With the token it has already, it does nothing.
-- A signalling connection that looks open and is dead, as after a sleep or a change of network, is found out and opened again: within 5 seconds of the page waking, and within 40 otherwise. The device stayed `registered` and unreachable for up to ten minutes before.
-- The refusal of a token that was replaced meanwhile raises no `error`, and no longer cancels `tokenWillExpire` for the one in use.
-
 ## [0.2.0] - 2026-12-14
 
+The first version that places and takes calls.
+
 ### Added
 
-- `Device` and `Call`, with the states, events, methods and error codes of 's Voice SDK.
-- `SipTransport`: registration, calls in and out, DTMF, messages during a call and reconnection, over SIP on a secure WebSocket and WebRTC. The access token is the credential.
-- Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public warning names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
-- `device.audio`: the microphones and speakers there are, and which is used, during a call too.
+**Registration and signalling**
+
+- `SipTransport`: SIP on a secure WebSocket and WebRTC, made by `new Device(token, { sip: { domain } })`. The access token is the credential. `sip.server` is found from a `*.vml.voice.tel` domain, and has to be given for any other.
+- A signalling connection that drops is opened again with backoff: while the device is registered, during a call whether it is or not, and at once when the browser comes online or the page is shown.
+- One that looks open and is dead, as after a sleep or a change of network, is found out within 5 seconds of the page waking and within 40 otherwise (`sip.keepAliveIntervalMs`).
+- A registration that is refused or lost is announced and asked for again, unless the token has expired or was denied three times. `updateToken()` resumes it.
+- `updateToken()` with a token for another identity unregisters the old address and registers the new one, once the calls in progress are over. A token that cannot be read raises `error` (31204) and changes nothing.
+- The platform decides whether a token has expired, so a machine with a wrong clock can register.
+- A page that is closed ends its call and gives its registration up.
+
+**Calls**
+
+- Calls in and out with custom parameters, DTMF over RFC 4733 with SIP `INFO` as the fallback, messages both ways, mute, and caller verification.
+- Early media: the ringback or the announcement that a carrier sends before the answer is played, and `ringing(true)` announces it.
+- A call is kept through a dropped signalling connection, and its media is restored with an ICE restart. One that was ended meanwhile is ended on the platform too, once signalling is back.
+- Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
+- `device.audio`: the microphones and speakers there are, and which is used, during a call too. A change applies to every call in progress or to none.
+- Remote audio that the browser refuses to play raises a `PlaybackError`, which does not end the call, and is tried again on the next click or key.
+- `sip.codecPreferences`, `sip.iceServers` and `sip.iceGatheringTimeoutMs`.
+
+**Phones that are woken by push**
+
+- A push adapter (`sip.push`) for apps whose push plugin wakes them for a call, with `incomingPush`, `callEndedPush`, `wakeTimeout`, `handlePushNotification()` and `declinePushCall()` on `Device`.
+- One contact at the registrar for each phone, after a restart of the app and after a new push token. It stays when the app is closed, so that a push can find the phone.
+
+**The rest**
+
+- `NotSupportedError`, for a browser without a choice of speaker.
 - A log of each step of a registration and a call at `debug`, and of every SIP message at `trace`, without credentials.
-- A push adapter for apps that are woken for a call.
+- CommonJS type declarations beside the ESM ones, and source maps that carry their source.
 - A demo page: `npm run demo`.
-- The package: TypeScript source, ESM, CommonJS and type builds, Vitest, ESLint, and a continuous integration workflow.
 
 ### Changed
 
-- `sip.server` is optional for a `*.vml.voice.tel` domain: `new Device(token, { sip: { domain } })`. The address the README gave before did not exist.
-- Incoming calls use `X-VoiceML-From` for `call.parameters.From` when it names a valid client, so numeric identities such as `client:7501` remain distinct from phone numbers.
-- A `client:` call rejected with SIP 486 after 180 Ringing or 183 Session Progress now emits call-only `31000 UnknownError` before disconnect, matching  Voice SDK 2.19.1. Explicit platform codes still take precedence.
-- Node 20.19 is the lowest version supported, and continuous integration runs on 20.19, 22 and 24.
-- `InvalidStateError` and `InvalidArgumentError` are plain errors, as in 's SDK: no `code`, and no prefix on the message. `NotSupportedError` is new, for a browser without a choice of speaker.
-
-### Removed
-
-- The exports that were internals of the SIP transport: `TokenDigestAuthentication`, `installTokenAuthentication`, `SipTransportCall`, `SipCallMediaConfig`, `encodeParamHeaders`, `extractCustomParameters` and `createCodecModifier`.
-
-### Fixed
-
-- A call or a registration asked for after the connection dropped reconnects, where it failed with a 503 before.
-- `sendDigits()` plays every digit, and starts a pause when the digits before it have been played.
-- A hangup from the far side is answered.
-- Wake-ups, token updates and retries that overlap make one registration, and no error.
+- Node 20.19 is the lowest version supported for building and for Node-based hosts.
+- `sip.js` 0.21.2, exactly, is a peer dependency.
+- `InvalidStateError` and `InvalidArgumentError` are plain errors, as in 's SDK: no `code`, and no prefix on the message.
+- An event listener that throws stops neither the other listeners nor the SDK. The exception is reported as uncaught.
+- `ringing` is raised once for a call, and once more if early media begins after that.
 - A microphone that was refused (31401) or could not be opened (31402) is reported with `error` on the call, after `disconnect`, as in 's SDK.
-- A ringing call that has not been answered no longer stops another from being placed or taken.
-- Calls that are over are released by the device.
-- A call is kept through a dropped signalling connection, and its media is restored with an ICE restart.
-- The signalling connection is opened again during a call on a device that is not registered, or whose token has expired. Before, such a call was stranded.
-- A call ended while signalling is down is ended on the platform too, once signalling is back.
-- An ICE restart brings the audio back. On the platform it was accepted and then left the call silent.
-- `destroy()` gives the registration up before the connection closes.
-- A registration whose refresh is refused is announced and asked for again, and so is one that fails after `updateToken()`.
-- An event listener that throws no longer leaves a registration or a call half-changed. The exception is reported as uncaught.
-- A connection that drops while the device is registering raises one `error`, not two.
-- A call that cannot be placed raises `error` and `disconnect`, and a target with any character can be dialled.
+- `contentType` of a message is optional, and defaults to `application/json`.
+
+### For those who installed from `main` before this version
+
+- The exports that were internals are gone: `TokenDigestAuthentication`, `installTokenAuthentication`, `SipTransportCall`, `SipCallMediaConfig`, `encodeParamHeaders`, `extractCustomParameters`, `createCodecModifier`, `mapSipResponseError`, `PushWakeController`, `parsePushNotification` and the helpers for push contacts.
+- Quality warnings have 's public names: `network-quality-low-mos`, where it was `low-mos`.
+- `call.parameters` of an outgoing call has no `To` and `From`, as in 's SDK. The target is in `call.customParameters`.
+- An outgoing call is always addressed to the client's own domain. A `sip:` address given as `To` still reaches the application in the parameters.
+- `sip.domain` has to be a host name, `sip.server` a `wss://` address, and the options that are lengths of time positive numbers: `InvalidArgumentError` otherwise.
+
+## [0.1.0] - 2026-12-13
+
+The foundation, with no transport: `Device` and `Call` with the states, events, methods and error codes of 's Voice SDK, the `Transport` interface they work on, and the package with its ESM, CommonJS and type builds.
