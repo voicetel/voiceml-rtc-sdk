@@ -10,6 +10,9 @@ node_modules/
 coverage/
 .vitest/
 
+# Local run state (an interrupted voice-parity run leaves its overlay here)
+.voice-parity-*/
+
 # Operating system and editor
 .DS_Store
 .vscode/*
