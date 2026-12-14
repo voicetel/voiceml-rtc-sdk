@@ -643,8 +643,8 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     call.on('messageReceived', (m) => receivedEvents.push(m));
 
     await call.sendMessage({
-      content: { step: 'confirm' },
-      contentType: 'application/json',
+      content: 'confirm',
+      contentType: 'text/plain; charset="utf-8"',
       messageType: 'user-defined-message',
     });
 
@@ -652,7 +652,9 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     const outMsg = registrar.received.find((m) => !m.isResponse && m.method === 'MESSAGE');
     expect(outMsg).toBeDefined();
     const outPayload = JSON.parse(outMsg!.body) as Record<string, unknown>;
-    expect(outPayload.content).toEqual({ step: 'confirm' });
+    expect(outMsg!.headers['content-type']).toEqual(['application/json']);
+    expect(outPayload.contentType).toBe('text/plain; charset="utf-8"');
+    expect(outPayload.content).toBe('confirm');
     expect(typeof outPayload.voiceEventSid).toBe('string');
 
     registrar.sendRemoteMessage({
