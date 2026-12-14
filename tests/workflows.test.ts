@@ -5,12 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const directory = new URL('../.github/workflows/', import.meta.url);
-// Another open change holds this file (task #45). It is pinned, and this line
-// goes, once that change is merged (task #59).
-const notYet = ['live-register.yml'];
-const workflows = readdirSync(directory)
-  .filter((name) => !notYet.includes(name))
-  .map((name) => [name, readFileSync(new URL(name, directory), 'utf8')] as const);
+const workflows = readdirSync(directory).map((name) => [name, readFileSync(new URL(name, directory), 'utf8')] as const);
 const all = (source: string, pattern: RegExp) => [...source.matchAll(pattern)].map(([, value = '']) => value);
 
 describe.each(workflows)('%s', (_name, source) => {
@@ -30,5 +25,18 @@ describe.each(workflows)('%s', (_name, source) => {
 
   it('does not leave the token of the checkout in the working tree', () => {
     expect(all(source, /^\s*persist-credentials: (.+)$/gm)).toEqual(all(source, /uses: actions\/(checkout)@/g).map(() => 'false'));
+  });
+});
+
+describe('the credentials of the test account', () => {
+  const live = workflows.filter(([, source]) => /secrets\.TEST_/.test(source));
+
+  it('are read by the live checks alone', () => {
+    expect(live.map(([name]) => name).sort()).toEqual(['live-call.yml', 'live-pstn.yml', 'live-register.yml']);
+  });
+
+  it.each(live)('%s reads them in the environment that only main deploys to', (_name, source) => {
+    const jobs = all(source, /^ {4}(runs-on): /gm);
+    expect(all(source, /^ {4}environment: (.+)$/gm)).toEqual(jobs.map(() => 'live-testing'));
   });
 });
