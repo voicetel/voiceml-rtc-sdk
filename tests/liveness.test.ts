@@ -163,7 +163,7 @@ describe('a socket on which the platform stops answering', () => {
     const registering = device.register();
     page.raise('online');
     await tick(5_000);
-    await registering;
+    await expect(registering).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
     expect(device.state).toBe('unregistered');
     expect(events).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`]);
 

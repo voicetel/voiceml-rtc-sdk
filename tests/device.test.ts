@@ -275,11 +275,11 @@ describe('register()', () => {
     expect(events).toEqual(['registering', 'registered']);
   });
 
-  it('reports a failure with error, has the device unregistered by then, and resolves all the same', async () => {
+  it('reports a failure with error, has the device unregistered by then, and rejects, as  does', async () => {
     const { device, transport, events, args } = unregistered();
     transport.registerError = new Error('no route to the platform');
 
-    await expect(device.register()).resolves.toBeUndefined();
+    await expect(device.register()).rejects.toMatchObject({ code: 31000, message: 'UnknownError (31000): no route to the platform' });
 
     expect(device.state).toBe('unregistered');
     expect(transport.registered).toBe(false);
@@ -302,7 +302,7 @@ describe('register()', () => {
       void device.register();
     });
 
-    await device.register();
+    await expect(device.register()).rejects.toBeInstanceOf(VoiceMLError);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(seen).toEqual(['unregistered']);
@@ -314,7 +314,7 @@ describe('register()', () => {
     const refused = voiceMLError(31202, 'signature');
 
     transport.registerError = refused;
-    await device.register();
+    await expect(device.register()).rejects.toBe(refused);
 
     expect(args('error')).toEqual([refused]);
   });
@@ -347,11 +347,11 @@ describe('register()', () => {
 });
 
 describe('unregister()', () => {
-  it('reports a failure with error, and leaves the device registered', async () => {
+  it('reports a failure with error, rejects, and leaves the device registered', async () => {
     const { device, transport, events } = await registered();
     vi.spyOn(transport, 'unregister').mockRejectedValue(new Error('the platform did not answer'));
 
-    await expect(device.unregister()).resolves.toBeUndefined();
+    await expect(device.unregister()).rejects.toThrow('the platform did not answer');
 
     expect(device.state).toBe('registered');
     expect(events).toEqual(['error']);

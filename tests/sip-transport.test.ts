@@ -158,7 +158,7 @@ describe('SipTransport registration and token digest auth', () => {
     const errors: VoiceMLError[] = [];
     device.on('error', (err) => errors.push(err));
 
-    await device.register();
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
     expect(device.state).toBe('unregistered');
     expect(errors).toHaveLength(1);
     expect(errors[0].code).toBe(ErrorCode.AccessTokenExpired);

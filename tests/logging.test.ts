@@ -103,7 +103,7 @@ describe('what a device logs', () => {
   it('names a refusal with its SIP status, at the error level', async () => {
     const { device, registrar } = makeRig();
     registrar.script.registerReject = { status: 403, reason: 'Forbidden' };
-    await device.register();
+    await expect(device.register()).rejects.toThrow();
 
     logged(/error .*REGISTER refused.*SIP 403 Forbidden/);
   });
