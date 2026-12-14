@@ -61,7 +61,7 @@ export interface SipCallMediaConfig {
 
 /** A microphone that was opened for a call and is not in use yet. */
 export interface OpenedInput {
-  /** Sends it in place of the one in use, which is closed. */
+  /** Sends it in place of the one in use, which is closed. One that cannot be sent is closed instead. */
   use(): Promise<void>;
   /** Closes it. */
   discard(): void;
@@ -669,6 +669,20 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.endSession(this.session);
   }
 
+  /**
+   * Ends the call whatever its state, and lets go of all it holds: the
+   * transport is going away.
+   */
+  release(): void {
+    this.onTerminated = undefined;
+    if (!this.hasEnded()) {
+      this.disconnect();
+    }
+    this.cleanupMediaHandlers();
+    this.session?.sessionDescriptionHandler?.close();
+    this.removeAllListeners();
+  }
+
   // Tells the far side that the call is over. With signalling down the
   // request waits for it: sip.js would count one that cannot be sent as
   // sent, and the far side would hold the call until its media timed out.
@@ -954,7 +968,21 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         stream.getAudioTracks().forEach((track) => {
           track.enabled = !this.muted;
         });
-        await sdh.setLocalMediaStream?.(stream);
+        // sip.js closes the one in use once this one has taken its place.
+        try {
+          await sdh.setLocalMediaStream?.(stream);
+        } catch (error) {
+          discard();
+          if (this.hasEnded()) {
+            return;
+          }
+          throw error;
+        }
+        // A call that ended meanwhile closed what it had then.
+        if (this.hasEnded()) {
+          discard();
+          return;
+        }
         this.applyMuteToTracks();
         this.monitor.setStreams(sdh.localMediaStream, sdh.remoteMediaStream);
       },
@@ -964,7 +992,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Plays this call on a device. */
   async useOutput(deviceId: string): Promise<void> {
     if (this.audioElement && typeof this.audioElement.setSinkId === 'function') {
-      await this.audioElement.setSinkId(deviceId);
+      try {
+        await this.audioElement.setSinkId(deviceId);
+      } catch (error) {
+        if (!this.hasEnded()) {
+          throw error;
+        }
+      }
     }
   }
 

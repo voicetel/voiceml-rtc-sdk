@@ -35,6 +35,7 @@ import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { supportIceRestart } from './ice-restart.js';
 import { Liveness, WAKE_ANSWER_MS } from './liveness.js';
+import { PlaybackError } from './playback.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -693,24 +694,52 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   /**
    * Captures with these constraints from now on. Every call in progress
-   * opens the microphone before any changes over, so that one that cannot
-   * leaves them all as they were.
+   * opens the microphone before any changes over, and those that changed go
+   * back when another cannot: it is all of them or none.
    */
   async useInput(constraints: MediaTrackConstraints): Promise<void> {
-    const opened = await Promise.allSettled([...this.calls].map((call) => call.openInput(constraints)));
+    const calls = [...this.calls];
+    const opened = await Promise.allSettled(calls.map((call) => call.openInput(constraints)));
     const failed = opened.find((each) => each.status === 'rejected');
     if (failed) {
       opened.forEach((each) => each.status === 'fulfilled' && each.value.discard());
       throw asVoiceMLError(failed.reason, ErrorCode.MediaConnectionFailed);
     }
 
+    const changed = await Promise.allSettled(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
+    const stuck = changed.find((each) => each.status === 'rejected');
+    if (stuck) {
+      await Promise.all(calls.filter((_, i) => changed[i].status === 'fulfilled').map((call) => this.restoreInput(call)));
+      throw asVoiceMLError(stuck.reason, ErrorCode.MediaConnectionFailed);
+    }
+
     this.inputConstraints = constraints;
-    await Promise.all(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
   }
 
-  /** Plays calls on this device from now on. An empty string is the default one. */
+  // The microphone the call had is closed by now, so it is opened again.
+  private async restoreInput(call: SipTransportCall): Promise<void> {
+    try {
+      const previous = await call.openInput(this.inputConstraints);
+      await previous.use();
+    } catch (error) {
+      this.log.warn(`A call could not go back to its microphone: ${asVoiceMLError(error).message}`);
+    }
+  }
+
+  /**
+   * Plays calls on this device from now on: all of those in progress or
+   * none, and later ones. An empty string is the default one.
+   */
   async useOutput(deviceId: string): Promise<void> {
-    await Promise.all([...this.calls].map((call) => call.useOutput(deviceId)));
+    const calls = [...this.calls];
+    const changed = await Promise.allSettled(calls.map((call) => call.useOutput(deviceId)));
+    const stuck = changed.find((each) => each.status === 'rejected');
+    if (stuck) {
+      const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
+      await Promise.allSettled(moved.map((call) => call.useOutput(this.outputDeviceId)));
+      throw new PlaybackError('Could not select the audio output.', stuck.reason);
+    }
+
     this.outputDeviceId = deviceId;
   }
 
@@ -738,7 +767,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.destroyed = true;
     this.pushController?.destroy();
     for (const call of this.calls) {
-      call.onTerminated = undefined;
+      call.release();
     }
     this.calls.clear();
     this.unsent = [];
