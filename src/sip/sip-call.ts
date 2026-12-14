@@ -321,6 +321,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.monitor.on('volume', (input, output) => this.emit('volume', input, output));
     this.monitor.on('warning', (name, data) => this.emit('warning', name, data));
     this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name));
+    this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
 
   /**
