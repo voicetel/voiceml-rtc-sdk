@@ -30,8 +30,9 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `registered` | `unregister()` succeeds | `unregistered` | `unregistered` | resolves |
 | `registered` | `unregister()` fails | unchanged | `error(err)` | rejects |
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
-| `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` early setup succeeds (idle) | unchanged | none before return | resolves `Call` (`OUTGOING`, `connecting`) after initial input, connection and INVITE setup |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` early input / connection / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string. Nothing at all for the token in use |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)` | returns; the token, the identity and the expiry notice stay |
@@ -56,19 +57,27 @@ call silently ignores pending invitations. Accepting an invitation makes the
 device busy before media opens and disconnects any previous active call.
 Busy devices ignore new invitations by default so other registrations can answer.
 
+The promise boundary is deliberate: an invalid target, an unreadable token, an
+initial microphone or socket failure, and a failure to create/send the initial
+INVITE reject `connect()` before a public `Call` exists. Once the INVITE is
+sent, ringing, refusal, answer and hangup remain Call events. If an in-process
+registrar answers in the same microtask sequence, the SIP transport holds those
+events until the caller has had its opportunity to attach listeners. Destroying
+the device during setup releases a late transport result without exposing it.
+
 ## Call
 
 States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`.
 
 - Incoming calls start in `pending` (`direction: "INCOMING"`).
 - Outgoing calls start in `connecting` (`direction: "OUTGOING"`).
-- A `closed` call is terminal: no further state changes or events are emitted, but for the `error` that follows the `disconnect` of a call whose microphone could not be used.
+- A `closed` call is terminal: no further state changes or events are emitted, but for the `error` that follows the `disconnect` of an incoming call whose microphone could not be used.
 
 | Current state | Action / trigger | Next state | Events emitted | Notes |
 | --- | --- | --- | --- | --- |
 | `pending` | `accept()` | `connecting` | none (awaits media) | `accept(call)` emits once media opens |
-| `pending` | `accept()` media failure | `closed` | `error(err)`, `disconnect(call)` | also raised on the device, with the call |
-| `connecting` | microphone refused (`31401`) or not opened (`31402`) | `closed` | `disconnect(call)`, `error(err)` | either direction; on the call alone, as 's SDK does |
+| `pending` | `accept()` microphone refused (`31401`) or not opened (`31402`) | `closed` | `disconnect(call)`, `error(err)` | on the call alone; the device has already forgotten it |
+| `pending` | `accept()` other media failure | `closed` | `error(err)`, `disconnect(call)` | also raised on the device, with the call |
 | `pending` | `reject()` | `closed` | `reject` | notifies caller |
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |

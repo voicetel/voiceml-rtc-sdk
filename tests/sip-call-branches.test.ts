@@ -145,10 +145,12 @@ describe('SipTransportCall uncovered branches', () => {
     expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
   });
 
-  it('cancels setup cleanly when an outgoing call disconnects before the Inviter is started', async () => {
+  it('cancels setup cleanly when an outgoing call disconnects before the answer', async () => {
     const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
 
-    // Unregistered device: connect() starts async UA connection before startOutgoing().
+    // connect() resolves once the initial INVITE has been sent. Cancelling
+    // before an answer is a post-setup event, not an early rejection.
     const call = await device.connect({ params: { To: '+18005550123' } });
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => errors.push(err));
@@ -158,7 +160,7 @@ describe('SipTransportCall uncovered branches', () => {
 
     expect(call.status()).toBe('closed');
     expect(errors).toHaveLength(0);
-    expect(registrar.received.some((m) => !m.isResponse && m.method === 'INVITE')).toBe(false);
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'CANCEL')).toBe(true);
   });
 
   it('maps generic media setup errors on incoming accept to MediaConnectionFailed (53405)', async () => {
