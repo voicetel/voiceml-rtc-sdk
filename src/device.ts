@@ -201,15 +201,15 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   /**
-   * The token the device connects with.
+   * The token the device was given last, and connects with.
    */
   get token(): string {
     return this.tokenValue;
   }
 
   /**
-   * The identity the token grants: who the device is. Null until the
-   * device has registered.
+   * The identity the device registered as, which its token grants. Null
+   * until the device has registered.
    */
   get identity(): string | null {
     return this.identityValue;
@@ -268,8 +268,11 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     // A transport that resolves without having reported the registration
-    // has still registered: its promise is the contract.
-    this.onRegistered();
+    // has still registered: its promise is the contract. One that reported it
+    // may have lost it again by now.
+    if (this.inState('registering')) {
+      this.onRegistered();
+    }
   }
 
   /**
@@ -367,7 +370,13 @@ export class Device extends Emitter<DeviceEvents> {
 
   /**
    * Replaces the token, for one about to expire. Do it before or after a
-   * call rather than during one: the change can cost a moment of audio.
+   * call rather than during one: the change can cost a moment of audio. The
+   * token the device has already changes nothing.
+   *
+   * A token that cannot be read raises `error`, and the device goes on with
+   * the one it has. One for another identity makes the device that one: a
+   * registered device is unregistered and registered anew, once its calls
+   * are over.
    *
    * Throws if the device is destroyed, or the token is not a string.
    */
@@ -380,13 +389,21 @@ export class Device extends Emitter<DeviceEvents> {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
 
+    const previous = this.tokenValue;
+    if (token === previous) {
+      return;
+    }
+
     this.tokenValue = token;
-    this.transport.updateToken(token);
+    try {
+      this.transport.updateToken(token);
+    } catch (error) {
+      this.tokenValue = previous;
+      this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid));
+      return;
+    }
 
     this.startExpiryTimer();
-    if (this.stateValue === 'registered') {
-      this.identityValue = this.identityOf(token);
-    }
   }
 
   /**
@@ -478,7 +495,7 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    this.identityValue = this.identityOf(this.tokenValue);
+    this.identityValue = this.transport.identity ?? this.identityOf(this.tokenValue);
     this.setState('registered');
   }
 
