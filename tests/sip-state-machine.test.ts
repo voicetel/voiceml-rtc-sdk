@@ -159,12 +159,12 @@ describe('Device state machine on the wire', () => {
       expect(registrar.connectCount).toBe(1);
     });
 
-    it('from unregistered, refused: back to unregistered with error(31205); the promise resolves', async () => {
+    it('from unregistered, refused: back to unregistered with error(31205); the promise rejects', async () => {
       const { device, registrar } = track(makeRig());
       registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
       const events = recordDevice(device);
 
-      await expect(device.register()).resolves.toBeUndefined();
+      await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
 
       expect(events).toEqual(['registering', 'unregistered', `error:${ErrorCode.AccessTokenExpired}`]);
       expect(device.state).toBe('unregistered');
@@ -238,13 +238,13 @@ describe('Device state machine on the wire', () => {
       expect(releasesOf(registrar)).toHaveLength(2);
     });
 
-    it('from registered, refused: error, and the device stays registered; the promise resolves', async () => {
+    it('from registered, refused: error, the device stays registered, and the promise rejects', async () => {
       const { device, registrar } = track(makeRig());
       const events = recordDevice(device);
       await registered(device, events);
 
       registrar.script.registerReject = { status: 500, reason: 'Server Internal Error' };
-      await expect(device.unregister()).resolves.toBeUndefined();
+      await expect(device.unregister()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
 
       expect(device.state).toBe('registered');
       expect(events).toEqual(['registering', 'registered', `error:${ErrorCode.SignalingConnectionError}`]);

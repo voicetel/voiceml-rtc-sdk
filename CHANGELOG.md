@@ -4,6 +4,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
+
 ## [0.2.0] - 2026-12-14
 
 The first version that places and takes calls.

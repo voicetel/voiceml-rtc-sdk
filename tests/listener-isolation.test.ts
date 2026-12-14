@@ -144,7 +144,7 @@ describe('a listener that throws', () => {
     device.on('unregistered', thrower('unregistered'));
     device.on('error', (error) => codes.push(error.code));
 
-    await device.register();
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
 
     expect(device.state).toBe('unregistered');
     expect(codes).toHaveLength(1);

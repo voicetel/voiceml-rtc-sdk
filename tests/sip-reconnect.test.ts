@@ -111,7 +111,7 @@ describe('register() after the socket dropped', () => {
     await flush();
     errors.length = 0;
 
-    await device.register();
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
     expect(device.state).toBe('unregistered');
     expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
 
@@ -236,7 +236,7 @@ describe('requests that overlap', () => {
       registrar.script.registerReject = undefined;
     });
     release();
-    await registering;
+    await expect(registering).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
     await flush(200);
 
     expect(device.state).toBe('registered');
@@ -424,7 +424,7 @@ describe('an answer sip.js keeps to itself', () => {
     await flush();
     const restore = rewriteAnswers(registrar, (raw) => (/CSeq: \d+ REGISTER/.test(raw) ? rewrite(raw) : raw));
 
-    await device.register();
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
     expect(device.state).toBe('unregistered');
     expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
 
