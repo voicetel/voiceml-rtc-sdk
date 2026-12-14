@@ -44,7 +44,7 @@ jobs:
       - name: Test with coverage thresholds
         run: npm test -- --coverage
       - name: Test offline RTC comparisons and inbound routing
-        run: node --test scripts/rtc-parity/compare.test.mjs scripts/live-inbound.test.mjs
+        run: node --test scripts/*.test.mjs scripts/rtc-parity/*.test.mjs
       - name: Test the built package
         run: npx vitest run tests/package.test.ts
       - name: The package packs only what a consumer needs
