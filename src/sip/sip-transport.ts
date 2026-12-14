@@ -53,6 +53,11 @@ const DEFAULT_RECONNECT_MAX_MS = 30_000;
 /** How long destroy() waits for the registrar to let the registration go. */
 const UNREGISTER_DEADLINE_MS = 1_500;
 const DEFAULT_DTMF_PAUSE_MS = 500;
+/**
+ * How long a hangup is kept for signalling to come back. After that the
+ * platform has ended the call for want of media.
+ */
+const UNSENT_LIFETIME_MS = 60_000;
 const DEFAULT_OUTGOING_TARGET = 'client';
 
 /**
@@ -235,6 +240,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
   private readonly pushController: PushWakeController | undefined;
   private readonly calls = new Set<SipTransportCall>();
+  /** What calls could not send while signalling was down, oldest first. */
+  private unsent: Array<{ send: () => void; until: number }> = [];
 
   // Silent until a Device gives its own.
   private log = new Logger('SipTransport', 'silent');
@@ -414,9 +421,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
+    this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
     const wasRetrying = this.reconnectTimer !== undefined;
     this.clearReconnectTimer();
-    this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
     this.wantRegistered = true;
 
     try {
@@ -442,6 +449,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.wantRegistered = false;
     this.reregisterQueued = false;
     this.clearReconnectTimer();
+    // A call may still need the socket.
+    this.scheduleReconnect();
 
     // sip.js refuses a second REGISTER while one is unanswered.
     await this.registerPromise?.catch(() => undefined);
@@ -510,6 +519,28 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     };
   }
 
+  private whenConnected(send: () => void): boolean {
+    if (this.userAgent?.isConnected()) {
+      send();
+      return true;
+    }
+
+    if (!this.destroyed) {
+      this.unsent.push({ send, until: Date.now() + UNSENT_LIFETIME_MS });
+      this.scheduleReconnect();
+    }
+    return false;
+  }
+
+  private sendUnsent(): void {
+    const now = Date.now();
+    for (const { send, until } of this.unsent.splice(0)) {
+      if (until > now) {
+        send();
+      }
+    }
+  }
+
   private sdhOptions(): SessionDescriptionHandlerOptions {
     const audio = Object.keys(this.inputConstraints).length > 0 ? { ...this.inputConstraints } : true;
     return { constraints: { audio, video: false } } as SessionDescriptionHandlerOptions;
@@ -543,6 +574,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     call.onTerminated = () => {
       this.calls.delete(call);
     };
+    call.whenConnected = (send) => this.whenConnected(send);
   }
 
   private restartCalls(): void {
@@ -562,6 +594,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       call.onTerminated = undefined;
     }
     this.calls.clear();
+    this.unsent = [];
     this.wantRegistered = false;
     this.registered = false;
     this.clearReconnectTimer();
@@ -604,7 +637,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * (same path as browser `online` or wake from sleep).
    */
   reconnectNow(): void {
-    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.registerPromise) {
+    if (!this.needsSocket() || this.registerPromise) {
       return;
     }
 
@@ -678,10 +711,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const ua = this.userAgent!;
-    if (ua.isConnected()) {
-      return;
+    if (!ua.isConnected()) {
+      await this.openSocket(sip, ua);
     }
+  }
 
+  private async openSocket(sip: SipModule, ua: UserAgent): Promise<void> {
     const restartCalls = ua.state === sip.UserAgentState.Started && this.calls.size > 0;
     if (!this.startPromise) {
       // start() connects only a user agent that is not started yet. On one
@@ -700,7 +735,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     await this.startPromise;
-    if (restartCalls && ua.isConnected()) {
+    if (!ua.isConnected()) {
+      return;
+    }
+
+    this.sendUnsent();
+    if (restartCalls) {
       this.restartCalls();
     }
   }
@@ -996,9 +1036,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.emit('error', voiceMLError(ErrorCode.SignalingConnectionClosed, error.message, error));
     }
 
-    if (this.wantRegistered) {
-      this.scheduleReconnect();
-    }
+    this.scheduleReconnect();
   }
 
   private onIncomingInvite(invitation: Invitation): void {
@@ -1020,8 +1058,28 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.emit('incoming', call);
   }
 
+  /** Whether a REGISTER is wanted, with a token worth sending. */
+  private canRegister(): boolean {
+    return this.wantRegistered && !this.registrationPolicy.paused;
+  }
+
+  /** Whether a call needs the socket, registered or not: one in progress, or one whose hangup is unsent. */
+  private callsNeedSocket(): boolean {
+    const now = Date.now();
+    return this.calls.size > 0 || this.unsent.some(({ until }) => until > now);
+  }
+
+  /** Whether there is something for a reconnect to do. */
+  private needsSocket(): boolean {
+    if (this.destroyed || !this.userAgent) {
+      return false;
+    }
+
+    return this.canRegister() || (!this.userAgent.isConnected() && this.callsNeedSocket());
+  }
+
   private scheduleReconnect(): void {
-    if (this.destroyed || !this.wantRegistered || this.registrationPolicy.paused || this.reconnectTimer !== undefined) {
+    if (this.reconnectTimer !== undefined || !this.needsSocket()) {
       return;
     }
 
@@ -1040,16 +1098,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private async attemptReconnect(): Promise<void> {
     // One attempt at a time. Its failure is reported once and schedules the
     // next, whoever else asked for it.
-    if (this.destroyed || !this.wantRegistered || !this.userAgent || this.reconnecting || this.registrationPolicy.paused) {
+    if (this.reconnecting || !this.needsSocket()) {
       return;
     }
 
     this.reconnecting = true;
     try {
-      this.registrationPolicy.check(this.token);
+      // A call needs the socket whatever the token is worth.
+      if (!this.callsNeedSocket()) {
+        this.registrationPolicy.check(this.token);
+      }
       await this.ensureConnected();
-      if (!this.destroyed && this.wantRegistered) {
+      if (!this.destroyed && this.canRegister()) {
         await this.sendRegister();
+      } else {
+        this.reconnectDelayMs = this.reconnectMinMs;
       }
     } catch (error) {
       this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
@@ -1068,7 +1131,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private attachBrowserListeners(): void {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !this.onWindowOnline) {
       this.onWindowOnline = () => {
-        if (this.wantRegistered && this.userAgent && !this.userAgent.isConnected()) {
+        if (this.userAgent && !this.userAgent.isConnected()) {
           this.reconnectNow();
         }
       };
@@ -1081,12 +1144,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       !this.onVisibilityChange
     ) {
       this.onVisibilityChange = () => {
-        if (
-          document.visibilityState === 'visible' &&
-          this.wantRegistered &&
-          this.userAgent &&
-          (!this.userAgent.isConnected() || !this.registered)
-        ) {
+        if (document.visibilityState === 'visible' && (!this.userAgent?.isConnected() || !this.registered)) {
           this.reconnectNow();
         }
       };

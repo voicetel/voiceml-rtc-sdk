@@ -1,0 +1,299 @@
+// A call whose signalling connection drops: the socket is opened again for
+// it, registered or not, and what it could not send meanwhile is sent then.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SessionDescriptionHandlerFactory } from 'sip.js';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
+import { ErrorCode } from '../src/errors.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
+import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+const DOMAIN = 'client.vml.voice.tel';
+const TARGET = { params: { To: '+15555550100' } };
+const devices: Device[] = [];
+
+/** A token that is good for this long. */
+const tokenFor = (seconds: number): string => tokenExpiringAt(Math.floor(Date.now() / 1000) + seconds, 'alice');
+
+function makeRig(token = tokenFor(3600)) {
+  vi.useFakeTimers();
+  const registrar = new FakeRegistrar(DOMAIN);
+  const restarts: string[] = [];
+  const factory = registrar.sdhFactory();
+  const recording: SessionDescriptionHandlerFactory = (session, options) => {
+    const sdh = factory(session, options);
+    const getDescription = sdh.getDescription.bind(sdh);
+    sdh.getDescription = (wanted, modifiers) => {
+      if ((wanted as { offerOptions?: RTCOfferOptions } | undefined)?.offerOptions?.iceRestart) {
+        restarts.push(session.id);
+      }
+      return getDescription(wanted, modifiers);
+    };
+    return sdh;
+  };
+  const transport = new SipTransport({
+    domain: DOMAIN,
+    reconnectMinMs: 1_000,
+    reconnectMaxMs: 4_000,
+    reconnectJitter: false,
+    transportConstructor: registrar.transportConstructor(),
+    sessionDescriptionHandlerFactory: recording,
+  });
+  const device = new Device(token, { transport, logLevel: 'silent' });
+  const codes: number[] = [];
+  device.on('error', (error) => codes.push(error.code));
+  devices.push(device);
+
+  return { registrar, transport, device, codes, restarts };
+}
+
+const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+
+/** The requests of this method the registrar was sent. */
+const requests = (registrar: FakeRegistrar, method: string) =>
+  registrar.received.filter((message) => !message.isResponse && message.method === method);
+
+async function place(device: Device, status: string): Promise<Call> {
+  const call = await device.connect(TARGET);
+  await tick();
+  expect(call.status()).toBe(status);
+  return call;
+}
+
+async function takeCall(device: Device, registrar: FakeRegistrar): Promise<Call> {
+  const arrived = new Promise<Call>((resolve) => device.once('incoming', resolve));
+  registrar.sendIncomingInvite();
+  return arrived;
+}
+
+afterEach(() => {
+  for (const device of devices.splice(0)) {
+    device.destroy();
+  }
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('a call on a device that never registered', () => {
+  it('has the socket opened again, its media restarted, and its hangup delivered', async () => {
+    const { device, registrar, restarts, codes } = makeRig();
+    const call = await place(device, 'open');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
+
+    registrar.dropConnection();
+    await tick(999);
+    expect(registrar.connectCount).toBe(1);
+    await tick(1);
+
+    expect(registrar.connectCount).toBe(2);
+    expect(restarts).toHaveLength(1);
+    expect(call.status()).toBe('open');
+    expect(codes).toEqual([ErrorCode.SignalingConnectionClosed]);
+
+    call.disconnect();
+    await tick();
+    expect(requests(registrar, 'BYE')).toHaveLength(1);
+    expect(requests(registrar, 'REGISTER')).toEqual([]);
+    expect(device.state).toBe('unregistered');
+  });
+
+  it('has it tried with backoff while the call lasts, and no longer', async () => {
+    const { device, registrar } = makeRig();
+    const call = await place(device, 'open');
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.dropConnection();
+
+    await tick(1_000 + 2_000 + 4_000);
+    expect(registrar.connectCount).toBe(4);
+
+    // The hangup is worth a connection for a minute.
+    call.disconnect();
+    await tick(64_000);
+    const attempts = registrar.connectCount;
+    expect(attempts).toBeGreaterThan(4);
+    await tick(600_000);
+    expect(registrar.connectCount).toBe(attempts);
+
+    registrar.script.connectError = undefined;
+    await place(device, 'open');
+    expect(requests(registrar, 'BYE')).toEqual([]);
+  });
+
+  it('has it opened at once when the browser is online again', async () => {
+    const listeners = new Map<string, () => void>();
+    vi.stubGlobal('window', {
+      addEventListener: (event: string, listener: () => void) => listeners.set(event, listener),
+      removeEventListener: () => undefined,
+    });
+    const { device, registrar } = makeRig();
+    await place(device, 'open');
+    registrar.dropConnection();
+    await tick();
+
+    listeners.get('online')!();
+    await tick();
+
+    expect(registrar.connectCount).toBe(2);
+  });
+
+  it('leaves the socket closed when no call is up', async () => {
+    const { device, registrar } = makeRig();
+    const call = await place(device, 'open');
+    call.disconnect();
+    await tick();
+
+    registrar.dropConnection();
+    await tick(600_000);
+
+    expect(registrar.connectCount).toBe(1);
+  });
+});
+
+describe('a call on a device whose token has expired', () => {
+  it('has the socket opened again without a REGISTER, and the expiry reported once', async () => {
+    const { device, registrar, codes, restarts } = makeRig(tokenFor(60));
+    await device.register();
+    const call = await place(device, 'open');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
+    await tick(61_000);
+    registrar.received.length = 0;
+
+    registrar.dropConnection();
+    await tick(1_000);
+
+    expect(registrar.connectCount).toBe(2);
+    expect(restarts).toHaveLength(1);
+    expect(call.status()).toBe('open');
+    expect(requests(registrar, 'REGISTER')).toEqual([]);
+    expect(codes).toEqual([ErrorCode.SignalingConnectionClosed, ErrorCode.AccessTokenExpiredVoice]);
+
+    registrar.dropConnection();
+    await tick(2_000);
+    expect(registrar.connectCount).toBe(3);
+    expect(codes).toHaveLength(3);
+  });
+});
+
+describe('a call ended while signalling is down', () => {
+  it('is over at once, and its BYE is sent when signalling is back', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await place(device, 'open');
+    const disconnected = vi.fn();
+    call.on('disconnect', disconnected);
+    registrar.dropConnection();
+    await tick();
+
+    call.disconnect();
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    expect(call.status()).toBe('closed');
+    expect(device.isBusy).toBe(false);
+    // The microphone is let go of with the call, not with the BYE.
+    expect(registrar.sdhs[0].closed).toBe(true);
+    expect(requests(registrar, 'BYE')).toEqual([]);
+
+    await tick(1_000);
+    expect(device.state).toBe('registered');
+    const [bye] = requests(registrar, 'BYE');
+    expect(headerOf(bye, 'call-id')).toBe(headerOf(requests(registrar, 'INVITE')[0], 'call-id'));
+    expect(requests(registrar, 'BYE')).toHaveLength(1);
+  });
+
+  it('has its CANCEL sent when it was still ringing', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    const call = await place(device, 'ringing');
+    registrar.dropConnection();
+    await tick();
+
+    call.disconnect();
+    expect(call.status()).toBe('closed');
+    await tick(1_000);
+
+    expect(requests(registrar, 'CANCEL')).toHaveLength(1);
+    expect(requests(registrar, 'BYE')).toEqual([]);
+  });
+
+  it('has its BYE sent when it was an incoming one', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await takeCall(device, registrar);
+    call.accept();
+    await tick();
+    expect(call.status()).toBe('open');
+    registrar.dropConnection();
+    await tick();
+
+    call.disconnect();
+    await tick(1_000);
+
+    expect(requests(registrar, 'BYE')).toHaveLength(1);
+  });
+
+  it('has its refusal sent when it was not answered', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await takeCall(device, registrar);
+    registrar.dropConnection();
+    await tick();
+
+    call.reject();
+    expect(registrar.received.some((message) => message.statusCode === 486)).toBe(false);
+    await tick(1_000);
+
+    expect(registrar.received.filter((message) => message.statusCode === 486)).toHaveLength(1);
+  });
+
+  it('sends its BYE before the call placed next', async () => {
+    const { device, registrar } = makeRig();
+    const call = await place(device, 'open');
+    registrar.dropConnection();
+    await tick();
+    call.disconnect();
+    registrar.received.length = 0;
+
+    await place(device, 'open');
+
+    const order = registrar.received.filter((message) => !message.isResponse).map((message) => message.method);
+    expect(order.indexOf('BYE')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('BYE')).toBeLessThan(order.indexOf('INVITE'));
+  });
+});
+
+describe('media that fails while signalling is down', () => {
+  it('is restarted when the socket is back, and the call goes on', async () => {
+    const { device, registrar, restarts } = makeRig();
+    const call = await place(device, 'open');
+    const ice = registrar.sdhs[0].fakePeerConnection;
+    const errors = vi.fn();
+    call.on('error', errors);
+
+    registrar.dropConnection();
+    ice.setIceConnectionState('failed');
+    await tick(999);
+    expect(call.status()).toBe('reconnecting');
+    expect(restarts).toEqual([]);
+
+    await tick(1);
+    expect(restarts).toHaveLength(1);
+    ice.setIceConnectionState('connected');
+    expect(call.status()).toBe('open');
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('ends the call at the deadline when the socket does not come back', async () => {
+    const { device, registrar } = makeRig();
+    const call = await place(device, 'open');
+    registrar.script.connectError = new Error('network unreachable');
+
+    registrar.dropConnection();
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
+    await tick(9_999);
+    expect(call.status()).toBe('reconnecting');
+    await tick(1);
+
+    expect(call.status()).toBe('closed');
+  });
+});
