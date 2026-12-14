@@ -4,6 +4,7 @@
 import type { Invitation, Inviter } from 'sip.js' with { 'resolution-mode': 'import' };
 import type { Logger } from '../logger.js';
 import type { TransportCall } from '../transport.js';
+import { PlaybackError } from './playback.js';
 
 /** Logs what happens to a call from its session on. */
 export function logCall(log: Logger, call: TransportCall, session: Invitation | Inviter, direction: 'incoming' | 'outgoing'): void {
@@ -38,7 +39,11 @@ export function logCall(log: Logger, call: TransportCall, session: Invitation | 
 
   call.on('ringing', (hasEarlyMedia) => log.debug(`${name()}: ringing${hasEarlyMedia ? ' with early media' : ''}`));
   call.on('open', () => log.info(`${name()}: open, codec ${call.codec ?? 'unknown'}`));
-  call.on('error', (error) => log.error(`${name()}: ${error.message}`));
+  call.on('error', (error) => {
+    const message = `${name()}: ${error.message}`;
+    if (error instanceof PlaybackError) log.warn(message);
+    else log.error(message);
+  });
   call.on('reconnecting', (error) => log.warn(`${name()}: media lost, ${error.message}`));
   call.on('reconnected', () => log.info(`${name()}: media restored`));
   call.on('closed', (end) => {

@@ -3,7 +3,7 @@
 // The token is read from its field when it is used. It is not stored and
 // not logged.
 
-import { Device } from '@voicetel/voiceml-rtc-sdk';
+import { Device, isVoiceMLError } from '@voicetel/voiceml-rtc-sdk';
 
 const $ = (id) => document.getElementById(id);
 
@@ -14,6 +14,13 @@ function log(message) {
   const time = new Date().toISOString().slice(11, 23);
   $('log').textContent += `${time}  ${message}\n`;
   $('log').scrollTop = $('log').scrollHeight;
+}
+
+// An error's message can quote what the platform sent, which the SDK's log
+// redacts and this page would not. So the page shows the code and the SDK's
+// own words for it.
+function describe(error) {
+  return isVoiceMLError(error) ? `${error.code} ${error.name}: ${error.description}` : error.message;
 }
 
 function render() {
@@ -34,7 +41,7 @@ function createDevice() {
     });
   }
   created.on('error', (error) => {
-    log(`device error ${error.message}`);
+    log(`device error ${describe(error)}`);
     render();
   });
   created.on('incoming', (incoming) => {
@@ -63,7 +70,7 @@ function watch(next) {
     });
   }
   next.on('error', (error) => {
-    log(`call error ${error.message}`);
+    log(`call error ${describe(error)}`);
     render();
   });
   render();
@@ -87,7 +94,7 @@ for (const [id, action] of Object.entries(actions)) {
     try {
       await action();
     } catch (error) {
-      log(`${id} refused: ${error.message}`);
+      log(`${id} refused: ${describe(error)}`);
     }
     render();
   });

@@ -4,6 +4,33 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `sip.iceGatheringTimeoutMs`: how long a call waits for its ICE candidates. The default is 2 seconds, where it was sip.js's 5.
+- The audio of a `183 Session Progress` is played: the ringback, or an announcement, where there was silence until the answer. `ringing(true)` announces it.
+- `sip.keepAliveIntervalMs`: how often the platform is asked whether the signalling connection still works, every 30 seconds by default.
+
+### Changed
+
+- `updateToken()` with a token for another identity unregisters the old address and registers the new one, once the calls in progress are over. Before, the device reported the new identity and stayed registered as the old one.
+- A token that is past its expiry by the local clock is offered to the platform, which decides. A machine with a wrong clock could not register before.
+- `sip.domain` has to be a host name, and the options that are lengths of time have to be positive numbers: `InvalidArgumentError` otherwise.
+
+- An outgoing call is always addressed to the client's own domain. A `sip:` address given as `To` still reaches the application in the parameters. Before, the call went to that address, which the platform's edge refuses and can block the caller's network for.
+- `ringing` is raised once for a call, and once more if early media begins after that, where every `180` and `183` raised it.
+- A `MESSAGE`, an `INFO` and an `INVITE` without any answer fail after 10 seconds (53000), where it took 32.
+- A version of `sip.js` without the internals this package goes by is refused with an error that names them.
+
+### Fixed
+
+- A microphone or speaker that one call cannot change to is changed for none: calls that had changed go back, the choice for later calls stays, and the new microphone is closed.
+- An incoming call was declined by itself after ringing for 60 seconds, an ignored one included.
+- `destroy()` of a `SipTransport` used without a `Device` ends its calls and closes their media.
+- A call whose `To` has two colons or more is placed, where it stayed `connecting`.
+- `updateToken()` with a token that cannot be read raises `error` (31204), and the device goes on with the one it has. With the token it has already, it does nothing.
+- A signalling connection that looks open and is dead, as after a sleep or a change of network, is found out and opened again: within 5 seconds of the page waking, and within 40 otherwise. The device stayed `registered` and unreachable for up to ten minutes before.
+- The refusal of a token that was replaced meanwhile raises no `error`, and no longer cancels `tokenWillExpire` for the one in use.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

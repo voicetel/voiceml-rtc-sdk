@@ -220,6 +220,39 @@ describe('SipTransportCall uncovered branches', () => {
     );
   });
 
+  it.each([false, true])('reports blocked playback and retries only while connected (ended: %s)', async (ended) => {
+    const blocked = new DOMException('Gesture required', 'NotAllowedError');
+    const play = vi.fn().mockRejectedValueOnce(blocked).mockResolvedValue(undefined);
+    const page = Object.assign(new EventTarget(), { createElement: () => ({ play }) });
+    vi.stubGlobal('document', page);
+    const { device } = makeRig();
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    const errors: VoiceMLError[] = [];
+    call.on('error', (error) => errors.push(error));
+    await waitForOpen(call);
+    expect(errors).toMatchObject([{ name: 'PlaybackError', originalError: blocked }]);
+    if (ended) call.disconnect();
+    page.dispatchEvent(new Event('click'));
+    page.dispatchEvent(new Event('keydown'));
+    expect(play).toHaveBeenCalledTimes(ended ? 1 : 2);
+  });
+
+  it('reports an unavailable output device without ending the call', async () => {
+    const missing = new DOMException('Unavailable', 'NotFoundError');
+    const setSinkId = vi.fn().mockRejectedValue(missing);
+    const play = vi.fn();
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { createElement: () => ({ play, setSinkId }) }));
+    const { device, transport } = makeRig();
+    await transport.useOutput('headset');
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    const errors: VoiceMLError[] = [];
+    call.on('error', (error) => errors.push(error));
+    await waitForOpen(call);
+    expect(setSinkId).toHaveBeenCalledWith('headset');
+    expect(errors).toMatchObject([{ name: 'PlaybackError', originalError: missing }]);
+    expect(play).toHaveBeenCalledOnce();
+  });
+
   it('creates, emits, and tears down a remote audio element when document is available', async () => {
     const play = vi.fn(() => Promise.resolve());
     const pause = vi.fn();
