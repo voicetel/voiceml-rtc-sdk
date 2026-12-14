@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - `Device` and `Call`, with the states, events, methods and error codes of 's Voice SDK.
@@ -37,7 +39,11 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - A ringing call that has not been answered no longer stops another from being placed or taken.
 - Calls that are over are released by the device.
 - A call is kept through a dropped signalling connection, and its media is restored with an ICE restart.
+- The signalling connection is opened again during a call on a device that is not registered, or whose token has expired. Before, such a call was stranded.
+- A call ended while signalling is down is ended on the platform too, once signalling is back.
 - An ICE restart brings the audio back. On the platform it was accepted and then left the call silent.
 - `destroy()` gives the registration up before the connection closes.
-- A registration whose refresh is refused is announced and asked for again.
+- A registration whose refresh is refused is announced and asked for again, and so is one that fails after `updateToken()`.
+- An event listener that throws no longer leaves a registration or a call half-changed. The exception is reported as uncaught.
+- A connection that drops while the device is registering raises one `error`, not two.
 - A call that cannot be placed raises `error` and `disconnect`, and a target with any character can be dialled.

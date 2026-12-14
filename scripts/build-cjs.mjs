@@ -1,4 +1,4 @@
-// Compile the CommonJS build into dist/cjs.
+// Compile the CommonJS build, code and declarations, into dist/cjs.
 //
 // tsc decides what "Node16" module output means from the nearest package.json
 // above each SOURCE file: under a package whose "type" is "module" it emits
@@ -7,106 +7,95 @@
 // of src/ placed in a throwaway directory that carries a "type": "commonjs"
 // package.json of its own.
 //
-// The copy sits at the repository root's depth (a sibling of src/, dist/ and
-// the rest), so the source paths tsc writes into the source maps stay the
-// same shape as the ESM build's, and point back at real files.
+// The directory mirrors the repository: src/ in, dist/cjs/ out. The paths tsc
+// writes into the source maps are relative, so they are already right when
+// the output is copied to the real dist/cjs. The directory's name is unique
+// to the run: two builds at once do not meet.
 //
-// The output lands under a package whose type is "module", where Node would
-// read every .js file as an ES module, so each compiled file is renamed to
-// .cjs, and the debug comment and the relative require() targets inside
-// them follow the rename.
+// The output lands under a package whose type is "module", where Node and
+// TypeScript read .js and .d.ts as ES modules. So .js becomes .cjs, .d.ts
+// becomes .d.cts, and what names those files follows: the relative
+// specifiers, the debug comment and the source map's "file".
 
 import { spawn } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const outDir = join(root, 'dist', 'cjs');
-// A sibling of src/, named so that nothing else uses it; it is removed
-// before and after the build, and git ignores it.
-const stagingName = '.cjs-build';
-const staging = join(root, stagingName);
+// A sibling of src/, so that tsc finds node_modules above it. Git ignores it.
+const staging = await mkdtemp(join(root, '.cjs-build-'));
 
-const base = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
-const overrides = JSON.parse(await readFile(join(root, 'tsconfig.cjs.json'), 'utf8'));
-
-await rm(staging, { recursive: true, force: true });
-await mkdir(staging, { recursive: true });
-await cp(join(root, 'src'), join(staging, 'src'), { recursive: true });
-await writeFile(
-  join(staging, 'package.json'),
-  `${JSON.stringify({ private: true, type: 'commonjs' }, null, 2)}\n`,
-);
-
-// The base config is merged here rather than through "extends", so every
-// path can be absolute and the staged config does not depend on where it
-// sits relative to the repository.
-const config = {
-  compilerOptions: {
-    ...base.compilerOptions,
-    ...overrides.compilerOptions,
-    rootDir: join(staging, 'src'),
-    outDir,
-  },
-  include: [join(staging, 'src', '**', '*')],
-};
-
-await writeFile(join(staging, 'tsconfig.json'), `${JSON.stringify(config, null, 2)}\n`);
-
-const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
-const code = await new Promise((resolve) => {
-  spawn(process.execPath, [tsc, '-p', join(staging, 'tsconfig.json')], { stdio: 'inherit' })
-    .on('exit', resolve);
-});
-
-await rm(staging, { recursive: true, force: true });
-
-if (code !== 0) {
-  console.error(`build-cjs: tsc exited with ${code}`);
-  process.exit(1);
+try {
+  await stage();
+  await compile();
+  await renameOutput(join(staging, 'dist', 'cjs'));
+  await cp(join(staging, 'dist', 'cjs'), join(root, 'dist', 'cjs'), { recursive: true });
+} catch (error) {
+  console.error(`build-cjs: ${error instanceof Error ? error.message : error}`);
+  process.exitCode = 1;
+} finally {
+  await rm(staging, { recursive: true, force: true });
 }
 
-// Each compiled file moves from name.js to name.cjs; its source map, beside
-// it, from name.js.map to name.cjs.map; the debug comment at the end of the
-// file, the relative require() targets inside it and the map's own "file"
-// field follow the rename.
-//
-// The scripts go first and are removed as they go, so the pass that takes
-// the maps (matched on the whole ".js.map" suffix) cannot meet a script.
-for (const file of await collect(outDir, (name) => name.endsWith('.js'))) {
-  const renamed = `${file.slice(0, -3)}.cjs`;
-  let source = await readFile(file, 'utf8');
+async function stage() {
+  const base = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
+  const overrides = JSON.parse(await readFile(join(root, 'tsconfig.cjs.json'), 'utf8'));
+  // Merged here rather than through "extends". The relative paths in
+  // tsconfig.cjs.json then mean the staged src/ and dist/.
+  const config = {
+    compilerOptions: { ...base.compilerOptions, ...overrides.compilerOptions },
+    include: overrides.include,
+  };
 
-  source = source.replace(/(require\((["']))(\.\.?\/[^"']+?)\.js\2\)/g, '$1$3.cjs$2)');
-  source = source.replace(/\/\/# sourceMappingURL=(\S+)\.js\.map$/, '//# sourceMappingURL=$1.cjs.map');
-
-  await writeFile(renamed, source);
-  await rm(file);
+  await cp(join(root, 'src'), join(staging, 'src'), { recursive: true });
+  await writeJson(join(staging, 'package.json'), { private: true, type: 'commonjs' });
+  await writeJson(join(staging, 'tsconfig.json'), config);
 }
 
-for (const file of await collect(outDir, (name) => name.endsWith('.js.map'))) {
-  const map = JSON.parse(await readFile(file, 'utf8'));
-  map.file = `${map.file.slice(0, -3)}.cjs`;
-  // The sources were compiled from the staged copy, which is gone by now.
-  // The copy held src/ one level down (".cjs-build/src/x"), at the depth
-  // the real src/ is at itself ("src/x"), so the staged pair is replaced by
-  // "src" and the path then leads to the real file.
-  map.sources = map.sources.map((source) => source.replace(`/${stagingName}/src/`, '/src/'));
-  await writeFile(`${file.slice(0, -7)}.cjs.map`, JSON.stringify(map));
-  await rm(file);
+async function compile() {
+  const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
+  const code = await new Promise((resolve, reject) => {
+    spawn(process.execPath, [tsc, '-p', join(staging, 'tsconfig.json')], { stdio: 'inherit' })
+      .on('error', reject)
+      .on('exit', resolve);
+  });
+
+  if (code !== 0) {
+    throw new Error(`tsc exited with ${code}`);
+  }
 }
 
-async function collect(dir, accept) {
-  const found = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      found.push(...(await collect(path, accept)));
-    } else if (accept(entry.name)) {
-      found.push(path);
+async function renameOutput(dir) {
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+
+    const file = join(entry.parentPath, entry.name);
+    if (file.endsWith('.js.map')) {
+      const map = JSON.parse(await readFile(file, 'utf8'));
+      map.file = map.file.replace(/\.js$/, '.cjs');
+      await writeFile(file, JSON.stringify(map));
+      await rename(file, file.replace(/\.js\.map$/, '.cjs.map'));
+    } else if (file.endsWith('.js')) {
+      const source = await readFile(file, 'utf8');
+      await writeFile(
+        file,
+        source
+          .replace(/(\brequire\((["']))(\.\.?\/[^"'\n]+)\.js\2\)/g, '$1$3.cjs$2)')
+          .replace(/(\/\/# sourceMappingURL=\S+)\.js\.map$/, '$1.cjs.map'),
+      );
+      await rename(file, file.replace(/\.js$/, '.cjs'));
+    } else if (file.endsWith('.d.ts')) {
+      const source = await readFile(file, 'utf8');
+      // `from './x.js'`, and `import('./x.js')` in an inferred type.
+      await writeFile(file, source.replace(/(\b(?:from\s+|import\()(["']))(\.\.?\/[^"'\n]+)\.js\2/g, '$1$3.cjs$2'));
+      await rename(file, file.replace(/\.d\.ts$/, '.d.cts'));
     }
   }
+}
 
-  return found;
+async function writeJson(file, value) {
+  await writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
 }
