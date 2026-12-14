@@ -28,6 +28,7 @@ import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
   mapSipResponseError,
+  requireMembers,
   resolveTokenCredentials,
 } from './auth.js';
 import type { CredentialsResolver, SipCredentials } from './auth.js';
@@ -35,6 +36,7 @@ import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { supportIceRestart } from './ice-restart.js';
 import { Liveness, WAKE_ANSWER_MS } from './liveness.js';
+import { PlaybackError } from './playback.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -63,6 +65,14 @@ const DEFAULT_ICE_GATHERING_TIMEOUT_MS = 2_000;
  */
 const UNSENT_LIFETIME_MS = 60_000;
 const DEFAULT_OUTGOING_TARGET = 'client';
+/**
+ * How long a call may ring here before sip.js declines it by itself, in
+ * seconds. When to give up is the caller's to say, and the platform's, where
+ * a <Dial> rings for 600 seconds at most. sip.js would give up after 60.
+ */
+const NO_ANSWER_TIMEOUT_S = 660;
+/** How long a REGISTER may go unanswered before the connection is checked. */
+const REGISTER_ANSWER_MS = 10_000;
 
 /**
  * Configuration for SipTransport.
@@ -197,21 +207,29 @@ function secureServer(server: string | undefined): string {
   throw new InvalidArgumentError('SipTransport requires a secure wss:// server URL.');
 }
 
+// The address an INVITE goes to, always at this client's own domain. A call
+// runs the application of the token, which reads `To` from the parameters:
+// the address does not route it, whatever the target looks like. One at
+// another domain would be refused at the edge as a scanner's.
 function makeTargetUri(
   sip: SipModule,
   target: string,
   domain: string,
 ): ReturnType<SipModule['UserAgent']['makeURI']> {
-  if (/^sips?:/i.test(target)) {
-    return sip.UserAgent.makeURI(target);
-  }
   // The URI is parsed with a user part that is known to parse, and the
   // target is set on it. sip.js keeps a parsed user part decoded and decodes
   // it again when it writes the URI, so a target with a literal percent sign
   // would not survive being parsed; one that is set escaped is decoded once.
   const uri = sip.UserAgent.makeURI(`sip:target@${domain}`);
   if (uri) {
-    uri.user = encodeURIComponent(target);
+    try {
+      // sip.js writes a colon as it is, and an address has room for one: what
+      // follows it is the password. An address with two is read by nobody.
+      uri.user = encodeURIComponent(target.split(':').length > 2 ? DEFAULT_OUTGOING_TARGET : target);
+    } catch {
+      // Half of a surrogate pair, which has no encoding.
+      return undefined;
+    }
   }
   return uri;
 }
@@ -717,24 +735,52 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   /**
    * Captures with these constraints from now on. Every call in progress
-   * opens the microphone before any changes over, so that one that cannot
-   * leaves them all as they were.
+   * opens the microphone before any changes over, and those that changed go
+   * back when another cannot: it is all of them or none.
    */
   async useInput(constraints: MediaTrackConstraints): Promise<void> {
-    const opened = await Promise.allSettled([...this.calls].map((call) => call.openInput(constraints)));
+    const calls = [...this.calls];
+    const opened = await Promise.allSettled(calls.map((call) => call.openInput(constraints)));
     const failed = opened.find((each) => each.status === 'rejected');
     if (failed) {
       opened.forEach((each) => each.status === 'fulfilled' && each.value.discard());
       throw asVoiceMLError(failed.reason, ErrorCode.MediaConnectionFailed);
     }
 
+    const changed = await Promise.allSettled(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
+    const stuck = changed.find((each) => each.status === 'rejected');
+    if (stuck) {
+      await Promise.all(calls.filter((_, i) => changed[i].status === 'fulfilled').map((call) => this.restoreInput(call)));
+      throw asVoiceMLError(stuck.reason, ErrorCode.MediaConnectionFailed);
+    }
+
     this.inputConstraints = constraints;
-    await Promise.all(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
   }
 
-  /** Plays calls on this device from now on. An empty string is the default one. */
+  // The microphone the call had is closed by now, so it is opened again.
+  private async restoreInput(call: SipTransportCall): Promise<void> {
+    try {
+      const previous = await call.openInput(this.inputConstraints);
+      await previous.use();
+    } catch (error) {
+      this.log.warn(`A call could not go back to its microphone: ${asVoiceMLError(error).message}`);
+    }
+  }
+
+  /**
+   * Plays calls on this device from now on: all of those in progress or
+   * none, and later ones. An empty string is the default one.
+   */
   async useOutput(deviceId: string): Promise<void> {
-    await Promise.all([...this.calls].map((call) => call.useOutput(deviceId)));
+    const calls = [...this.calls];
+    const changed = await Promise.allSettled(calls.map((call) => call.useOutput(deviceId)));
+    const stuck = changed.find((each) => each.status === 'rejected');
+    if (stuck) {
+      const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
+      await Promise.allSettled(moved.map((call) => call.useOutput(this.outputDeviceId)));
+      throw new PlaybackError('Could not select the audio output.', stuck.reason);
+    }
+
     this.outputDeviceId = deviceId;
   }
 
@@ -746,6 +792,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       queueMicrotask(() => this.useWaitingToken());
     };
     call.whenConnected = (send) => this.whenConnected(send);
+    call.onUnanswered = () => this.liveness.check(WAKE_ANSWER_MS);
   }
 
   private restartCalls(): void {
@@ -763,7 +810,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.releasePushStartup?.();
     this.pushController?.destroy();
     for (const call of this.calls) {
-      call.onTerminated = undefined;
+      call.release();
     }
     this.calls.clear();
     this.unsent = [];
@@ -844,6 +891,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         extraHeaders,
         sessionDescriptionHandlerModifiers: [this.codecModifier],
         sessionDescriptionHandlerOptions: this.sdhOptions(),
+        // Plays what comes with a 183: the ringback, or an announcement.
+        // sip.js needs an INVITE that does not fork, and the edge sends this
+        // one to a single server.
+        earlyMedia: true,
       });
 
       logCall(this.log, call, inviter, 'outgoing');
@@ -963,6 +1014,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         ...buildPushContactParams(this.pushController?.currentRegistration),
       },
       gracefulShutdown: false,
+      noAnswerTimeout: NO_ANSWER_TIMEOUT_S,
       logBuiltinEnabled: false,
       logConfiguration: false,
       // sip.js's own log, for a fault this one does not explain: what it
@@ -1066,10 +1118,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const reg = this.registerer;
     await new Promise<void>((resolve, reject) => {
       let done = false;
+      let unanswered: ReturnType<typeof setTimeout> | undefined;
       // The registerer is kept for the next exchange, and its listeners with
       // it: this one's are removed as it ends.
       const finish = (): void => {
         done = true;
+        clearTimeout(unanswered);
         reg.stateChange.removeListener(onChange);
         waitingChange(reg).removeListener(onChange);
       };
@@ -1129,6 +1183,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         reg.stateChange.addListener(onChange);
         waitingChange(reg).addListener(onChange);
         this.log.debug('REGISTER sent');
+        unanswered = setTimeout(() => this.liveness.check(WAKE_ANSWER_MS), REGISTER_ANSWER_MS);
         return reg.register({
           requestDelegate: {
             onAccept: () => {
@@ -1175,6 +1230,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
+    requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request']);
 
     // sip.js refreshes the registration by itself and tells nobody when the
     // registrar refuses. Its state does: a registration that ends without

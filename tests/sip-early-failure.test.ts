@@ -57,7 +57,8 @@ describe('a call that cannot be placed', () => {
   it('for its target, raises error and then disconnect', async () => {
     const { device } = await connected();
 
-    expect(await heard(device, { To: 'sip:@@' })).toEqual([`error:${ErrorCode.MalformedRequest}`, 'disconnect']);
+    // Half of a surrogate pair: no address can be written with it.
+    expect(await heard(device, { To: '\ud800' })).toEqual([`error:${ErrorCode.MalformedRequest}`, 'disconnect']);
   });
 
   it('for its token, raises error and then disconnect', async () => {
@@ -80,7 +81,7 @@ describe('a call that cannot be placed', () => {
 
   it('raises nothing once the application has ended it', async () => {
     const { device } = await connected();
-    const call = await device.connect({ params: { To: 'sip:@@' } });
+    const call = await device.connect({ params: { To: '\ud800' } });
     const events: string[] = [];
     call.on('error', () => events.push('error'));
     call.on('disconnect', () => events.push('disconnect'));
