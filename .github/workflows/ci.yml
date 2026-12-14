@@ -40,8 +40,10 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
-      - name: Test
-        run: npm test
+      - name: Test with coverage thresholds
+        run: npm test -- --coverage
+      - name: Test offline RTC comparisons and inbound routing
+        run: node --test scripts/rtc-parity/compare.test.mjs scripts/live-inbound.test.mjs
       - name: Test the built package
         run: npx vitest run tests/package.test.ts
       - name: The package packs only what a consumer needs
