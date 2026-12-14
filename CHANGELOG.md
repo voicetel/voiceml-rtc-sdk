@@ -13,6 +13,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - A call whose media failed raises `disconnect` before `error`, for every failure of `accept()` and for a connection that is lost for good (53405). One that the far side ended with an error still raises `error` first.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
+### Fixed
+
+- A push token that changed back quickly could leave its old contact at the registrar, which would ring and wake the phone twice, or leave the phone without one until the next refresh.
+- A contact that was replaced and could not be removed at the time is removed with `unregister()`, with `destroy()` and before a token for another identity takes effect, and not only with the next registration.
+- A page with a push registration that the browser closed and brought back no longer goes on refreshing that registration for a device that was destroyed.
+
 ## [0.2.0] - 2026-12-14
 
 The first version that places and takes calls.

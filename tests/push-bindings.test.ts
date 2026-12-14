@@ -65,6 +65,50 @@ const bindings = (registrar: FakeRegistrar, identity = 'alice'): string[] => [
   ...(registrar.bindings.get(`${identity}@${DOMAIN}`) ?? []),
 ];
 
+const isRemoval = (message: string): boolean => /^Contact: .*;expires=0$/m.test(message.replaceAll('\r', ''));
+
+/** Keeps the removal of a contact from reaching the registrar. */
+function holdRemovals(registrar: FakeRegistrar) {
+  const held: string[] = [];
+  const pass = registrar.handleClientMessage.bind(registrar);
+  const spy = vi.spyOn(registrar, 'handleClientMessage').mockImplementation((raw) => {
+    if (isRemoval(raw)) {
+      held.push(raw);
+    } else {
+      pass(raw);
+    }
+  });
+  const end = (): void => spy.mockRestore();
+  return {
+    end,
+    deliver: () => {
+      end();
+      held.forEach((raw) => registrar.handleClientMessage(raw));
+    },
+  };
+}
+
+/** Has the registrar remove contacts and keep the answers to itself, until it ends. */
+function holdRemovalAnswers(registrar: FakeRegistrar) {
+  type Answer = [raw: string, origin?: unknown];
+  const held: Answer[] = [];
+  const answering = registrar as unknown as { deliverToClient: (...answer: Answer) => void };
+  const pass = answering.deliverToClient.bind(registrar);
+  const spy = vi.spyOn(answering, 'deliverToClient').mockImplementation((...answer) => {
+    if (answer[0].startsWith('SIP/2.0 200') && isRemoval(answer[0])) {
+      held.push(answer);
+    } else {
+      pass(...answer);
+    }
+  });
+  return {
+    end: () => {
+      spy.mockRestore();
+      held.forEach((answer) => pass(...answer));
+    },
+  };
+}
+
 /** The one contact a phone has from its first start with this registration. */
 async function contactOf(registration: PushRegistration): Promise<string> {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -172,25 +216,106 @@ describe('a push token that changes', () => {
     expect(bindings(registrar)[0]).not.toContain('pn-');
   });
 
-  it('has an old contact that could not be removed tried again with the next registration', async () => {
+  describe('and an old contact that could not be removed', () => {
+    /** A device on its second contact, at a registrar that has the first one still. */
+    async function leftover() {
+      const registrar = new FakeRegistrar(DOMAIN);
+      const started = start(registrar, FIRST);
+      await started.device.register();
+      const hold = holdRemovals(registrar);
+      started.rotate(SECOND);
+      await tick(40_000);
+      expect(bindings(registrar)).toHaveLength(2);
+      hold.end();
+      return { registrar, ...started };
+    }
+
+    it('has it tried again with the next registration', async () => {
+      const { registrar, device } = await leftover();
+      device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+      await tick();
+
+      expect(bindings(registrar)).toEqual([await contactOf(SECOND)]);
+    });
+
+    it('takes it away with unregister()', async () => {
+      const { registrar, device } = await leftover();
+      await device.unregister();
+      await tick();
+
+      expect(bindings(registrar)).toEqual([]);
+    });
+
+    it('takes it away with destroy()', async () => {
+      const { registrar, device } = await leftover();
+      device.destroy();
+      await tick(2_000);
+
+      expect(bindings(registrar)).toEqual([]);
+      expect(registrar.activeTransport!.isConnected()).toBe(false);
+    });
+
+    it('takes it away, as the old identity, when the token is for another', async () => {
+      const { registrar, device } = await leftover();
+      device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'bob'));
+      await tick(2_000);
+
+      expect(bindings(registrar)).toEqual([]);
+      expect(bindings(registrar, 'bob')).toHaveLength(1);
+    });
+  });
+
+  it('takes the contact the registrar has away with destroy(), when the new one was not registered yet', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const { device, rotate } = start(registrar, FIRST);
     await device.register();
-    const deliver = registrar.handleClientMessage.bind(registrar);
-    const spy = vi.spyOn(registrar, 'handleClientMessage').mockImplementation((raw) => {
-      if (!/^Contact: .*;expires=0$/m.test(raw.replaceAll('\r', ''))) {
-        deliver(raw);
-      }
-    });
+
     rotate(SECOND);
-    await tick(40_000);
-    expect(bindings(registrar)).toHaveLength(2);
+    device.destroy();
+    await tick(2_000);
 
-    spy.mockRestore();
-    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
-    await tick();
+    expect(bindings(registrar)).toEqual([]);
+  });
 
-    expect(bindings(registrar)).toEqual([await contactOf(SECOND)]);
+  describe('and comes back before the registrar has answered for the old contact', () => {
+    it('has the contact in use removed when it is replaced again', async () => {
+      const registrar = new FakeRegistrar(DOMAIN);
+      const { device, rotate } = start(registrar, FIRST);
+      await device.register();
+      const answers = holdRemovalAnswers(registrar);
+      rotate(SECOND);
+      await tick();
+      rotate(FIRST);
+      await tick();
+      answers.end();
+      await tick();
+      expect(bindings(registrar)).toEqual([await contactOf(FIRST)]);
+
+      rotate(SECOND);
+      await tick();
+
+      expect(bindings(registrar)).toEqual([await contactOf(SECOND)]);
+    });
+
+    it('registers it once more when the registrar took the removal last', async () => {
+      const registrar = new FakeRegistrar(DOMAIN);
+      const { device, rotate } = start(registrar, FIRST);
+      await device.register();
+      const unregistered = vi.fn();
+      device.on('unregistered', unregistered);
+      const hold = holdRemovals(registrar);
+      rotate(SECOND);
+      await tick();
+      rotate(FIRST);
+      await tick();
+
+      hold.deliver();
+      await tick();
+
+      expect(bindings(registrar)).toEqual([await contactOf(FIRST)]);
+      expect(device.state).toBe('registered');
+      expect(unregistered).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -208,6 +333,27 @@ describe('a page that closes', () => {
     expect(device.state).toBe('destroyed');
     expect(bindings(registrar)).toHaveLength(1);
     expect(registrar.activeTransport!.isConnected()).toBe(false);
+  });
+
+  it.each([
+    ['after it registered', true],
+    ['while it registers', false],
+  ])('%s has nothing left to run, should the browser bring it back', async (_, settled) => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device } = start(registrar, FIRST);
+    await device.register();
+    if (!settled) {
+      device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    }
+    const sent = registrar.received.length;
+
+    close();
+    await tick();
+
+    expect(vi.getTimerCount()).toBe(0);
+    await tick(700_000);
+    expect(registrar.received.slice(sent)).toEqual([]);
+    expect(bindings(registrar)).toHaveLength(1);
   });
 
   it('takes away one that nothing can wake', async () => {
@@ -266,8 +412,9 @@ describe('PushContact', () => {
     const second = uri.toString();
     contact.update(FIRST, false);
     expect(register()).toEqual([second]);
-    contact.release(second);
-    contact.release();
+    expect(contact.removed(second)).toBe(false);
+    contact.offer();
+    expect(contact.unbind()).toEqual([]);
     contact.update(null, false);
     expect(register()).toEqual([]);
     expect(contact.update(null, false)).toBe(false);
