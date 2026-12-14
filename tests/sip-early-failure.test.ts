@@ -1,5 +1,5 @@
-// A call that fails before anything is sent: the application has to hear of
-// it, although it has the call only once connect() has resolved.
+// A failure before the initial INVITE is sent rejects connect() itself. No
+// public Call exists yet to carry error or disconnect events.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { Device } from '../src/device.js';
@@ -31,20 +31,21 @@ async function connected(overrides: Partial<SipTransportOptions> = {}) {
   return { device, registrar, transport };
 }
 
-/** Places a call as an application does, and answers with what it heard. */
-async function heard(device: Device, params: Record<string, string>): Promise<string[]> {
-  const call = await device.connect({ params });
-  const events: string[] = [];
-  call.on('error', (error) => events.push(`error:${error.code}`));
-  await new Promise<void>((resolve) => {
-    call.on('disconnect', () => {
-      events.push('disconnect');
-      resolve();
-    });
-  });
-  expect(call.status()).toBe('closed');
+/** Expects early setup to reject without a public Call or a late event. */
+async function refused(
+  device: Device,
+  params: Record<string, string>,
+  code: (typeof ErrorCode)[keyof typeof ErrorCode],
+): Promise<void> {
+  const errors: number[] = [];
+  device.on('error', (error) => errors.push(error.code));
 
-  return events;
+  await expect(device.connect({ params })).rejects.toMatchObject({ code });
+  await settled();
+
+  expect(device.calls).toEqual([]);
+  expect(device.isBusy).toBe(false);
+  expect(errors).toEqual([]);
 }
 
 afterEach(() => {
@@ -54,42 +55,49 @@ afterEach(() => {
 });
 
 describe('a call that cannot be placed', () => {
-  it('for its target, raises error and then disconnect', async () => {
+  it('rejects for its target, without exposing a Call', async () => {
     const { device } = await connected();
 
     // Half of a surrogate pair: no address can be written with it.
-    expect(await heard(device, { To: '\ud800' })).toEqual([`error:${ErrorCode.MalformedRequest}`, 'disconnect']);
+    await refused(device, { To: '\ud800' }, ErrorCode.MalformedRequest);
   });
 
-  it('for its token, raises error and then disconnect', async () => {
+  it('rejects for its token before opening a socket', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const device = new Device('not-a-token', {
       sip: { domain: DOMAIN, transportConstructor: registrar.transportConstructor() },
     });
     devices.push(device);
 
-    expect(await heard(device, { To: '+15550001111' })).toEqual([`error:${ErrorCode.AccessTokenInvalid}`, 'disconnect']);
+    await refused(device, { To: '+15550001111' }, ErrorCode.AccessTokenInvalid);
     expect(registrar.connectCount).toBe(0);
   });
 
-  it('for a destroyed transport, raises error and then disconnect', async () => {
+  it('rejects when initial microphone acquisition is refused', async () => {
+    const { device, registrar } = await connected();
+    registrar.sdhOfferError = new DOMException('Permission denied', 'NotAllowedError');
+
+    await refused(device, { To: '+15550001111' }, ErrorCode.MicrophonePermissionDenied);
+    expect(registrar.received.some((message) => message.method === 'INVITE')).toBe(false);
+    expect(registrar.sdhs[0].closed).toBe(true);
+  });
+
+  it('rejects for a destroyed transport', async () => {
     const { device, transport } = await connected();
     transport.destroy();
 
-    expect(await heard(device, { To: '+15550001111' })).toEqual([`error:${ErrorCode.TransportError}`, 'disconnect']);
+    await refused(device, { To: '+15550001111' }, ErrorCode.TransportError);
   });
 
-  it('raises nothing once the application has ended it', async () => {
-    const { device } = await connected();
-    const call = await device.connect({ params: { To: '\ud800' } });
-    const events: string[] = [];
-    call.on('error', () => events.push('error'));
-    call.on('disconnect', () => events.push('disconnect'));
+  it('can be retried after an early rejection and resolves the normal setup', async () => {
+    const { device, registrar } = await connected();
+    await refused(device, { To: '\ud800' }, ErrorCode.MalformedRequest);
 
-    call.disconnect();
-    await settled();
+    const call = await device.connect({ params: { To: '+15550001111' } });
 
-    expect(events).toEqual(['disconnect']);
+    expect(device.calls).toEqual([call]);
+    expect(call.status()).toBe('connecting');
+    expect(registrar.received.some((message) => message.method === 'INVITE')).toBe(true);
   });
 });
 

@@ -64,6 +64,7 @@ async function flush(turns = 80): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 function makeRig() {

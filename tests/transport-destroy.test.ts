@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 async function place(event: 'open' | 'ringing'): Promise<SipTransportCall> {
-  const call = transport.connect({ To: 'client:bob' }) as SipTransportCall;
+  const call = await transport.connect({ To: 'client:bob' });
   const reached = vi.fn();
   call.on(event, reached);
   await vi.waitFor(() => expect(reached).toHaveBeenCalled(), { interval: 1 });

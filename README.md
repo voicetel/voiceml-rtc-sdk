@@ -106,11 +106,14 @@ device.on('error', (err: VoiceMLError, call?: Call) => {
 // Call from a user gesture so browser audio playback is permitted
 await device.register();
 
-// Place an outgoing call with custom parameters (up to 800 UTF-8 bytes)
+// Await initial input, connection and INVITE setup (up to 800 UTF-8 bytes of
+// parameters). An early failure rejects here, before any Call is exposed.
 const outgoing = await device.connect({
   params: { To: '+12025550123', accountRef: 'order-42' },
 });
 
+// Once connect() resolves, later progress and failures arrive as Call events.
+outgoing.on('error', (err) => console.error('Outgoing call failed', err));
 outgoing.on('ringing', (hasEarlyMedia) => console.log('Ringing', hasEarlyMedia));
 outgoing.on('accept', () => {
   outgoing.mute(false);
@@ -137,7 +140,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | --- | --- | --- |
 | `new Device(token, options)` | constructor | Creates a device in `unregistered` state without opening a socket |
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
-| `connect({ params })` | method | Places an outgoing call (`Promise<Call>`); works even when unregistered |
+| `connect({ params })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, `tokenRefreshMs` |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
@@ -225,8 +228,9 @@ device.on('error', (err: VoiceMLError) => {
   }
 });
 
-// The microphone is the call's: this follows `disconnect`, and is not
-// raised on the device.
+// For an incoming call, microphone failure follows `disconnect` and is not
+// raised on the device. Initial acquisition for an outgoing call instead
+// rejects device.connect(), before a Call exists.
 call.on('error', (err: VoiceMLError) => {
   if (err.code === ErrorCode.MicrophonePermissionDenied) {
     console.warn('Microphone access was denied:', err.solutions);
@@ -240,13 +244,23 @@ Misuse of the API is different: a call the code should not have made throws, or 
 
 Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your client domain in `sip`. The token does not name the domain, so `new Device(token)` alone does not work yet.
 
+The promise boundaries match 's: `register()` and `unregister()` reject
+operational failures and also announce them with the Device `error` event.
+`connect()` rejects an initial input, connection or INVITE setup failure before
+returning a Call. After it resolves, later call failures use the Call `error`
+and `disconnect` events, so both promise handling and event handling belong in
+the migrated code.
+
 ```ts
 // Before: 
 import { Device } from 'the reference SDK';
 
 const device = new Device(Token, { logLevel: 'warn' });
 await device.register();
+// Early setup rejects the promise; no Call is returned.
 const call = await device.connect({ params: { To: '+12025550123' } });
+// Failures after that boundary arrive on the returned Call.
+call.on('error', (error) => console.error(error));
 ```
 
 ```ts
@@ -258,7 +272,9 @@ const device = new Device(voicemlToken, {
   sip: { domain: 'example.vml.voice.tel' },
 });
 await device.register();
+// The same early-setup rejection boundary applies here.
 const call = await device.connect({ params: { To: '+12025550123' } });
+call.on('error', (error) => console.error(error));
 ```
 
 The comparison below is with the type declarations of `the reference SDK` 2.19.1.

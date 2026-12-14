@@ -412,24 +412,17 @@ describe('SipTransport outgoing calls', () => {
 });
 
 describe('SipTransport incoming calls and re-INVITE', () => {
-  it.each(['incoming', 'outgoing'])('reports microphone denial before disconnect (%s)', async (direction) => {
+  it('reports incoming microphone denial before disconnect', async () => {
     const { device, registrar } = track(makeRig());
     await device.register();
     registrar.sdhOfferError = new DOMException('Permission denied', 'NotAllowedError');
     const events: (string | number)[] = [];
-    const observe = (call: Call) => {
+    device.on('incoming', (call) => {
       call.on('error', (e) => events.push(e.code));
       call.on('disconnect', () => events.push('disconnect'));
-    };
-    if (direction === 'incoming') {
-      device.on('incoming', (call) => {
-        observe(call);
-        call.accept();
-      });
-      registrar.sendIncomingInvite({ from: 'bob', to: 'alice' });
-    } else {
-      observe(await device.connect({ params: { To: 'bob' } }));
-    }
+      call.accept();
+    });
+    registrar.sendIncomingInvite({ from: 'bob', to: 'alice' });
     await flushMicrotasks();
     expect(events).toEqual(['disconnect', 31401]);
   });
@@ -693,6 +686,7 @@ describe('SipTransport reconnection and wake recovery', () => {
     await device.register();
 
     const call = await device.connect({ params: { To: '+18005550123' } });
+    await vi.advanceTimersByTimeAsync(0);
     await flushMicrotasks();
     expect(call.status()).toBe('open');
 

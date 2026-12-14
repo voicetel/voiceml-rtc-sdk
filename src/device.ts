@@ -255,6 +255,8 @@ export class Device extends Emitter<DeviceEvents> {
   readonly audio: AudioHelper | null;
 
   private readonly callsList = new Set<Call>();
+  /** An outgoing call in the setup that precedes exposing its Call. */
+  private makingCall = false;
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   private identityValue: string | null = null;
@@ -417,17 +419,19 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   /**
-   * Places a call, and resolves at once with it: its status is
-   * `connecting`, and its parameters are empty until the platform has the
-   * call, which is when the call raises `accept`. The device need not be
+   * Places a call once its initial input and signalling setup have succeeded.
+   * An early failure rejects without exposing a Call. Once the call is
+   * returned its status is `connecting` until the platform reports progress;
+   * later failures are raised by its events. The device need not be
    * registered to place a call.
    *
-   * Throws if the device is destroyed, or is already on a call.
+   * Throws if the device is destroyed, is already on a call, or has another
+   * outgoing call in early setup.
    */
   async connect(options: ConnectOptions = {}): Promise<Call> {
     this.throwIfDestroyed();
 
-    if (this.activeCall()) {
+    if (this.makingCall || this.activeCall()) {
       throw new InvalidStateError('A Call is already active');
     }
 
@@ -438,7 +442,26 @@ export class Device extends Emitter<DeviceEvents> {
       bytes += encoder.encode(key).length + encoder.encode(value).length;
       if (bytes > 800) throw voiceMLError(ErrorCode.MaxParameterLengthExceeded);
     }
-    const call = this.trackCall(this.transport.connect(params), 'OUTGOING');
+
+    this.makingCall = true;
+    let media: TransportCall;
+    try {
+      media = await this.transport.connect(params);
+    } finally {
+      this.makingCall = false;
+    }
+
+    // A custom transport can finish after the device that asked for it is
+    // gone. Its call is not exposed, but its resources still belong here.
+    if (this.inState('destroyed')) {
+      media.disconnect();
+      this.throwIfDestroyed();
+    }
+
+    // An incoming call accepted during setup is replaced by the outgoing
+    // one, as it is when accept() follows 's _makeCall().
+    this.activeCall()?.disconnect();
+    const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
 
     return call;
@@ -750,7 +773,7 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     this.onPageHide = (event: PageTransitionEvent) => {
-      if (event.persisted && !this.activeCall()) {
+      if (event.persisted && !this.activeCall() && !this.makingCall) {
         return;
       }
 
