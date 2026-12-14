@@ -18,6 +18,17 @@ import type { TransportCall, TransportCallEnd } from './transport.js';
 import { CallDirection, CallStatus } from './types.js';
 import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
 
+const token = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
+const quoted = String.raw`"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[ -~])*"`;
+const mediaType = new RegExp(`^${token}/${token}(?: *; *${token}=(?:${token}|${quoted}))*$`);
+
+function messageContentType(value: unknown = 'application/json'): string {
+  if (typeof value !== 'string' || !mediaType.test(value)) {
+    throw new InvalidArgumentError('`contentType` must be a valid media type.');
+  }
+  return value;
+}
+
 /**
  * The events a Call raises.
  */
@@ -251,7 +262,8 @@ export class Call extends Emitter<CallEvents> {
       throw new InvalidStateError('Could not send CallMessage; Call has no CallSid');
     }
 
-    const sent: CallMessage = { ...message, voiceEventSid: voiceEventSid() };
+    const contentType = messageContentType(message.contentType);
+    const sent: CallMessage = { ...message, contentType, voiceEventSid: voiceEventSid() };
 
     return this.send(async (media) => {
       await media.sendMessage(sent);

@@ -31,7 +31,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 ### 🛡️ Strongly Typed End-to-End
 - **Strict TypeScript** across every public class, option, event map, and error definition — authored with `strict` and `exactOptionalPropertyTypes`.
 - **Closed typed event emitter.** Misspelled event names on `Device` and `Call` fail at compile time.
-- **Dual package distribution** — ships ESM (`dist/esm`), CommonJS (`dist/cjs`), and `.d.ts` declarations (`dist/types`) in one package.
+- **Dual package distribution** — ships ESM and CommonJS builds in one package, each with its own type declarations.
 
 ### 📞 Compatible Voice Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
@@ -66,6 +66,7 @@ If your package manager blocks dependency builds, run `npm ci` and `npm pack` in
 
 - **Runtime:** a browser or app runtime with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`) — current Chrome, Edge, Firefox, or Safari; Electron; or Capacitor on Android and iOS.
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
+- **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `^0.21.2`.
 - **Server credential:** a VoiceML access token minted on your backend.
 
@@ -273,7 +274,7 @@ An immediate `486` still reports `31002` on both the device and the call.
 ```bash
 git clone https://github.com/voicetel/voiceml-rtc-sdk
 cd voiceml-rtc-sdk
-npm install
+npm ci
 
 # Lint
 npm run lint
@@ -294,8 +295,8 @@ npm run build
 npm run demo
 ```
 
-- `npm run build` writes three outputs: ESM to `dist/esm`, CommonJS to `dist/cjs`, and TypeScript declarations to `dist/types`.
-- `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also verifies native ESM `import` and CommonJS `require` loading of the built package.
+- `npm run build` writes ESM to `dist/esm` with its declarations in `dist/types`, and CommonJS with its declarations to `dist/cjs`. The source maps contain the source.
+- `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also loads the built package with native ESM `import` and CommonJS `require`, and compiles TypeScript projects of each kind against the packed tarball. `npm run check:exports` checks the same resolution with `@arethetypeswrong/cli`.
 - Set `VOICEML_SERVER_DIR` to a trusted VoiceML checkout to run [Voice contract tests](docs/voice-parity.md) automatically after `npm test`. `npm run test:voice -- --twilio` also compares selected live  responses with the recorded goldens.
 - `npm run test:rtc` runs [browser SDK comparisons](docs/rtc-parity.md) against the captured  Voice SDK reference. Install Chromium first with `npx playwright-core install chromium`. Live comparisons require explicit flags.
 - `npm run demo` builds the package and serves a demo page at `http://localhost:8080/demo/` (override the port with `PORT`) that registers a device and places or takes calls.
