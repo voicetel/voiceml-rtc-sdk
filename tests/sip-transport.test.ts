@@ -351,7 +351,7 @@ describe('SipTransport outgoing calls', () => {
     ['client:bob', false, undefined, 31002],
     ['client:bob', true, 31005, 31005],
     ['+18005550123', true, undefined, 31002],
-  ] as const)('preserves signalling errors for %s (ringing %s, explicit code %s)', async (To, ringFirst, code, expected) => {
+  ] as const)('reports a refusal of %s on the call alone (ringing %s, explicit code %s)', async (To, ringFirst, code, expected) => {
     const { device, registrar } = track(makeRig());
     registrar.script.inviteBehavior = ringFirst
       ? { mode: 'ring-only' }
@@ -365,7 +365,7 @@ describe('SipTransport outgoing calls', () => {
       registrar.rejectRingingCall(code);
       await flushMicrotasks();
     }
-    expect(events).toEqual([`device:${expected}`, `call:${expected}`]);
+    expect(events).toEqual([`call:${expected}`]);
   });
 
   it('emits error and disconnect when outgoing INVITE is rejected with 486 Busy Here', async () => {

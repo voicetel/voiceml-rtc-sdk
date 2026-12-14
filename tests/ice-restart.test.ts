@@ -262,14 +262,14 @@ describe('ICE restart', () => {
     ice.setIceConnectionState('failed');
     await flushMicrotasks(120);
 
-    expect(events).toEqual(['reconnecting', `error:${ErrorCode.MediaConnectionFailed}`, 'disconnect']);
+    expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.MediaConnectionFailed}`]);
   });
 
   it.each([481, 408])('that finds the call gone from the platform (%i) ends it', async (status) => {
     const { events, dropSocket } = await openCall([status]);
     await dropSocket();
 
-    expect(events).toEqual(['reconnecting', `error:${ErrorCode.MediaConnectionFailed}`, 'disconnect']);
+    expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.MediaConnectionFailed}`]);
   });
 
   it('that is not answered does not end a call whose media is connected', async () => {
