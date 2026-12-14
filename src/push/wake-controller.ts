@@ -79,24 +79,34 @@ export function parsePushNotification(raw: unknown): PushNotification | null {
   const rawType = readStringField(record, 'type')?.toLowerCase();
 
   if (rawType === 'call_ended') {
-    const callId = readStringField(record, 'callId', 'call_id');
-    if (!callId) {
-      return null;
-    }
-    const reason = readStringField(record, 'reason');
-    const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
-    return {
-      type: 'call_ended',
-      callId,
-      ...(reason !== undefined ? { reason } : {}),
-      ...(callerNumber !== undefined ? { callerNumber } : {}),
-    };
+    return parseCallEnded(record);
   }
 
   if (rawType !== undefined && rawType !== 'incoming_call') {
     return null;
   }
 
+  return parseIncomingCall(record);
+}
+
+function parseCallEnded(record: Record<string, unknown>): PushNotification | null {
+  const callId = readStringField(record, 'callId', 'call_id');
+  if (!callId) {
+    return null;
+  }
+
+  const reason = readStringField(record, 'reason');
+  const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
+
+  return {
+    type: 'call_ended',
+    callId,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(callerNumber !== undefined ? { callerNumber } : {}),
+  };
+}
+
+function parseIncomingCall(record: Record<string, unknown>): PushNotification | null {
   const callId = readStringField(record, 'callId', 'call_id');
   const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
   const callerName = readStringField(record, 'callerName', 'caller_name');

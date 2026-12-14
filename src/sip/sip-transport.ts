@@ -34,6 +34,7 @@ import type { CredentialsResolver, SipCredentials } from './auth.js';
 import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
 import { supportIceRestart } from './ice-restart.js';
+import { Liveness, WAKE_ANSWER_MS } from './liveness.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -50,9 +51,12 @@ export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.
 const DEFAULT_REGISTER_EXPIRES = 600;
 const DEFAULT_RECONNECT_MIN_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 30_000;
 /** How long destroy() waits for the registrar to let the registration go. */
 const UNREGISTER_DEADLINE_MS = 1_500;
 const DEFAULT_DTMF_PAUSE_MS = 500;
+/** sip.js waits 5000 ms, which is the delay of every call where STUN is blocked. */
+const DEFAULT_ICE_GATHERING_TIMEOUT_MS = 2_000;
 /**
  * How long a hangup is kept for signalling to come back. After that the
  * platform has ended the call for want of media.
@@ -86,6 +90,13 @@ export interface SipTransportOptions {
   /** ICE servers passed to WebRTC peer connections. Defaults to public STUN. */
   iceServers?: readonly RTCIceServer[] | undefined;
 
+  /**
+   * How long a call waits for its ICE candidates before it is sent with
+   * those there are, in milliseconds. It waits this long only where a server
+   * of `iceServers` does not answer. Defaults to 2000.
+   */
+  iceGatheringTimeoutMs?: number | undefined;
+
   /** Preferred audio codecs in priority order. Defaults to `['opus', 'pcmu', 'pcma', 'g729']`; CN and telephone-event follow. */
   codecPreferences?: readonly string[] | undefined;
 
@@ -100,6 +111,15 @@ export interface SipTransportOptions {
 
   /** Randomize each retry between half and all of its backoff. Defaults to true. */
   reconnectJitter?: boolean | undefined;
+
+  /**
+   * How often the platform is asked whether the signalling connection still
+   * works, in milliseconds. One that does not answer within 10 seconds is
+   * given up and opened again. The connection is also checked whenever the
+   * browser comes online or the page is shown again. Zero turns the interval
+   * off, and not those checks. Defaults to 30000.
+   */
+  keepAliveIntervalMs?: number | undefined;
 
   /** Pause duration for `w` in sendDigits(), in milliseconds. Defaults to 500. */
   dtmfPauseMs?: number | undefined;
@@ -127,6 +147,42 @@ export interface SipTransportOptions {
 // certificate covers the name and which takes secure WebSockets on this port.
 function defaultServer(domain: string): string | undefined {
   return /^[a-z0-9-]+\.vml\.voice\.tel$/i.test(domain) ? `wss://${domain}:8443` : undefined;
+}
+
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+const HOST_NAME = new RegExp(`^${HOST_LABEL}(?:\\.${HOST_LABEL})*$`, 'i');
+
+function hostName(domain: unknown): string {
+  const name = typeof domain === 'string' ? domain.trim() : '';
+  if (name === '') {
+    throw new InvalidArgumentError('SipTransport requires a non-empty `domain`.');
+  }
+  if (name.length > 253 || !HOST_NAME.test(name)) {
+    throw new InvalidArgumentError(`SipTransport requires a \`domain\` that is a host name, such as example.vml.voice.tel: ${JSON.stringify(domain)}`);
+  }
+  return name;
+}
+
+type DurationOption =
+  | 'registerExpires'
+  | 'reconnectMinMs'
+  | 'reconnectMaxMs'
+  | 'dtmfPauseMs'
+  | 'keepAliveIntervalMs'
+  | 'iceGatheringTimeoutMs';
+
+/** An option that is a length of time, or its default when it was not given. */
+function duration(options: SipTransportOptions, name: DurationOption, usual: number): number {
+  const value = options[name] ?? usual;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new InvalidArgumentError(`SipTransport option \`${name}\` must be a positive number: ${String(value)}`);
+  }
+  return value;
+}
+
+/** The interval of the keep-alive, where zero has a meaning. */
+function keepAliveInterval(options: SipTransportOptions): number {
+  return options.keepAliveIntervalMs === 0 ? 0 : duration(options, 'keepAliveIntervalMs', DEFAULT_KEEP_ALIVE_INTERVAL_MS);
 }
 
 function secureServer(server: string | undefined): string {
@@ -225,6 +281,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly defaultDomain: string;
   private readonly resolveCredentials: CredentialsResolver;
   private readonly iceServers: RTCIceServer[];
+  private readonly iceGatheringTimeoutMs: number;
   private readonly codecModifier: SessionDescriptionHandlerModifier;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
@@ -247,7 +304,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private log = new Logger('SipTransport', 'silent');
   private sipLog = this.log.named('sip.js');
   private token = '';
+  /** A token for another identity, kept until the calls of this one are over. */
+  private waitingToken: string | undefined;
   private currentCredentials: SipCredentials | undefined;
+  /** The credentials of user agents given up for another identity, to unregister with. */
+  private readonly retired = new WeakMap<UserAgent, SipCredentials>();
   private sip: SipModule | undefined;
   private userAgent: UserAgent | undefined;
   private registerer: Registerer | undefined;
@@ -257,12 +318,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** How many calls of register() await the REGISTER under way: each reports its failure. */
   private registerCalls = 0;
   private abandonRegister: ((error: VoiceMLError) => void) | undefined;
+  /** The refusal of a token that had been replaced by then. */
+  private staleRefusal: VoiceMLError | undefined;
   private reconnecting = false;
 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
   private destroyed = false;
+  private readonly liveness: Liveness;
+  /** Why this transport closed the socket itself. */
+  private socketFault: Error | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDelayMs: number;
   private onWindowOnline: (() => void) | undefined;
@@ -271,25 +337,27 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   constructor(options: SipTransportOptions) {
     super();
 
-    if (!options || typeof options.domain !== 'string' || options.domain.trim().length === 0) {
-      throw new InvalidArgumentError('SipTransport requires a non-empty `domain`.');
-    }
-
-    this.server = secureServer(options.server === undefined ? defaultServer(options.domain.trim()) : options.server);
-    this.defaultDomain = options.domain;
+    this.defaultDomain = hostName(options?.domain);
+    this.server = secureServer(options.server === undefined ? defaultServer(this.defaultDomain) : options.server);
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
     this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES);
-    this.registerExpires = options.registerExpires ?? DEFAULT_REGISTER_EXPIRES;
-    this.reconnectMinMs = options.reconnectMinMs ?? DEFAULT_RECONNECT_MIN_MS;
-    this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
+    this.registerExpires = duration(options, 'registerExpires', DEFAULT_REGISTER_EXPIRES);
+    this.reconnectMinMs = duration(options, 'reconnectMinMs', DEFAULT_RECONNECT_MIN_MS);
+    this.reconnectMaxMs = duration(options, 'reconnectMaxMs', DEFAULT_RECONNECT_MAX_MS);
     this.reconnectJitter = options.reconnectJitter ?? true;
-    this.dtmfPauseMs = options.dtmfPauseMs ?? DEFAULT_DTMF_PAUSE_MS;
+    this.dtmfPauseMs = duration(options, 'dtmfPauseMs', DEFAULT_DTMF_PAUSE_MS);
+    this.iceGatheringTimeoutMs = duration(options, 'iceGatheringTimeoutMs', DEFAULT_ICE_GATHERING_TIMEOUT_MS);
     this.userAgentString = options.userAgentString ?? `VoiceML-RTC-SDK/${VERSION}`;
     this.transportConstructor = options.transportConstructor;
     this.extraTransportOptions = options.transportOptions;
     this.sessionDescriptionHandlerFactory = options.sessionDescriptionHandlerFactory;
     this.reconnectDelayMs = this.reconnectMinMs;
+    this.liveness = new Liveness({
+      intervalMs: keepAliveInterval(options),
+      ask: (answered) => this.askPlatform(answered),
+      silent: () => this.giveUpSocket(),
+    });
     if (options.push) {
       this.pushController = new PushWakeController({
         adapter: options.push,
@@ -307,6 +375,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   setLogger(logger: Logger): void {
     this.log = logger.named('SipTransport');
     this.sipLog = logger.named('sip.js');
+  }
+
+  /** The identity of the credentials in use: not yet that of a token that waits for a call to end. */
+  get identity(): string | undefined {
+    return this.currentCredentials?.identity;
   }
 
   /** Forwards a host push payload when the adapter has no notification subscription. */
@@ -340,29 +413,99 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  /**
+   * Uses another token from now on. One that cannot be read is thrown back,
+   * and the one there is goes on being used. One for another identity takes
+   * effect once the calls in progress are over: they belong to the address
+   * they were made from.
+   */
   updateToken(token: string): void {
-    const resume = this.registrationPolicy.paused && token !== this.token;
-    if (token !== this.token) this.registrationPolicy.reset();
+    if (this.destroyed || token === (this.waitingToken ?? this.token)) {
+      return;
+    }
+
+    const current = this.currentCredentials;
+    if (!this.userAgent || !current) {
+      this.adoptToken(token);
+      return;
+    }
+
+    const next = this.resolveCredentials(token, this.defaultDomain);
+    this.waitingToken = undefined;
+    if (next.identity === current.identity && next.domain === current.domain) {
+      const resume = this.registrationPolicy.paused;
+      this.adoptToken(token, next);
+      this.registerAgain(this.userAgent, resume);
+    } else if (this.calls.size > 0 || this.registerPromise) {
+      this.waitingToken = token;
+    } else {
+      this.changeIdentity(this.userAgent, current, token, next);
+    }
+  }
+
+  // Requests are signed with the new token from the next challenge on,
+  // without tearing down active dialogs.
+  private adoptToken(token: string, credentials?: SipCredentials): void {
+    this.registrationPolicy.reset();
     this.token = token;
-    if (this.destroyed || !this.userAgent) {
-      return;
+    if (credentials) {
+      this.currentCredentials = credentials;
     }
-
-    // Re-resolve credentials so subsequent REGISTER/INVITE challenges use
-    // the new token immediately, without tearing down active dialogs.
-    try {
-      this.currentCredentials = this.resolveCredentials(token, this.defaultDomain);
-    } catch {
-      return;
-    }
-
     clearRegistererAuthHeaders(this.registerer);
+  }
 
-    if (this.wantRegistered && resume && !this.userAgent.isConnected()) {
+  private registerAgain(ua: UserAgent, resume: boolean): void {
+    if (!this.wantRegistered) {
+      return;
+    }
+
+    if (ua.isConnected()) {
+      this.reregister();
+    } else if (resume) {
       // A synchronous error listener may still be inside attemptReconnect.
       queueMicrotask(() => this.reconnectNow());
-    } else if (this.wantRegistered && this.userAgent.isConnected() && !this.registrationPolicy.paused) {
-      this.reregister();
+    }
+  }
+
+  // A user agent has one address for life. Another identity is another user
+  // agent: the old address is given up with the credentials it was registered
+  // with, and the new one is registered if the old one was to be.
+  private changeIdentity(ua: UserAgent, old: SipCredentials, token: string, next: SipCredentials): void {
+    this.log.debug('Another identity: giving the old registration up');
+    const { registerer, registered } = this;
+    this.retired.set(ua, old);
+    this.userAgent = undefined;
+    this.registerer = undefined;
+    this.startPromise = undefined;
+    this.registered = false;
+    this.unsent = [];
+    this.liveness.stop();
+    this.clearReconnectTimer();
+    this.reconnectDelayMs = this.reconnectMinMs;
+    this.adoptToken(token, next);
+    void this.shutDown(ua, registerer);
+
+    if (registered) {
+      this.emit('unregistered');
+    }
+    if (this.wantRegistered) {
+      void this.ensureConnected()
+        .then(() => (this.wantRegistered ? this.sendRegister() : undefined))
+        .catch((error: unknown) => this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError)));
+    }
+  }
+
+  private useWaitingToken(): void {
+    const token = this.waitingToken;
+    if (token === undefined || this.calls.size > 0 || this.registerPromise) {
+      return;
+    }
+
+    this.waitingToken = undefined;
+    try {
+      this.updateToken(token);
+    } catch (error) {
+      this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid));
     }
   }
 
@@ -405,7 +548,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // A REGISTER nobody awaits has failed: reported once, and tried again
   // while there is a token worth trying.
   private onRegisterFailed(error: VoiceMLError): void {
-    if (this.destroyed) {
+    // What became of a token replaced since is no news of the one in use,
+    // whose REGISTER follows.
+    if (this.destroyed || error === this.staleRefusal) {
       return;
     }
 
@@ -573,6 +718,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.calls.add(call);
     call.onTerminated = () => {
       this.calls.delete(call);
+      // Not from inside the change of state sip.js is making.
+      queueMicrotask(() => this.useWaitingToken());
     };
     call.whenConnected = (send) => this.whenConnected(send);
   }
@@ -595,8 +742,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
     this.calls.clear();
     this.unsent = [];
+    this.waitingToken = undefined;
     this.wantRegistered = false;
     this.registered = false;
+    this.liveness.stop();
     this.clearReconnectTimer();
     this.detachBrowserListeners();
     this.abandonRegister?.(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
@@ -629,6 +778,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       clearTimeout(deadline);
     }
 
+    // One that could not be given up has its refresh timer running still.
+    void reg?.dispose().catch(() => undefined);
     await ua.stop().catch(() => undefined);
   }
 
@@ -739,10 +890,34 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
+    this.liveness.start();
     this.sendUnsent();
     if (restartCalls) {
       this.restartCalls();
     }
+  }
+
+  // The edge answers an OPTIONS before it looks at who sent it. Any answer
+  // will do: it is the connection that is asked after.
+  private askPlatform(answered: () => void): void {
+    const { userAgent: ua, sip } = this;
+    const { uri } = ua?.configuration ?? {};
+    const target = uri && sip?.UserAgent.makeURI(`sip:${uri.host}`);
+    if (!ua || !uri || !target) {
+      return;
+    }
+
+    const request = ua.userAgentCore.makeOutgoingRequestMessage('OPTIONS', target, uri, target, {});
+    ua.userAgentCore.request(request, { onAccept: answered, onRedirect: answered, onReject: answered });
+  }
+
+  // Closes a socket the platform does not answer on. The browser may take
+  // its time over that: sip.js calls the connection closed at once, and
+  // opens another without waiting.
+  private giveUpSocket(): void {
+    this.socketFault = new Error('The platform does not answer on the connection.');
+    void this.userAgent?.transport.disconnect().catch(() => undefined);
+    this.socketFault = undefined;
   }
 
   private createUserAgent(sip: SipModule): void {
@@ -786,13 +961,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         peerConnectionConfiguration: {
           iceServers: this.iceServers,
         },
+        iceGatheringTimeout: this.iceGatheringTimeoutMs,
       },
       delegate: {
         onDisconnect: (error?: Error) => {
-          this.onTransportDisconnect(error);
+          if (ua === this.userAgent) {
+            this.onTransportDisconnect(error ?? this.socketFault);
+          }
         },
         onInvite: (invitation: Invitation) => {
-          this.onIncomingInvite(invitation);
+          this.onIncomingInvite(ua, invitation);
         },
       },
     };
@@ -809,7 +987,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const ua = new sip.UserAgent(uaOptions);
-    installTokenAuthentication(ua, () => this.requireCredentials());
+    installTokenAuthentication(ua, () => this.retired.get(ua) ?? this.requireCredentials());
 
     this.userAgent = ua;
     this.attachBrowserListeners();
@@ -842,6 +1020,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         if (this.registerPromise === exchange) {
           this.registerPromise = undefined;
           this.abandonRegister = undefined;
+          this.useWaitingToken();
         }
       });
       this.registerPromise = exchange;
@@ -872,7 +1051,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       };
       const accepted = (): void => {
         finish();
-        this.registrationPolicy.reset();
+        this.registrationPolicy.accepted(this.token);
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
@@ -941,14 +1120,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (reg !== this.registerer) {
                 return;
               }
-              const err = mapSipResponseError(
-                response.message.statusCode ?? 403,
+              const status = response.message.statusCode ?? 403;
+              let err = mapSipResponseError(
+                status,
                 response.message.reasonPhrase,
                 response.message.getHeader('X-Twilio-Error'),
               );
               if (credential === this.token) {
-                this.registrationPolicy.rejected(response.message.statusCode ?? 403, err.code);
+                err = this.registrationPolicy.rejected(status, err, credential);
                 if (this.registrationPolicy.paused) this.clearReconnectTimer();
+              } else {
+                this.staleRefusal = err;
               }
               refused(err);
             },
@@ -1017,10 +1199,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private onTransportDisconnect(error?: Error): void {
-    if (this.destroyed) {
-      return;
-    }
-
+    this.liveness.stop();
     this.log.warn(`Disconnected${error ? `: ${error.message}` : ''}`);
     const abandoned = this.registerPromise;
     this.giveUpRegister(error);
@@ -1039,8 +1218,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.scheduleReconnect();
   }
 
-  private onIncomingInvite(invitation: Invitation): void {
-    if (this.destroyed) {
+  private onIncomingInvite(ua: UserAgent, invitation: Invitation): void {
+    if (ua !== this.userAgent) {
       // The registration is being given up: nobody is here to answer.
       void invitation.reject({ statusCode: 480 }).catch(() => undefined);
       return;
@@ -1128,13 +1307,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  // The browser is online, or the page is shown, again. A socket that says it
+  // is open may not be.
+  private wake(): void {
+    this.liveness.check(WAKE_ANSWER_MS);
+    if (!this.userAgent?.isConnected() || !this.registered) {
+      this.reconnectNow();
+    }
+  }
+
   private attachBrowserListeners(): void {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !this.onWindowOnline) {
-      this.onWindowOnline = () => {
-        if (this.userAgent && !this.userAgent.isConnected()) {
-          this.reconnectNow();
-        }
-      };
+      this.onWindowOnline = () => this.wake();
       window.addEventListener('online', this.onWindowOnline);
     }
 
@@ -1144,8 +1328,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       !this.onVisibilityChange
     ) {
       this.onVisibilityChange = () => {
-        if (document.visibilityState === 'visible' && (!this.userAgent?.isConnected() || !this.registered)) {
-          this.reconnectNow();
+        if (document.visibilityState === 'visible') {
+          this.wake();
         }
       };
       document.addEventListener('visibilitychange', this.onVisibilityChange);
