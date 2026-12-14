@@ -279,7 +279,6 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
 | `sendDigits()` returns nothing | Returns a promise that resolves once the digits are sent. A failure raises `error` and does not reject it |
 | `sendMessage()` returns the `voiceEventSid` | Returns a promise of the same kind. The `voiceEventSid` is on the message that `messageSent` carries |
-| `call.codec` is always a string | `undefined` until the codec is known |
 | `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 | An exception in a listener reaches the SDK code that raised the event | The other listeners run, and the exception is reported as an uncaught one |
@@ -296,7 +295,6 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 | `Device` members | `edge`, `home` | |
 | `Device` statics | `audioContext`, `extension`, `runPreflight()`, `EventName`, `SoundName` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
-| `Call` statics | `Codec`, `FeedbackIssue`, `FeedbackScore`, `IceGatheringFailureReason`, `MediaFailure` | |
 | `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `inputStream`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
 
 ### Sounds
