@@ -33,7 +33,9 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string. Nothing at all for the token in use |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)` | returns; the token, the identity and the expiry notice stay |
+| `registered` | `updateToken(token)` for another identity | `unregistered` → `registered` | `unregistered`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
 | `destroyed` | `updateOptions(opts)` | unchanged | none | throws `InvalidStateError` |
@@ -71,7 +73,9 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
 | `pending` | remote cancel | `closed` | `cancel` | — |
-| `connecting` / `ringing` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | ignored once `open` or `closed` |
+| `connecting` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | — |
+| `ringing` | remote ringing | unchanged | `ringing(true)` if early media begins, otherwise none | raised again for early media only once |
+| `open` / `reconnecting` / `closed` | remote ringing | unchanged | none | ignored |
 | `connecting` / `ringing` | media opens | `open` | `accept(call)` | emitted only on first open |
 | `connecting` / `ringing` / `open` / `reconnecting` | `disconnect()` | `closed` | `disconnect(call)` | — |
 | `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |
