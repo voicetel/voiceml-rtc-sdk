@@ -98,6 +98,21 @@ export interface Transport extends Emitter<TransportEvents> {
   useOutput?(deviceId: string): Promise<void>;
 
   /**
+   * Closes the connection, and opens none, until resume(): the browser is
+   * putting the page in its back/forward cache, which has no room for one. It
+   * is not a fault, and there is no call. A transport without it, or without
+   * resume(), is left as it is.
+   */
+  suspend?(): void;
+
+  /**
+   * The page is back. Reports whether the identity was registered, or was to
+   * be, and so is to be registered again. register() follows then, and one
+   * that fails is tried again as after a connection that dropped.
+   */
+  resume?(): boolean;
+
+  /**
    * Releases everything the transport holds: the calls, the registration
    * and the connection. With `pageClosing` the page is going away and the
    * user has not asked for the end: a registration through which the device
