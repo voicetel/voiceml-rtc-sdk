@@ -36,9 +36,12 @@ async function heard(device: Device, params: Record<string, string>): Promise<st
   const call = await device.connect({ params });
   const events: string[] = [];
   call.on('error', (error) => events.push(`error:${error.code}`));
-  call.on('disconnect', () => events.push('disconnect'));
-  await settled();
-  await settled();
+  await new Promise<void>((resolve) => {
+    call.on('disconnect', () => {
+      events.push('disconnect');
+      resolve();
+    });
+  });
   expect(call.status()).toBe('closed');
 
   return events;

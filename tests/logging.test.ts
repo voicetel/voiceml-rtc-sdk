@@ -43,8 +43,10 @@ beforeEach(() => {
   }
 });
 
-afterEach(() => {
+afterEach(async () => {
   devices.splice(0).forEach((device) => device.destroy());
+  await settled();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -81,6 +83,7 @@ describe('redact()', () => {
 
 describe('what a device logs', () => {
   it('at debug, names each step of a registration, its loss and its return', async () => {
+    vi.useFakeTimers();
     const { device, registrar } = makeRig('debug');
     await device.register();
     logged(/Connecting to wss:\/\/edge\.example\.com\/ws/, /Connected/, /REGISTER sent/, /Registered/);
@@ -88,7 +91,8 @@ describe('what a device logs', () => {
     lines = [];
     registrar.dropConnection('socket reset');
     logged(/warn .*Disconnected: socket reset/, /Reconnecting in 20 ms/);
-    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(device.state).toBe('registered');
     logged(/Registered/);
 
     lines = [];
