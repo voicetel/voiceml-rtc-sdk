@@ -21,14 +21,14 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | Current state | Action / trigger | Next state | Events emitted | Return / error |
 | --- | --- | --- | --- | --- |
 | `unregistered` | `register()` succeeds | `registering` → `registered` | `registering`, then `registered` | resolves |
-| `unregistered` | `register()` fails | `registering` → `unregistered` | `registering`, then `unregistered`, then `error(err)` | resolves (does not reject) |
+| `unregistered` | `register()` fails | `registering` → `unregistered` | `registering`, then `unregistered`, then `error(err)` | rejects |
 | `registering` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `registered` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `registering` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `registered` | `unregister()` succeeds | `unregistered` | `unregistered` | resolves |
-| `registered` | `unregister()` fails | unchanged | `error(err)` | resolves (does not reject) |
+| `registered` | `unregister()` fails | unchanged | `error(err)` | rejects |
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
