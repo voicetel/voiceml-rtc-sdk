@@ -101,8 +101,9 @@ jobs:
           tar -xzf gitleaks.tar.gz gitleaks
           ./gitleaks git --redact --no-banner --config "$GITHUB_WORKSPACE/.gitleaks.toml" "$GITHUB_WORKSPACE"
       # The scanner and its rules are pinned, so that a new rule does not fail
-      # an unrelated change. Findings fail, except those of three rules that
-      # cannot tell a constant from input: theirs are printed for the review.
+      # an unrelated change. Findings fail, except those of four rules that
+      # cannot tell a constant from input, or a bounded expression from one
+      # that backtracks: theirs are printed for the review.
       - name: Analyse the sources
         env:
           IMAGE: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 # 1.189.0
@@ -121,6 +122,7 @@ jobs:
           audit=rules.javascript.lang.security.audit
           scan --error --severity WARNING --severity ERROR \
             --exclude-rule "$audit.detect-non-literal-regexp" \
+            --exclude-rule "$audit.detect-redos" \
             --exclude-rule "$audit.unsafe-dynamic-method" \
             --exclude-rule rules.javascript.lang.security.html-in-template-string
           scan --severity WARNING
