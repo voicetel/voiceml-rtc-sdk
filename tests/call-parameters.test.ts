@@ -50,10 +50,10 @@ async function placed(callSid?: string): Promise<Call> {
 
 describe('the parameters of a call in', () => {
   it('are those of the platform\'s INVITE, with the client named as one', async () => {
-    const call = await arriving({ from: '+16313530000', to: 'alice', accountSid: 'AC1', callerVerified: true });
+    const call = await arriving({ from: '+12125550123', to: 'alice', accountSid: 'AC1', callerVerified: true });
 
     expect(call.parameters).toEqual({
-      From: '+16313530000',
+      From: '+12125550123',
       To: 'client:alice',
       CallSid: CALL_SID,
       AccountSid: 'AC1',
