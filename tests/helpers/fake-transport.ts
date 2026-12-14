@@ -169,7 +169,7 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
     this.emit('unregistered');
   }
 
-  connect(params: Record<string, string>): FakeTransportCall {
+  connect(params: Record<string, string>): FakeTransportCall | Promise<FakeTransportCall> {
     const call = new FakeTransportCall({}, params);
 
     this.calls.push(call);
@@ -256,9 +256,14 @@ export async function settled(): Promise<void> {
   await nextTimer(0);
 }
 
-/** Drain pending promise chains without advancing the simulated SIP clock. */
+/** Drain pending promises and the timer turn that exposes an early call event. */
 export async function flushMicrotasks(): Promise<void> {
   await setImmediate();
+  if (vi.isFakeTimers()) {
+    await vi.advanceTimersByTimeAsync(0);
+  } else {
+    await nextTimer(0);
+  }
 }
 
 export async function waitForOpen(call: Call): Promise<void> {

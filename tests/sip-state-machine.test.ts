@@ -22,7 +22,7 @@ import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
 import type { CallMessage } from '../src/types.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
-import { tokenExpiringAt } from './helpers/fake-transport.js';
+import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
 
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
@@ -36,6 +36,7 @@ async function flush(turns = 64): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
+  await settled();
 }
 
 function makeRig(

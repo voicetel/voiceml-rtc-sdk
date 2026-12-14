@@ -26,7 +26,7 @@ import { buildPushContactParams } from '../push/contact-params.js';
 import { PushContact } from '../push/push-contact.js';
 import { PushWakeController } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification } from '../push/types.js';
-import type { Transport, TransportCall, TransportEvents } from '../transport.js';
+import type { Transport, TransportEvents } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
@@ -723,17 +723,31 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     });
   }
 
-  connect(params: Record<string, string>): TransportCall {
+  async connect(params: Record<string, string>): Promise<SipTransportCall> {
+    if (this.destroyed) {
+      throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+    }
+
     const call = SipTransportCall.createOutgoing(params, this.mediaConfig());
     this.trackCall(call);
 
-    if (this.destroyed) {
-      this.failPlacing(call, voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
+    try {
+      await this.placeOutgoingCall(call, params);
+      if (this.destroyed) {
+        throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+      }
       return call;
+    } catch (error) {
+      // The Device has no Call to report yet. End the transport call silently
+      // and give the promise the same failure instead of scheduling events.
+      this.calls.delete(call);
+      call.release();
+      queueMicrotask(() => {
+        this.useWaitingToken();
+        this.onPushRegistrationChange();
+      });
+      throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
     }
-
-    void this.placeOutgoingCall(call, params);
-    return call;
   }
 
   private mediaConfig(): SipCallMediaConfig {
@@ -922,47 +936,32 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private async placeOutgoingCall(call: SipTransportCall, params: Record<string, string>): Promise<void> {
-    try {
-      this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
-      await this.ensureConnected();
+    this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
+    await this.ensureConnected();
 
-      if (this.destroyed || !this.userAgent || !this.currentCredentials || !this.sip) {
-        this.failPlacing(call, voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.'));
-        return;
-      }
-
-      const targetName = params.To && params.To.length > 0 ? params.To : DEFAULT_OUTGOING_TARGET;
-      const targetUri = makeTargetUri(this.sip, targetName, this.currentCredentials.domain);
-      if (!targetUri) {
-        this.failPlacing(call, voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${targetName}`));
-        return;
-      }
-
-      const extraHeaders = encodeParamHeaders(params);
-      const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
-        extraHeaders,
-        sessionDescriptionHandlerModifiers: [this.codecModifier],
-        sessionDescriptionHandlerOptions: this.sdhOptions(),
-        // Plays what comes with a 183: the ringback, or an announcement.
-        // sip.js needs an INVITE that does not fork, and the edge sends this
-        // one to a single server.
-        earlyMedia: true,
-      });
-
-      logCall(this.log, call, inviter, 'outgoing');
-      call.startOutgoing(inviter);
-    } catch (error) {
-      this.failPlacing(call, asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+    if (this.destroyed || !this.userAgent || !this.currentCredentials || !this.sip) {
+      throw voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.');
     }
-  }
 
-  // Ends a call that was never sent. The application is given its call by a
-  // promise, so it attaches its listeners a microtask after the call is
-  // made, and a fault found before then would be raised to nobody. A timer
-  // runs after every microtask that is due.
-  private failPlacing(call: SipTransportCall, error: VoiceMLError): void {
-    this.log.error(`Call not placed: ${error.message}`);
-    setTimeout(() => call.failOutgoing(error), 0);
+    const targetName = params.To && params.To.length > 0 ? params.To : DEFAULT_OUTGOING_TARGET;
+    const targetUri = makeTargetUri(this.sip, targetName, this.currentCredentials.domain);
+    if (!targetUri) {
+      throw voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${targetName}`);
+    }
+
+    const extraHeaders = encodeParamHeaders(params);
+    const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
+      extraHeaders,
+      sessionDescriptionHandlerModifiers: [this.codecModifier],
+      sessionDescriptionHandlerOptions: this.sdhOptions(),
+      // Plays what comes with a 183: the ringback, or an announcement.
+      // sip.js needs an INVITE that does not fork, and the edge sends this
+      // one to a single server.
+      earlyMedia: true,
+    });
+
+    logCall(this.log, call, inviter, 'outgoing');
+    await call.startOutgoing(inviter);
   }
 
   private async ensureConnected(): Promise<void> {

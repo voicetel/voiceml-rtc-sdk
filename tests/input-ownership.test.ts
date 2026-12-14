@@ -183,10 +183,16 @@ function supply(request: Request, source: string): Track {
   return track;
 }
 
-async function outgoing(device: Device): Promise<Call> {
-  const call = await device.connect({ params: { To: 'client:bob' } });
+async function pendingOutgoing(device: Device): Promise<{ connecting: Promise<Call> }> {
+  const connecting = device.connect({ params: { To: 'client:bob' } });
   await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0));
-  return call;
+  return { connecting };
+}
+
+async function outgoing(device: Device): Promise<Call> {
+  const { connecting } = await pendingOutgoing(device);
+  supply(requests[0], 'default');
+  return connecting;
 }
 
 async function incoming(device: Device, registrar: FakeRegistrar): Promise<Call> {
@@ -206,21 +212,23 @@ async function flush(turns = 30): Promise<void> {
 }
 
 describe('initial input ownership', () => {
-  it('stops an outgoing result that arrives after disconnect, with no late events', async () => {
+  it('stops a delayed outgoing result when early setup is destroyed, without exposing a call', async () => {
     const { device } = makeRig();
-    const call = await outgoing(device);
+    const { connecting } = await pendingOutgoing(device);
     const events: string[] = [];
-    call.on('error', () => events.push('error'));
-    call.on('disconnect', () => events.push('disconnect'));
-    call.disconnect();
+    device.on('error', () => events.push('error'));
+    device.on('destroyed', () => events.push('destroyed'));
+    device.destroy();
     events.length = 0;
 
     const late = supply(requests[0], 'default');
+    const failure = await connecting.catch((error: unknown) => error);
     await flush();
 
     expect(late.stopped).toBe(true);
+    expect(failure).toBeDefined();
+    expect(device.calls).toEqual([]);
     expect(events).toEqual([]);
-    expect(call.status()).toBe('closed');
   });
 
   it('stops an incoming result that arrives after destroy, with no late events', async () => {
@@ -242,27 +250,34 @@ describe('initial input ownership', () => {
 
   it.each(['outgoing', 'incoming'])('suppresses a late %s acquisition failure after closure', async (direction) => {
     const { device, registrar } = makeRig();
-    const call = direction === 'outgoing' ? await outgoing(device) : await incoming(device, registrar);
+    const call = direction === 'incoming' ? await incoming(device, registrar) : undefined;
+    const pending = call ? undefined : await pendingOutgoing(device);
     const errors: unknown[] = [];
-    call.on('error', (error) => errors.push(error));
-    call.disconnect();
+    call?.on('error', (error) => errors.push(error));
+    device.on('error', (error) => errors.push(error));
+    if (call) call.disconnect();
+    else device.destroy();
 
     requests[0].reject(new DOMException('too late', 'InvalidStateError'));
+    if (pending) await expect(pending.connecting).rejects.toBeDefined();
     await flush();
 
     expect(errors).toEqual([]);
-    expect(call.status()).toBe('closed');
+    if (call) expect(call.status()).toBe('closed');
+    else expect(device.calls).toEqual([]);
   });
 
   it.each(['outgoing', 'incoming'])('stops the initial %s result when an input selection supersedes it', async (direction) => {
     const { device, registrar } = makeRig();
-    const call = direction === 'outgoing' ? await outgoing(device) : await incoming(device, registrar);
+    const earlyCall = direction === 'incoming' ? await incoming(device, registrar) : undefined;
+    const pending = earlyCall ? undefined : await pendingOutgoing(device);
 
     const selection = device.audio!.setInputDevice('headset');
     await vi.waitFor(() => expect(requests).toHaveLength(2));
     const selected = supply(requests[1], 'headset');
     await selection;
     const initial = supply(requests[0], 'default');
+    const call = earlyCall ?? await pending!.connecting;
     await flush();
 
     expect(initial.stopped).toBe(true);
@@ -275,7 +290,6 @@ describe('initial input ownership', () => {
   it.each(['connect', 'accept'])('makes %s wait for a pending selection instead of taking its old constraints', async (method) => {
     const { device, registrar, transport } = makeRig({ allowIncomingWhileBusy: true });
     const first = await outgoing(device);
-    supply(requests[0], 'default');
     await vi.waitFor(() => expect(first.status()).toBe('open'));
     await device.register();
 
@@ -283,9 +297,11 @@ describe('initial input ownership', () => {
     await vi.waitFor(() => expect(requests).toHaveLength(2));
     let incomingMedia: Call | undefined;
     if (method === 'connect') {
-      const media = transport.connect({ To: 'client:bob' });
       const opened = vi.fn();
-      media.on('open', opened);
+      const connecting = transport.connect({ To: 'client:bob' }).then((media) => {
+        media.on('open', opened);
+        return media;
+      });
       await flush();
       expect(requests).toHaveLength(2);
       supply(requests[1], 'headset');
@@ -293,6 +309,7 @@ describe('initial input ownership', () => {
       await vi.waitFor(() => expect(requests).toHaveLength(3));
       expect(requests[2].constraints).toEqual({ audio: HEADSET, video: false });
       supply(requests[2], 'headset-later');
+      const media = await connecting;
       await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
       media.disconnect();
     } else {
@@ -314,8 +331,8 @@ describe('initial input ownership', () => {
   it('closes both tracks when the call ends during replaceTrack and raises nothing later', async () => {
     const { device } = makeRig();
     const call = await outgoing(device);
-    const initial = supply(requests[0], 'default');
     await vi.waitFor(() => expect(call.status()).toBe('open'));
+    const initial = connections[0].getSenders()[0].track!;
     const gate = deferred<void>();
     connections[0].replaceGate = gate.promise;
 
