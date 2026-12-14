@@ -14,6 +14,22 @@ import type { VoiceMLError } from '../errors.js';
 import { decodeToken, isClientIdentity } from '../token.js';
 
 /**
+ * Checks that an object of sip.js has the members its type declarations keep
+ * to themselves and this SDK goes by. They are those of 0.21.2, the version
+ * the package asks for; another may have renamed them, and would then fail
+ * in ways that say nothing of the reason.
+ */
+export function requireMembers(name: string, object: object, members: readonly string[]): void {
+  const missing = members.filter((member) => !(member in object));
+  if (missing.length > 0) {
+    throw voiceMLError(
+      ErrorCode.TransportError,
+      `This version of sip.js is not supported: 0.21.2 is needed. ${name} has no ${missing.join(', ')}.`,
+    );
+  }
+}
+
+/**
  * The registration credentials derived from an access token.
  */
 export interface SipCredentials {
@@ -65,6 +81,7 @@ export class TokenDigestAuthentication {
   private readonly getCredentials: () => SipCredentials;
 
   constructor(inner: Core.DigestAuthentication, credentials: SipCredentials | (() => SipCredentials)) {
+    requireMembers('DigestAuthentication', inner, ['ha1', 'username', 'password']);
     this.inner = inner;
     this.getCredentials = typeof credentials === 'function' ? credentials : (): SipCredentials => credentials;
   }
@@ -125,6 +142,7 @@ export class TokenDigestAuthentication {
  * with the latest token and carries `token="<JWT>"` in its digest header.
  */
 export function installTokenAuthentication(userAgent: UserAgent, getCredentials: () => SipCredentials): void {
+  requireMembers('UserAgentCore.configuration', userAgent.userAgentCore.configuration, ['authenticationFactory']);
   const baseFactory = userAgent.userAgentCore.configuration.authenticationFactory;
   userAgent.userAgentCore.configuration.authenticationFactory = (): Core.DigestAuthentication | undefined => {
     const inner = baseFactory();

@@ -57,14 +57,19 @@ describe('a call that cannot be placed', () => {
   it('for its target, raises error and then disconnect', async () => {
     const { device } = await connected();
 
-    expect(await heard(device, { To: 'sip:@@' })).toEqual([`error:${ErrorCode.MalformedRequest}`, 'disconnect']);
+    // Half of a surrogate pair: no address can be written with it.
+    expect(await heard(device, { To: '\ud800' })).toEqual([`error:${ErrorCode.MalformedRequest}`, 'disconnect']);
   });
 
   it('for its token, raises error and then disconnect', async () => {
-    const { device } = await connected();
-    device.updateToken('not-a-token');
+    const registrar = new FakeRegistrar(DOMAIN);
+    const device = new Device('not-a-token', {
+      sip: { domain: DOMAIN, transportConstructor: registrar.transportConstructor() },
+    });
+    devices.push(device);
 
     expect(await heard(device, { To: '+15550001111' })).toEqual([`error:${ErrorCode.AccessTokenInvalid}`, 'disconnect']);
+    expect(registrar.connectCount).toBe(0);
   });
 
   it('for a destroyed transport, raises error and then disconnect', async () => {
@@ -76,7 +81,7 @@ describe('a call that cannot be placed', () => {
 
   it('raises nothing once the application has ended it', async () => {
     const { device } = await connected();
-    const call = await device.connect({ params: { To: 'sip:@@' } });
+    const call = await device.connect({ params: { To: '\ud800' } });
     const events: string[] = [];
     call.on('error', () => events.push('error'));
     call.on('disconnect', () => events.push('disconnect'));

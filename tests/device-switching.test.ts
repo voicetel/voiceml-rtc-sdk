@@ -1,0 +1,216 @@
+// Changing the microphone or the speaker under several calls at once, where
+// one of them cannot change: all of them do, or none.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionDescriptionHandlerFactory } from 'sip.js';
+import { ErrorCode } from '../src/errors.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
+import type { SipTransportCall } from '../src/sip/sip-call.js';
+import { FakeRegistrar } from './helpers/fake-registrar.js';
+import type { FakeSessionDescriptionHandler } from './helpers/fake-registrar.js';
+import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
+
+const HEADSET: MediaTrackConstraints = { deviceId: { exact: 'headset' } };
+
+class Track {
+  readonly kind = 'audio';
+  enabled = true;
+  stopped = false;
+  constructor(readonly source: unknown) {}
+  stop(): void {
+    this.stopped = true;
+  }
+}
+
+/** What each call sends, and what happens when it is told to send another. */
+class Microphone {
+  track = new Track('first');
+  refusal: unknown;
+  gate: Promise<void> | undefined;
+
+  // As sip.js does it: the old track is stopped once the new one is in place.
+  async replace(track: Track): Promise<void> {
+    await this.gate;
+    if (this.refusal !== undefined) {
+      const refusal = this.refusal;
+      this.refusal = undefined;
+      throw refusal;
+    }
+    this.track.stop();
+    this.track = track;
+  }
+}
+
+interface Speaker {
+  device: string;
+  refuse: string | undefined;
+}
+
+let transport: SipTransport;
+let microphones: Microphone[];
+let speakers: Speaker[];
+let opened: Track[];
+let refuseOpening: string | undefined;
+
+beforeEach(() => {
+  microphones = [];
+  speakers = [];
+  opened = [];
+  refuseOpening = undefined;
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints | true }) => {
+        const source = audio === true ? 'default' : (audio.deviceId as { exact: string }).exact;
+        if (source === refuseOpening) {
+          throw new DOMException('in use', 'NotReadableError');
+        }
+        const track = new Track(source);
+        opened.push(track);
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    },
+  });
+  vi.stubGlobal('document', {
+    createElement: () => {
+      const speaker: Speaker = { device: '', refuse: undefined };
+      speakers.push(speaker);
+      return {
+        play: async () => undefined,
+        pause: () => undefined,
+        setSinkId: async (id: string) => {
+          if (speaker.refuse === id) {
+            throw new DOMException('gone', 'NotFoundError');
+          }
+          speaker.device = id;
+        },
+      };
+    },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
+
+  const registrar = new FakeRegistrar('client.vml.voice.tel');
+  const base = registrar.sdhFactory();
+  const factory: SessionDescriptionHandlerFactory = (session, options) => {
+    const sdh = base(session, options) as FakeSessionDescriptionHandler;
+    const microphone = new Microphone();
+    microphones.push(microphone);
+    return Object.assign(sdh, {
+      localMediaStream: { getTracks: () => [microphone.track], getAudioTracks: () => [microphone.track] },
+      setLocalMediaStream: (stream: { getAudioTracks(): Track[] }) => microphone.replace(stream.getAudioTracks()[0]),
+    });
+  };
+  transport = new SipTransport({
+    domain: 'client.vml.voice.tel',
+    transportConstructor: registrar.transportConstructor(),
+    sessionDescriptionHandlerFactory: factory,
+  });
+  transport.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'));
+});
+
+afterEach(() => {
+  transport.destroy();
+  vi.unstubAllGlobals();
+});
+
+async function openCalls(count: number): Promise<SipTransportCall[]> {
+  const calls = Array.from({ length: count }, () => transport.connect({ To: 'client:bob' }) as SipTransportCall);
+  let open = 0;
+  calls.forEach((call) => call.on('open', () => (open += 1)));
+  await vi.waitFor(() => expect(open).toBe(count), { interval: 1 });
+  return calls;
+}
+
+const sources = (): unknown[] => microphones.map(({ track }) => track.source);
+const openTracks = (): unknown[] => opened.filter((track) => !track.stopped).map((track) => track.source);
+
+describe('changing the microphone', () => {
+  it('changes every call, and closes the ones they had', async () => {
+    await openCalls(2);
+    const before = microphones.map(({ track }) => track);
+
+    await transport.useInput(HEADSET);
+
+    expect(sources()).toEqual(['headset', 'headset']);
+    expect(before.every((track) => track.stopped)).toBe(true);
+    await openCalls(1);
+  });
+
+  it('closes the new one when the call cannot take it, and keeps the choice there was', async () => {
+    await openCalls(1);
+    microphones[0].refusal = new DOMException('closed', 'InvalidStateError');
+
+    await expect(transport.useInput(HEADSET)).rejects.toMatchObject({ code: ErrorCode.MediaConnectionFailed });
+
+    expect(sources()).toEqual(['first']);
+    expect(microphones[0].track.stopped).toBe(false);
+    expect(openTracks()).toEqual([]);
+    const { constraints } = (transport as unknown as { sdhOptions(): { constraints: unknown } }).sdhOptions();
+    expect(constraints).toEqual({ audio: true, video: false });
+  });
+
+  it('takes the calls that had changed back when another cannot', async () => {
+    await openCalls(3);
+    microphones[1].refusal = new DOMException('closed', 'InvalidStateError');
+
+    await expect(transport.useInput(HEADSET)).rejects.toMatchObject({ code: ErrorCode.MediaConnectionFailed });
+
+    expect(sources()).toEqual(['default', 'first', 'default']);
+    expect(openTracks()).toEqual(['default', 'default']);
+  });
+
+  it('leaves a call on the new one when the old one cannot be opened again', async () => {
+    await openCalls(2);
+    microphones[1].refusal = new DOMException('closed', 'InvalidStateError');
+    refuseOpening = 'default';
+
+    await expect(transport.useInput(HEADSET)).rejects.toMatchObject({ code: ErrorCode.MediaConnectionFailed });
+
+    expect(sources()).toEqual(['headset', 'first']);
+    expect(openTracks()).toEqual(['headset']);
+  });
+
+  it.each(['takes it', 'refuses it'])('closes the new one of a call that ends while it %s', async (how) => {
+    const [call] = await openCalls(1);
+    let proceed = (): void => undefined;
+    microphones[0].gate = new Promise((resolve) => (proceed = resolve));
+    microphones[0].refusal = how === 'refuses it' ? new DOMException('closed', 'InvalidStateError') : undefined;
+
+    const change = transport.useInput(HEADSET);
+    await flushMicrotasks();
+    call.disconnect();
+    proceed();
+    await expect(change).resolves.toBeUndefined();
+
+    expect(opened).toHaveLength(1);
+    expect(openTracks()).toEqual([]);
+  });
+});
+
+describe('changing the speaker', () => {
+  it('takes the calls that had changed back when another cannot, and later calls stay there', async () => {
+    await openCalls(2);
+    await transport.useOutput('desk');
+    speakers[1].refuse = 'headphones';
+
+    await expect(transport.useOutput('headphones')).rejects.toMatchObject({
+      code: ErrorCode.MediaConnectionFailed,
+      name: 'PlaybackError',
+      originalError: { name: 'NotFoundError' },
+    });
+
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'desk']);
+    await openCalls(1);
+    expect(speakers[2].device).toBe('desk');
+  });
+
+  it('is not held up by a call that ends meanwhile', async () => {
+    const [call] = await openCalls(1);
+    speakers[0].refuse = 'headphones';
+
+    const change = transport.useOutput('headphones');
+    call.disconnect();
+
+    await expect(change).resolves.toBeUndefined();
+  });
+});

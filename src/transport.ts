@@ -14,12 +14,14 @@
 import type { Emitter } from './emitter.js';
 import type { VoiceMLError } from './errors.js';
 import type { Logger } from './logger.js';
+import type { PushNotification } from './push/types.js';
+import type { PushWakeEvents } from './push/wake-controller.js';
 import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
 
 /**
  * The events of a transport.
  */
-export interface TransportEvents {
+export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | 'callEndedPush' | 'wakeTimeout'> {
   /** The identity is registered: the device can be reached for calls. */
   registered: () => void;
   /** The registration is gone: the connection dropped, or the platform ended it. */
@@ -34,6 +36,16 @@ export interface TransportEvents {
  * A transport: the platform as the SDK sees it.
  */
 export interface Transport extends Emitter<TransportEvents> {
+  handlePushNotification?(payload: unknown): PushNotification | null;
+  declinePushCall?(callId: string): void;
+
+  /**
+   * Who the transport registers as, when it knows better than the token
+   * given last: see updateToken(). A transport without it registers as the
+   * identity that token grants.
+   */
+  readonly identity?: string | undefined;
+
   /**
    * Gives the transport the device's log to write to. Called once, when the
    * device is created. A transport that logs nothing does without it.
@@ -44,6 +56,10 @@ export interface Transport extends Emitter<TransportEvents> {
    * Gives the transport its credential: the access token. Called when the
    * device is created and whenever its token is updated, before anything
    * else is asked of the transport.
+   *
+   * May throw for a token it cannot read, and goes on with the one it has.
+   * A token for another identity has the old one unregistered and the new
+   * one registered, each announced with its event.
    */
   updateToken(token: string): void;
 
