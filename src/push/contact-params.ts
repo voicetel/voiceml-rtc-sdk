@@ -53,18 +53,24 @@ export function normalizePushRegistration(
     throw new InvalidArgumentError('Push registration token is empty or contains invalid SIP URI characters.');
   }
 
-  let param: string | undefined;
-  if (registration.param !== undefined && registration.param !== '') {
-    const trimmed = typeof registration.param === 'string' ? registration.param.trim() : '';
-    if (!isValidPushParamValue(trimmed)) {
-      throw new InvalidArgumentError('Push registration param contains invalid SIP URI characters.');
-    }
-    param = trimmed;
-  }
-
+  const param = normalizedParam(registration);
   return param !== undefined
     ? { provider: registration.provider, token, param }
     : { provider: registration.provider, token };
+}
+
+// The pn-param of a registration, trimmed, or undefined when it has none.
+function normalizedParam(registration: PushRegistration): string | undefined {
+  if (registration.param === undefined || registration.param === '') {
+    return undefined;
+  }
+
+  const trimmed = typeof registration.param === 'string' ? registration.param.trim() : '';
+  if (!isValidPushParamValue(trimmed)) {
+    throw new InvalidArgumentError('Push registration param contains invalid SIP URI characters.');
+  }
+
+  return trimmed;
 }
 
 /**
