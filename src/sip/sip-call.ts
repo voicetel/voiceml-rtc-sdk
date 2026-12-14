@@ -23,6 +23,7 @@ import type { CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError } from './auth.js';
+import { startPlayback } from './playback.js';
 
 const SIP_STATE = {
   Initial: 'Initial',
@@ -300,6 +301,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
   private audioElement: HTMLAudioElement | undefined;
+  private stopPlayback: (() => void) | undefined;
 
   private constructor(
     outgoing: boolean,
@@ -902,16 +904,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const remote = sdh.remoteMediaStream;
     if (remote && !this.audioElement && typeof document !== 'undefined' && typeof document.createElement === 'function') {
       const el = document.createElement('audio');
-      el.autoplay = true;
-      el.srcObject = remote;
       const deviceId = this.mediaConfig.outputDeviceId();
-      if (deviceId !== '' && typeof el.setSinkId === 'function') {
-        void el.setSinkId(deviceId).catch(() => undefined);
-      }
-      if (typeof el.play === 'function') {
-        void Promise.resolve(el.play()).catch(() => undefined);
-      }
+      el.autoplay = !deviceId;
+      el.srcObject = remote;
       this.audioElement = el;
+      this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
       this.emit('audio', el);
     }
   }
@@ -986,6 +983,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.monitor.stop();
     this.clearIceRestart();
     this.cleanupIceListener();
+    this.stopPlayback?.();
+    this.stopPlayback = undefined;
     if (this.audioElement) {
       if (typeof this.audioElement.pause === 'function') {
         this.audioElement.pause();
