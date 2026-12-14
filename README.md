@@ -36,7 +36,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 ### 📞 Compatible Voice Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
 - **Exact state machines** — `Device` (`unregistered`, `registering`, `registered`, `destroyed`) and `Call` (`pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`) enforce legal transitions and event ordering independently of the transport.
-- **-compatible error codes** — `VoiceMLError` carries 's numeric codes (`31002`, `31103`, `31105`, `31205`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
+- **-compatible error codes** — `VoiceMLError` carries 's numeric codes (`20104`, `31002`, `31103`, `31201`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
 
 ### 🔁 Production-Grade SIP-over-WSS Transport
 - **Built on `sip.js` 0.21.2** (peer dependency) — lazy-loaded on first `register()` or `connect()`, so constructing a `Device` opens no socket.
@@ -108,7 +108,7 @@ await device.register();
 
 // Place an outgoing call with custom parameters (up to 800 UTF-8 bytes)
 const outgoing = await device.connect({
-  params: { To: '+18005551234', accountRef: 'order-42' },
+  params: { To: '+12025550123', accountRef: 'order-42' },
 });
 
 outgoing.on('ringing', (hasEarlyMedia) => console.log('Ringing', hasEarlyMedia));
@@ -125,6 +125,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 - `SipTransport` authenticates SIP digest challenges (`401` / `407`) using `grants.identity` as the digest username, the raw access token as the digest password, and an extra `token="<JWT>"` digest parameter.
 - `Device` emits `tokenWillExpire` `tokenRefreshMs` milliseconds before `exp` (default `10000` ms), whether registered or outgoing-only.
+- A token that expired all the same, for example during sleep, is reported with [error `20104`](#-error-handling).
 - Call `device.updateToken(freshToken)` to rotate the credential without tearing down an active call.
 - Pass a custom `credentials(token, domain)` resolver in `SipTransportOptions` if your deployment uses a custom token layout.
 
@@ -141,6 +142,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, `tokenRefreshMs` |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
+| `audio` | accessor | Microphones and speakers: which there are, which is used, and the capture constraints. `null` without media devices |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `tokenWillExpire`, `error` | event | Typed lifecycle and error notifications |
 
 ### `Call`
@@ -151,11 +153,11 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
 | `sendDigits(digits)` | method | Sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
-| `sendMessage(message)` | method | Sends an in-dialog `CallMessage` over SIP `MESSAGE` |
+| `sendMessage(message)` | method | Sends an in-dialog `CallMessage` over SIP `MESSAGE`. `contentType` defaults to `application/json` |
 | `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
 | `parameters`, `customParameters`, `direction`, `codec`, `callerInfo` | accessor | Call metadata, custom parameters, negotiated codec, and caller verification |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
-| `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, and messaging events |
+| `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
 
 ### `SipTransportOptions`
 
@@ -164,7 +166,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`): the account's first domain with registration enabled, which is where `client:` calls are sent |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
-| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Preferred audio codecs in SDP priority order; CN and `telephone-event` follow. G.729 is retained when offered by WebRTC, never injected |
+| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists in its SDP, in order; CN and `telephone-event` follow. The answering side selects the codec. G.729 is retained when offered by WebRTC, never injected |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `1000` / `30000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Randomizes each reconnect delay across `[delay/2, delay]` |
@@ -173,31 +175,50 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 ## 🚨 Error Handling
 
-Every transport, authorization, and media failure is represented as a `VoiceMLError` with -compatible numeric `code`, `description`, `explanation`, `causes`, and `solutions`:
+Every transport, authorization, and media failure is a `VoiceMLError` with 's numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. The SDK raises these itself:
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
-| `31002` | `ConnectionDeclined` | Call rejected or declined (`404`, `480`, `486`, `603`) |
+| `20104` | `AccessTokenExpiredVoice` | Access token expired. The SDK checks `exp` before it registers, and the platform reports it too. Registration stops until `updateToken()` |
+| `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
+| `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`) |
 | `31005` | `SignalingConnectionClosed` | WebSocket signaling connection closed unexpectedly |
+| `31009` | `TransportError` | No transport to send on: it was destroyed, or the push adapter failed |
+| `31100` | `MalformedRequest` | The `To` of a call cannot be made into a SIP address |
 | `31103` | `MaxParameterLengthExceeded` | `connect({ params })` exceeds 800 UTF-8 bytes |
 | `31105` | `InvalidClientName` | Token `grants.identity` fails identity grammar |
-| `31201` | `Authorization` | Registrar rejected authorization (`401` / `403` / `407`) |
-| `31204` | `AccessTokenInvalid` | Access token cannot be decoded or is invalid |
-| `31205` | `AccessTokenExpired` | Access token expired; automatic retries halt until `updateToken()` |
+| `31201` | `Authorization` | Authorization refused with no more precise reason (`401` / `403` / `407`). Registration stops after three refusals in a row, until `updateToken()` |
+| `31204` | `AccessTokenInvalid` | Access token cannot be decoded |
+| `31205` | `AccessTokenExpired` | Refused with a SIP reason that says the token expired, and no code. Registration stops until `updateToken()` |
+| `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
-| `53000` | `SignalingConnectionError` | Signaling connection could not be established (`5xx`) |
+| `53000` | `SignalingConnectionError` | Signaling connection could not be established (`500`, `502`, `503`) |
 | `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out |
 
+These come only from the platform, which names the code in its answer:
+
+| Code | `ErrorCode` constant | Meaning |
+| --- | --- | --- |
+| `20101` | `AccessTokenInvalidVoice` | The platform could not validate the access token |
+| `31001` | `ApplicationNotFound` | The application the token names does not exist |
+| `31101` | `MissingParameterArray` | The request is missing its parameters |
+| `31102` | `AuthorizationTokenMissing` | The request has no access token |
+| `31104` | `InvalidBridgeToken` | The call could not be rejoined |
+| `31202` | `AccessTokenSignatureValidationFailed` | The token was not signed with the secret of its key |
+| `31203` | `NoValidAccount` | The token's account does not exist or is disabled |
+| `31207` | `AccessTokenExpirationTooLong` | The token lives longer than 24 hours |
+
+An expired token has two codes. Check both:
+
 ```ts
-import { ErrorCode, isVoiceMLError, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+import { ErrorCode, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
 
 device.on('error', (err: VoiceMLError) => {
-  if (!isVoiceMLError(err)) return;
-
-  if (err.code === ErrorCode.AccessTokenExpired) {
-    // Mint a new token on your backend and rotate it
+  if (err.code === ErrorCode.AccessTokenExpiredVoice || err.code === ErrorCode.AccessTokenExpired) {
+    // Mint a new token on your backend. A device that was registered, or was
+    // registering, registers again with it.
     void refreshToken().then((fresh) => device.updateToken(fresh));
   }
 });
@@ -215,17 +236,19 @@ Misuse of the API is different: a call the code should not have made throws, or 
 
 ## 🔁 Migration from `the reference SDK`
 
-The `Device` and `Call` APIs, event names, state names, and numeric error codes match `the reference SDK`:
+Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your client domain in `sip`. The token does not name the domain, so `new Device(token)` alone does not work yet.
 
 ```ts
-// Before — 
+// Before: 
 import { Device } from 'the reference SDK';
 
 const device = new Device(Token, { logLevel: 'warn' });
 await device.register();
-const call = await device.connect({ params: { To: '+18005551234' } });
+const call = await device.connect({ params: { To: '+12025550123' } });
+```
 
-// After — VoiceML
+```ts
+// After: VoiceML
 import { Device } from '@voicetel/voiceml-rtc-sdk';
 
 const device = new Device(voicemlToken, {
@@ -233,13 +256,55 @@ const device = new Device(voicemlToken, {
   sip: { domain: 'example.vml.voice.tel' },
 });
 await device.register();
-const call = await device.connect({ params: { To: '+18005551234' } });
+const call = await device.connect({ params: { To: '+12025550123' } });
 ```
 
-Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your client domain in `sip`. The token does not name the domain, so `new Device(token)` alone does not work yet.
+The comparison below is with the type declarations of `the reference SDK` 2.19.1.
 
-VoiceML prefers Opus. To match  Voice SDK 2.19.1's PCMU-first order, set
-`sip.codecPreferences` on both devices:
+### What matches
+
+- Every event of `Device` and `Call`, with its arguments, and every state of both.
+- The methods and accessors of both, except for those in the next two tables.
+- The `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, and `tokenRefreshMs` options.
+- The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
+
+### What differs
+
+|  | This SDK |
+| --- | --- |
+| `new Device(token)` | `sip: { domain }` is required, or a `transport` of your own |
+| `edge` picks a region | The client domain leads to the nearest edge. `sip.server` sets another address |
+| `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
+| `sendDigits()` returns nothing | Returns a promise that resolves once the digits are sent. A failure raises `error` and does not reject it |
+| `sendMessage()` returns the `voiceEventSid` | Returns a promise of the same kind. The `voiceEventSid` is on the message that `messageSent` carries |
+| `call.codec` is always a string | `undefined` until the codec is known |
+| `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
+| Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
+| An exception in a listener reaches the SDK code that raised the event | The other listeners run, and the exception is reported as an uncaught one |
+
+### What is absent
+
+From JavaScript, an option that is not supported is ignored without a warning. In TypeScript it is a compile error.
+
+| Where | Not in this SDK | Instead |
+| --- | --- | --- |
+| `Device` options | `appName`, `appVersion`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
+| `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
+| `Device` members | `edge`, `home` | |
+| `Device` statics | `audioContext`, `extension`, `runPreflight()`, `EventName`, `SoundName` | |
+| `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
+| `Call` statics | `Codec`, `FeedbackIssue`, `FeedbackScore`, `IceGatheringFailureReason`, `MediaFailure` | |
+| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `inputStream`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
+
+### Sounds
+
+**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event.
+
+### Codecs
+
+VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.1 does, set
+`sip.codecPreferences`:
 
 ```ts
 const device = new Device(token, {
@@ -247,8 +312,13 @@ const device = new Device(token, {
 });
 ```
 
-This limits audio codecs to PCMU and Opus. The peer must also support PCMU
-for the call to use it. Check `call.codec` after `accept` to see what was negotiated.
+This is the order in which this device lists its codecs, and it removes the
+ones not named. It does not decide the codec of the call: the side that
+answers selects it, and a call that offers PCMU first can still use Opus. To
+rule Opus out, leave it out of the list; the other side must then support
+PCMU. Check `call.codec` after `accept` to see what was negotiated.
+
+### A rejected `client:` call
 
 For a `client:` destination, `180 Ringing` or `183 Session Progress` followed by `486 Busy Here`
 without an explicit platform error matches the SDK receiver's `reject()`
