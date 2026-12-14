@@ -1,4 +1,5 @@
-// The event emitter behind Device and Call.
+// The event emitters of the SDK: the one an application holds, behind Device,
+// Call and device.audio, and the one a transport reports through.
 //
 // The events an object raises are a closed set, declared as a map from
 // event name to listener: a listener for an event the object never raises,
@@ -9,13 +10,22 @@
 // eventNames, listeners, rawListeners, listenerCount, getMaxListeners,
 // setMaxListeners).
 //
-// The semantics are Node's but for one: listeners run in the order they
-// were added, a once-listener is removed before it runs, and
-// removeListener matches the original listener of a once-listener. An
-// exception a listener throws does not reach the caller of emit, which here
-// is nearly always the SDK in the middle of a change of state: the other
-// listeners run, the change is completed, and the exception is reported as
-// one that nothing caught, so that the console and window.onerror have it.
+// The semantics are Node's: listeners run in the order they were added, with
+// the emitter as `this`; a once-listener is removed before it runs; and
+// removeListener matches the original listener of a once-listener.
+//
+// What becomes of an exception a listener throws is where the two differ.
+//
+// - PublicEmitter does as the EventEmitter of 's SDK (events 3.3.0): the
+//   exception stops the listeners after it and reaches the caller of emit, and
+//   an `error` that nobody listens for is thrown. So the SDK changes its own
+//   state before it raises an event, or finishes the change whatever is thrown
+//   (see runAll).
+// - Emitter keeps it from the caller, which is a transport in the middle of a
+//   change of state: the other listeners run, and the exception is reported as
+//   one that nothing caught, so that the console and window.onerror have it.
+//   In 's SDK such an exception leaves through the handler of the
+//   WebSocket, and is reported the same.
 
 /**
  * A listener: a function called with the arguments of its event.
@@ -48,9 +58,11 @@ function isListener(value: unknown): value is Listener {
   return typeof value === 'function';
 }
 
-// Hands an exception to whatever the platform does with one that nothing
-// caught. Where there is no reportError, a microtask of its own throws it.
-function reportUncaught(error: unknown): void {
+/**
+ * Hands an exception to whatever the platform does with one that nothing
+ * caught. Where there is no reportError, a microtask of its own throws it.
+ */
+export function reportUncaught(error: unknown): void {
   const { reportError } = globalThis as { reportError?: (error: unknown) => void };
   if (typeof reportError === 'function') {
     reportError(error);
@@ -62,6 +74,52 @@ function reportUncaught(error: unknown): void {
   });
 }
 
+/**
+ * Runs something on whose behalf nobody waits: what it throws is reported as
+ * an exception that nothing caught.
+ */
+export function detached(run: () => void): void {
+  try {
+    run();
+  } catch (error) {
+    reportUncaught(error);
+  }
+}
+
+/**
+ * Runs every step of a change, whatever an earlier one throws, and then throws
+ * what the first threw. What later ones threw is reported as uncaught.
+ */
+export function runAll(...steps: Array<() => void>): void {
+  const thrown: unknown[] = [];
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      thrown.push(error);
+    }
+  }
+
+  if (thrown.length > 0) {
+    thrown.slice(1).forEach(reportUncaught);
+    throw thrown[0];
+  }
+}
+
+// What an `error` event nobody listens for throws: the error itself, or one
+// that carries what was given in its place.
+function unhandled(error: unknown): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+
+  const detail = error ? ` (${(error as { message?: unknown }).message})` : '';
+  return Object.assign(new Error(`Unhandled error.${detail}`), { context: error });
+}
+
+/**
+ * The emitter of a transport, whose listeners are the SDK's own.
+ */
 export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
   /**
    * The most listeners an instance takes for one event before it says so.
@@ -144,22 +202,12 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
    * exception is reported as an uncaught one.
    */
   emit<K extends keyof Events>(event: K, ...args: Parameters<Events[K]>): boolean {
-    const list = this.list(event, false);
-    const snapshot = [...list];
-
-    for (const listener of snapshot) {
-      if (isOnce(listener)) {
-        this.remove(event, listener);
-      }
-
-      try {
-        (listener as (...args: unknown[]) => unknown)(...args);
-      } catch (error) {
-        reportUncaught(error);
-      }
+    const listeners = this.rawListeners(event);
+    for (const listener of listeners) {
+      detached(() => void Reflect.apply(listener, this, args));
     }
 
-    return snapshot.length > 0;
+    return listeners.length > 0;
   }
 
   /**
@@ -225,9 +273,16 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
       throw new TypeError('listener must be a function');
     }
 
+    // An event raised by a listener of the same event finds the wrapper gone,
+    // and the one under way still has it.
+    let fired = false;
     const wrapper = ((...args: never[]) => {
+      if (fired) {
+        return undefined;
+      }
+      fired = true;
       this.remove(event, wrapper);
-      original(...args);
+      return Reflect.apply(original, this, args);
     }) as OnceListener;
 
     wrapper.listener = original;
@@ -285,5 +340,28 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
     }
 
     return list ?? [];
+  }
+}
+
+/**
+ * The emitter an application holds, as the EventEmitter of 's SDK is.
+ */
+export class PublicEmitter<Events extends { [K in keyof Events]: AnyListener }> extends Emitter<Events> {
+  /**
+   * Raises event with args, and reports whether any listener ran. What a
+   * listener throws reaches the caller, and the listeners after it do not
+   * run. An `error` without a listener is thrown.
+   */
+  override emit<K extends keyof Events>(event: K, ...args: Parameters<Events[K]>): boolean {
+    const listeners = this.rawListeners(event);
+    if (event === 'error' && listeners.length === 0) {
+      throw unhandled(args[0]);
+    }
+
+    for (const listener of listeners) {
+      Reflect.apply(listener, this, args);
+    }
+
+    return listeners.length > 0;
   }
 }

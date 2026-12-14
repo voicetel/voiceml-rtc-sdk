@@ -2,7 +2,7 @@
 // uses. It is what 's `device.audio` is, without the sounds, which
 // this SDK does not play, and without audio processors.
 
-import { Emitter } from '../emitter.js';
+import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, NotSupportedError, asVoiceMLError } from '../errors.js';
 
 export interface AudioHelperEvents {
@@ -32,7 +32,7 @@ export interface OutputDevices {
   set(deviceId: string | string[]): Promise<void>;
 }
 
-export class AudioHelper extends Emitter<AudioHelperEvents> {
+export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The microphones there are, by device ID. */
   readonly availableInputDevices = new Map<string, MediaDeviceInfo>();
 
@@ -156,7 +156,7 @@ export class AudioHelper extends Emitter<AudioHelperEvents> {
     }
 
     if (changed && !this.destroyed) {
-      this.emit('deviceChange', lost);
+      detached(() => this.emit('deviceChange', lost));
     }
   }
 

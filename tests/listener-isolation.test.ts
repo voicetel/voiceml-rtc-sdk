@@ -1,6 +1,8 @@
-// A listener of the application that throws. The SDK raises its events in
-// the middle of its own changes of state, so each test drives the real
-// transport and asks for the state there would have been without the throw.
+// A listener of the application that throws. As in 's SDK the exception
+// goes to whoever raised the event: to the application, for what one of its
+// own calls raised, and otherwise to nobody, which makes it an uncaught one.
+// Each test drives the real transport and asks for the state there would have
+// been without the throw.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -47,6 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const device of devices.splice(0)) {
+    device.removeAllListeners();
     device.destroy();
   }
   vi.useRealTimers();
@@ -64,6 +67,49 @@ describe('a listener that throws', () => {
     await device.unregister();
     expect(device.state).toBe('unregistered');
     expect(failures()).toEqual(['registered listener failed']);
+  });
+
+  it('on registering: the device registers, and register() rejects with the exception', async () => {
+    const { device } = makeRig();
+    device.on('registering', thrower('registering'));
+
+    await expect(device.register()).rejects.toThrow('registering listener failed');
+
+    expect(device.state).toBe('registered');
+    expect(failures()).toEqual([]);
+  });
+
+  it('on registering, with a refusal: register() rejects with the refusal', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable' };
+    device.on('registering', thrower('registering'));
+    device.on('error', () => undefined);
+
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+
+    expect(device.state).toBe('unregistered');
+    expect(failures()).toEqual(['registering listener failed']);
+  });
+
+  it('on the disconnect of the call an accepted one replaces: the accepted one opens', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const pending: Call[] = [];
+    device.on('incoming', (arrived) => pending.push(arrived));
+    registrar.sendIncomingInvite();
+    registrar.sendIncomingInvite();
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    const [first, second] = pending;
+    first.accept();
+    await vi.waitFor(() => expect(first.status()).toBe('open'));
+    first.on('disconnect', thrower('disconnect'));
+
+    expect(() => second.accept()).toThrow('disconnect listener failed');
+
+    expect(first.status()).toBe('closed');
+    await vi.waitFor(() => expect(second.status()).toBe('open'));
+    expect(device.calls).toEqual([second]);
+    expect(failures()).toEqual([]);
   });
 
   it('on unregistered and error: the device still reconnects', async () => {
@@ -111,11 +157,11 @@ describe('a listener that throws', () => {
     device.on('destroyed', destroyed);
 
     await vi.waitFor(() => expect(call.status()).toBe('open'));
-    device.destroy();
+    expect(() => device.destroy()).toThrow('disconnect listener failed');
 
     expect(device.state).toBe('destroyed');
     expect(destroyed).toHaveBeenCalledTimes(1);
-    expect(failures()).toEqual(['accept listener failed', 'disconnect listener failed']);
+    expect(failures()).toEqual(['accept listener failed']);
     await vi.waitFor(() => expect(registrar.received.some((message) => message.method === 'BYE')).toBe(true));
     await vi.waitFor(() => expect(registrar.activeTransport!.isConnected()).toBe(false));
   });

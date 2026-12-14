@@ -11,8 +11,8 @@
 // what those mean. Every rule here is the behaviour of 's own Call.
 
 import type { VoiceMLError } from './errors.js';
-import { InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError } from './errors.js';
-import { Emitter } from './emitter.js';
+import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError } from './errors.js';
+import { PublicEmitter, detached, runAll } from './emitter.js';
 import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
 import { CallDirection, CallStatus } from './types.js';
@@ -74,7 +74,14 @@ export interface CallEvents {
 // ignored instead, and a closed call is already over.
 const CAN_DISCONNECT: readonly CallStatus[] = ['connecting', 'ringing', 'open', 'reconnecting'];
 
-export class Call extends Emitter<CallEvents> {
+// Whether what ended a call was its media, here, and not the far side.
+// 's SDK closes a call whose media failed and then says why. What the
+// far side ended a call with is told first.
+function isMediaFailure(error: VoiceMLError | undefined): boolean {
+  return error !== undefined && (isMicrophoneError(error) || error.code === ErrorCode.MediaConnectionFailed);
+}
+
+export class Call extends PublicEmitter<CallEvents> {
   /** The statuses a call passes through, as .Call.State has them. */
   static readonly State = CallStatus;
 
@@ -130,6 +137,10 @@ export class Call extends Emitter<CallEvents> {
     this.statusValue = status;
     this.codecValue = media.codec;
 
+    // As 's Call, this listens for its own errors: one that the
+    // application does not listen for is not thrown.
+    this.on('error', () => undefined);
+
     media.on('ringing', (hasEarlyMedia) => this.onRinging(hasEarlyMedia));
     media.on('open', () => this.onOpen());
     media.on('closed', (end) => this.onRemoteEnd(end));
@@ -163,10 +174,18 @@ export class Call extends Emitter<CallEvents> {
     }
 
     this.statusValue = 'connecting';
-    this.beforeAccept?.(this);
-    if (this.statusValue !== 'connecting') return;
+    // It ends the call there was, and a listener of that one may throw.
+    runAll(
+      () => this.beforeAccept?.(this),
+      () => this.openMedia(),
+    );
+  }
 
-    this.media.accept().catch((error: unknown) => this.onAcceptFailed(error));
+  // Not if the call was ended meanwhile, by a listener of the one before it.
+  private openMedia(): void {
+    if (this.statusValue === 'connecting') {
+      this.media.accept().catch((error: unknown) => detached(() => this.onAcceptFailed(error)));
+    }
   }
 
   /**
@@ -414,26 +433,26 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
-    this.fail(end.error);
+    this.fail(end.error, isMediaFailure(end.error));
   }
 
-  // Ends the call, for a reason when there is one. The reason comes first, so
-  // that it is known by the time the call is disconnected. A microphone that
-  // could not be used is the exception, as in 's: the call never began,
-  // so it is disconnected and the reason follows, on the call alone. The
-  // device has let go of it by then.
-  private fail(error: VoiceMLError | undefined): void {
-    const after = error !== undefined && isMicrophoneError(error);
+  // Ends the call, for a reason when there is one, which is told before the
+  // end or after it. The call is over by the time this returns, whatever a
+  // listener throws.
+  private fail(error: VoiceMLError | undefined, endFirst: boolean): void {
+    const tell = (): void => void (error && this.emit('error', error));
+    const end = (): void => {
+      // A listener of the error may have ended it already.
+      if (this.statusValue !== 'closed') {
+        this.close();
+        this.emit('disconnect', this);
+      }
+    };
 
-    if (error && !after) {
-      this.emit('error', error);
-    }
-
-    this.close();
-    this.emit('disconnect', this);
-
-    if (after) {
-      this.emit('error', error);
+    if (endFirst) {
+      runAll(end, tell);
+    } else {
+      runAll(tell, end);
     }
   }
 
@@ -444,7 +463,7 @@ export class Call extends Emitter<CallEvents> {
       return;
     }
 
-    this.fail(asVoiceMLError(error));
+    this.fail(asVoiceMLError(error), true);
   }
 
   private onReconnecting(error: VoiceMLError): void {
@@ -489,13 +508,13 @@ export class Call extends Emitter<CallEvents> {
       await operation(this.media);
     } catch (error) {
       if (this.status() !== 'closed') {
-        this.emit('error', asVoiceMLError(error));
+        detached(() => this.emit('error', asVoiceMLError(error)));
       }
       return;
     }
 
-    if (this.status() !== 'closed') {
-      onSuccess?.();
+    if (onSuccess && this.status() !== 'closed') {
+      detached(onSuccess);
     }
   }
 }
