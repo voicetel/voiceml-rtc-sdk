@@ -81,10 +81,7 @@ const token = await fetch('/api/voiceml/token').then((r) => r.text());
 
 const device = new Device(token, {
   logLevel: 'warn',
-  sip: {
-    server: 'wss://edge.voiceml.voicetel.com:8089/ws',
-    domain: 'example.vml.voice.tel',
-  },
+  sip: { domain: 'example.vml.voice.tel' },
 });
 
 device.on('registered', () => {
@@ -165,8 +162,8 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `server` | *(required)* | Secure WebSocket URI of the SIP edge (`wss://…`) |
-| `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`) |
+| `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`): the account's first domain with registration enabled, which is where `client:` calls are sent |
+| `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Preferred audio codecs in SDP priority order; CN and `telephone-event` follow. G.729 is retained when offered by WebRTC, never injected |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
@@ -234,23 +231,20 @@ import { Device } from '@voicetel/voiceml-rtc-sdk';
 
 const device = new Device(voicemlToken, {
   logLevel: 'warn',
-  sip: {
-    server: 'wss://edge.voiceml.voicetel.com:8089/ws',
-    domain: 'example.vml.voice.tel',
-  },
+  sip: { domain: 'example.vml.voice.tel' },
 });
 await device.register();
 const call = await device.connect({ params: { To: '+18005551234' } });
 ```
 
-Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your VoiceML SIP edge and domain in `sip`. Once the default platform edge and client domain are finalized, `new Device(token)` will work without explicit `sip` options.
+Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your client domain in `sip`. The token does not name the domain, so `new Device(token)` alone does not work yet.
 
 VoiceML prefers Opus. To match  Voice SDK 2.19.1's PCMU-first order, set
 `sip.codecPreferences` on both devices:
 
 ```ts
 const device = new Device(token, {
-  sip: { server, domain, codecPreferences: ['pcmu', 'opus'] },
+  sip: { domain, codecPreferences: ['pcmu', 'opus'] },
 });
 ```
 
