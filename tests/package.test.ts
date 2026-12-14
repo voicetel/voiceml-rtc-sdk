@@ -1,17 +1,19 @@
 // Verifies that the package a consumer installs is complete: after a build,
-// the ESM entry, the CommonJS entry and the type declarations all exist and
-// agree, both built entries load cleanly in real Node processes (where
+// the ESM entry, the CommonJS entry and the type declarations of each exist
+// and agree, both built entries load cleanly in real Node processes (where
 // Vitest's own resolver cannot hide missing extensions), the CommonJS build
-// is really CommonJS, and its source maps lead back to the repository's
-// source. Skipped when there is no build, so a plain test run stays
-// independent of the build step.
+// is really CommonJS, the source maps carry the source, and the packed
+// tarball compiles in TypeScript projects of every kind. Skipped when there
+// is no build, so a plain test run stays independent of the build step.
 
-import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const entry = (...parts: string[]) => resolve(root, 'dist', ...parts);
@@ -19,12 +21,34 @@ const built = existsSync(entry('esm', 'index.js'));
 
 const require = createRequire(import.meta.url);
 
+/** The files under dist/ whose names end in suffix, as paths relative to it. */
+function builtFiles(suffix: string): string[] {
+  return readdirSync(entry(), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith(suffix));
+}
+
 describe('the built package', () => {
-  it.skipIf(!built)('has the three entries the manifest names', () => {
+  it.skipIf(!built)('has the entries the manifest names', () => {
     const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
-    expect(existsSync(resolve(root, manifest.module))).toBe(true);
-    expect(existsSync(resolve(root, manifest.main))).toBe(true);
-    expect(existsSync(resolve(root, manifest.types))).toBe(true);
+    const { import: esm, require: cjs, default: fallback } = manifest.exports['.'];
+    for (const path of [
+      manifest.module, manifest.main, manifest.types,
+      esm.types, esm.default, cjs.types, cjs.default, fallback,
+    ]) {
+      expect(existsSync(resolve(root, path)), `${path} is missing`).toBe(true);
+    }
+  });
+
+  it('gives each module system declarations of its own kind', () => {
+    // TypeScript reads a .d.ts under "type": "module" as an ES module, which
+    // a CommonJS project may not import (TS1479). "default" matches anything,
+    // so nothing may follow it.
+    const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+    const conditions = manifest.exports['.'];
+    expect(Object.keys(conditions)).toEqual(['import', 'require', 'default']);
+    expect(Object.keys(conditions.import)).toEqual(['types', 'default']);
+    expect(Object.keys(conditions.require)).toEqual(['types', 'default']);
+    expect(conditions.import.types).toMatch(/\.d\.ts$/);
+    expect(conditions.require.types).toMatch(/\.d\.cts$/);
   });
 
   it.skipIf(!built)('answers the same from import and from require', async () => {
@@ -84,14 +108,34 @@ describe('the built package', () => {
     expect(source).toContain('exports.VERSION');
   });
 
-  it.skipIf(!built)('points every CommonJS source map at a file that exists', () => {
-    const map = JSON.parse(readFileSync(entry('cjs', 'index.cjs.map'), 'utf8'));
-    expect(map.file).toBe('index.cjs');
-    for (const source of map.sources) {
-      expect(existsSync(resolve(entry('cjs'), source)), `${source} is missing`).toBe(true);
+  it.skipIf(!built)('declares the same for CommonJS as for ESM, file for file', () => {
+    const names = (dir: string, suffix: string) =>
+      builtFiles(suffix).filter((name) => name.startsWith(dir)).map((name) => name.slice(dir.length, -suffix.length)).sort();
+    expect(names('cjs/', '.d.cts')).toEqual(names('types/', '.d.ts'));
+
+    for (const name of builtFiles('.d.cts')) {
+      const source = readFileSync(entry(name), 'utf8');
+      for (const [, specifier] of source.matchAll(/(?:from\s+|import\()["'](\.[^"']+)["']/g)) {
+        const target = resolve(dirname(entry(name)), specifier.replace(/\.cjs$/, '.d.cts'));
+        expect(specifier, `${name} imports ${specifier}`).toMatch(/\.cjs$/);
+        expect(existsSync(target), `${name} imports ${specifier}`).toBe(true);
+      }
     }
-    const source = readFileSync(entry('cjs', 'index.cjs'), 'utf8');
-    expect(source).toMatch(/\/\/# sourceMappingURL=index\.cjs\.map$/);
+  });
+
+  it.skipIf(!built)('carries the source in every source map, for src/ is not in the package', () => {
+    const maps = builtFiles('.map');
+    expect(maps).toHaveLength(builtFiles('.js').length + builtFiles('.cjs').length);
+
+    for (const name of maps) {
+      const map = JSON.parse(readFileSync(entry(name), 'utf8'));
+      const script = name.slice(0, -'.map'.length);
+      const [source] = map.sources;
+      expect(script.endsWith(map.file), `${name} names ${map.file}`).toBe(true);
+      expect(readFileSync(entry(script), 'utf8').endsWith(`//# sourceMappingURL=${map.file}.map`)).toBe(true);
+      expect(map.sources).toHaveLength(1);
+      expect(map.sourcesContent).toEqual([readFileSync(resolve(dirname(entry(name)), source), 'utf8')]);
+    }
   });
 
   it('lists only what a consumer needs', () => {
@@ -134,4 +178,59 @@ describe('the built package', () => {
     scan(srcDir);
     expect(bare).toEqual([]);
   });
+});
+
+describe.skipIf(!built)('the packed package in a TypeScript project', () => {
+  const tsc = resolve(root, 'node_modules', 'typescript', 'bin', 'tsc');
+  let dir: string;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'voiceml-rtc-sdk-'));
+    const installed = join(dir, 'node_modules', '@voicetel', 'voiceml-rtc-sdk');
+    mkdirSync(installed, { recursive: true });
+    symlinkSync(resolve(root, 'node_modules', 'sip.js'), join(dir, 'node_modules', 'sip.js'), 'dir');
+
+    const packed = execFileSync('npm', ['pack', '--ignore-scripts', '--silent', '--pack-destination', dir], { cwd: root, encoding: 'utf8' });
+    execFileSync('tar', ['-xzf', join(dir, packed.trim()), '-C', installed, '--strip-components=1']);
+  }, 60_000);
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['CommonJS, node16', 'commonjs', { module: 'node16', moduleResolution: 'node16' }],
+    ['CommonJS, nodenext', 'commonjs', { module: 'nodenext', moduleResolution: 'nodenext' }],
+    ['CommonJS, node10', 'commonjs', { module: 'commonjs', moduleResolution: 'node10', ignoreDeprecations: '6.0' }],
+    ['ESM, node16', 'module', { module: 'node16', moduleResolution: 'node16' }],
+    ['ESM, nodenext', 'module', { module: 'nodenext', moduleResolution: 'nodenext' }],
+    ['ESM, bundler', 'module', { module: 'esnext', moduleResolution: 'bundler' }],
+  ])('compiles with its declarations checked: %s', async (name, type, compilerOptions) => {
+    const project = join(dir, name.replace(/\W+/g, '-'));
+    mkdirSync(project);
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ type }));
+    writeFileSync(join(project, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: {
+        target: 'es2022', lib: ['es2022', 'dom', 'dom.iterable'], types: [],
+        strict: true, skipLibCheck: false, noEmit: true, ...compilerOptions,
+      },
+      files: ['main.ts'],
+    }));
+    writeFileSync(join(project, 'main.ts'), `
+      import { Device, ErrorCode, type Call, type SipTransportOptions, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+
+      const sip: SipTransportOptions = { domain: 'example.vml.voice.tel' };
+      const device = new Device('token', { sip });
+      device.on('incoming', (call: Call) => call.accept());
+      device.on('error', (error: VoiceMLError) => console.error(error.code === ErrorCode.AccessTokenExpired));
+      // @ts-expect-error the declarations are found, and are not any
+      device.on('notAnEvent', () => undefined);
+    `);
+
+    const errors = await promisify(execFile)(process.execPath, [tsc, '-p', project]).then(
+      () => '',
+      (failure: { stdout: string }) => failure.stdout,
+    );
+    expect(errors).toBe('');
+  }, 60_000);
 });
