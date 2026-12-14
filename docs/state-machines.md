@@ -71,7 +71,10 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
 | `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
-| non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | a page that enters the back/forward cache with no call is left as it was |
+| non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | also when the page may be cached (`persisted`) and there is a call: one in progress, one being placed, or one that rings |
+| `registering` / `registered` | the page goes into the back/forward cache with no call | `unregistered` | `unregistered` | the connection is closed and stays closed; a `register()` under way rejects, without an `error` event |
+| `unregistered` | the page goes into the back/forward cache with no call | unchanged | none | as above |
+| `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
 | non-`destroyed` | transport `error(20104)` or `error(31205)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
 | non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once, next tick if already in window) | — |
