@@ -154,6 +154,7 @@ export class Device extends Emitter<DeviceEvents> {
   private identityValue: string | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private onBeforeUnload: ((event: BeforeUnloadEvent) => void) | undefined;
+  private onPageHide: ((event: PageTransitionEvent) => void) | undefined;
 
   constructor(token: string, options: DeviceOptions) {
     super();
@@ -187,6 +188,8 @@ export class Device extends Emitter<DeviceEvents> {
     if (options.closeProtection) {
       this.armCloseProtection(typeof options.closeProtection === 'string' ? options.closeProtection : DEFAULT_CLOSE_PROTECTION_MESSAGE);
     }
+
+    this.armPageHideTeardown();
   }
 
   /**
@@ -338,6 +341,10 @@ export class Device extends Emitter<DeviceEvents> {
    * neither place nor take calls afterwards.
    */
   destroy(): void {
+    if (this.stateValue === 'destroyed') {
+      return;
+    }
+
     for (const call of this.callsList) {
       call.reject();
     }
@@ -345,6 +352,7 @@ export class Device extends Emitter<DeviceEvents> {
     this.disconnectAll();
     this.stopExpiryTimer();
     this.disarmCloseProtection();
+    this.disarmPageHideTeardown();
 
     if (this.stateValue === 'registering' || this.stateValue === 'registered') {
       this.setState('unregistered');
@@ -594,6 +602,35 @@ export class Device extends Emitter<DeviceEvents> {
     if (this.onBeforeUnload && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('beforeunload', this.onBeforeUnload);
       this.onBeforeUnload = undefined;
+    }
+  }
+
+  // --- leaving the page ---
+
+  // Closing or navigating away from the page ends the device: the call
+  // gets its BYE and the registration its un-REGISTER before the socket
+  // closes, so that neither outlives the page. A page that enters the
+  // back/forward cache with no call is to be restored as it was, and is
+  // left alone.
+  private armPageHideTeardown(): void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+
+    this.onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted && !this.activeCall()) {
+        return;
+      }
+
+      this.destroy();
+    };
+    window.addEventListener('pagehide', this.onPageHide);
+  }
+
+  private disarmPageHideTeardown(): void {
+    if (this.onPageHide && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('pagehide', this.onPageHide);
+      this.onPageHide = undefined;
     }
   }
 }
