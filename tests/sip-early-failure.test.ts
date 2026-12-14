@@ -61,10 +61,14 @@ describe('a call that cannot be placed', () => {
   });
 
   it('for its token, raises error and then disconnect', async () => {
-    const { device } = await connected();
-    device.updateToken('not-a-token');
+    const registrar = new FakeRegistrar(DOMAIN);
+    const device = new Device('not-a-token', {
+      sip: { domain: DOMAIN, transportConstructor: registrar.transportConstructor() },
+    });
+    devices.push(device);
 
     expect(await heard(device, { To: '+15550001111' })).toEqual([`error:${ErrorCode.AccessTokenInvalid}`, 'disconnect']);
+    expect(registrar.connectCount).toBe(0);
   });
 
   it('for a destroyed transport, raises error and then disconnect', async () => {
