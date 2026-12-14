@@ -17,6 +17,10 @@ export interface MediaStats {
   /** In milliseconds. */
   rtt: number | undefined;
   codecName: string;
+  /** The local address of the ICE pair in use, where the browser reports one. */
+  localAddress?: string | undefined;
+  /** The remote address of the ICE pair in use, where the browser reports one. */
+  remoteAddress?: string | undefined;
 }
 
 // The members read here, of whichever kind of entry has them.
@@ -36,6 +40,11 @@ interface StatsEntry {
   roundTripTime?: number;
   currentRoundTripTime?: number;
   selectedCandidatePairId?: string;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+  address?: string;
+  /** The deprecated spelling of `address`, which older browsers report. */
+  ip?: string;
   nominated?: boolean;
   selected?: boolean;
   state?: string;
@@ -79,6 +88,7 @@ export async function readStats(connection: RTCPeerConnection): Promise<MediaSta
     jitter: jitterOf(inbound),
     rtt: roundTrip(report, entries),
     codecName: codecOf(report, outbound, inbound),
+    ...addressesOf(report, entries),
   };
 }
 
@@ -119,6 +129,32 @@ function roundTrip(report: ReadonlyMap<string, StatsEntry>, entries: StatsEntry[
     );
 
   return pair?.currentRoundTripTime === undefined ? undefined : pair.currentRoundTripTime * SECOND;
+}
+
+// The addresses of the pair of ICE in use, as 's samples carry them:
+// the transport last reported names the pair it selected, and the pair names
+// its two candidates. Where the browser has chosen no pair yet, a sample
+// carries no addresses at all. `ip` is the deprecated spelling of `address`.
+function addressesOf(
+  report: ReadonlyMap<string, StatsEntry>,
+  entries: StatsEntry[],
+): { localAddress?: string | undefined; remoteAddress?: string | undefined } {
+  const transportId = entries.filter((entry) => entry.type === 'transport').at(-1)?.id;
+  const selectedId = transportId === undefined ? undefined : report.get(transportId)?.selectedCandidatePairId;
+  const pair = selectedId === undefined ? undefined : report.get(selectedId);
+  if (pair === undefined) {
+    return {};
+  }
+
+  const addressOf = (id: string | undefined): string | undefined => {
+    const candidate = id === undefined ? undefined : report.get(id);
+    return candidate?.address || candidate?.ip;
+  };
+
+  return {
+    localAddress: addressOf(pair.localCandidateId),
+    remoteAddress: addressOf(pair.remoteCandidateId),
+  };
 }
 
 /**
