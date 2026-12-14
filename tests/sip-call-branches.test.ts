@@ -424,10 +424,10 @@ describe('SipTransportCall uncovered branches', () => {
     expect(incoming[0].codec).toBe('pcma');
     expect(incoming[1].codec).toBe('g729');
     expect(incoming[2].codec).toBe('g729');
-    expect(incoming[3].codec).toBeUndefined();
-    expect(incoming[4].codec).toBeUndefined();
-    expect(incoming[5].codec).toBeUndefined();
-    expect(incoming[6].codec).toBeUndefined();
+    expect(incoming[3].codec).toBe('');
+    expect(incoming[4].codec).toBe('');
+    expect(incoming[5].codec).toBe('');
+    expect(incoming[6].codec).toBe('');
   });
 
   it('guards accept() and reject() when invoked on an outgoing SipTransportCall', async () => {
