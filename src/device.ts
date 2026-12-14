@@ -365,6 +365,10 @@ export class Device extends Emitter<DeviceEvents> {
    * neither place nor take calls afterwards.
    */
   destroy(): void {
+    this.tearDown(false);
+  }
+
+  private tearDown(pageClosing: boolean): void {
     if (this.stateValue === 'destroyed') {
       return;
     }
@@ -383,7 +387,7 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     this.audio?.destroy();
-    this.transport.destroy();
+    this.transport.destroy({ pageClosing });
     this.setState('destroyed');
     this.callsList.clear();
     this.removeAllListeners();
@@ -655,7 +659,7 @@ export class Device extends Emitter<DeviceEvents> {
         return;
       }
 
-      this.destroy();
+      this.tearDown(true);
     };
     window.addEventListener('pagehide', this.onPageHide);
   }

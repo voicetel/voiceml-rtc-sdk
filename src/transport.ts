@@ -97,9 +97,11 @@ export interface Transport extends Emitter<TransportEvents> {
 
   /**
    * Releases everything the transport holds: the calls, the registration
-   * and the connection.
+   * and the connection. With `pageClosing` the page is going away and the
+   * user has not asked for the end: a registration through which the device
+   * can be woken by push is left in place.
    */
-  destroy(): void;
+  destroy(options?: { pageClosing?: boolean }): void;
 }
 
 /**
