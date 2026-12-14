@@ -126,8 +126,6 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   private outputLevels: number[] = [];
   /** The input levels of each of the last seconds. */
   private inputSeconds: number[][] = [];
-  /** The output levels of each of the last seconds. */
-  private outputSeconds: number[][] = [];
   private readonly raised = new Map<string, number>();
   private startedAt = 0;
   private reading = false;
@@ -156,7 +154,6 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.meter?.close();
     this.meter = this.source && local && remote ? VolumeMeter.create(local, remote) : undefined;
     this.inputSeconds = [];
-    this.outputSeconds = [];
   }
 
   /** Stops measuring, and forgets what was measured. */
@@ -171,7 +168,6 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.inputLevels = [];
     this.outputLevels = [];
     this.inputSeconds = [];
-    this.outputSeconds = [];
     this.raised.clear();
     this.failing = false;
   }
@@ -254,9 +250,6 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       this.inputSeconds = [...this.inputSeconds, inputLevels].slice(-SAMPLES_KEPT);
     }
     const outputLevels = this.outputLevels.splice(0);
-    if (outputLevels.length > 0) {
-      this.outputSeconds = [...this.outputSeconds, outputLevels].slice(-SAMPLES_KEPT);
-    }
 
     return {
       timestamp: stats.timestamp,
@@ -311,26 +304,27 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     }
   }
 
+  // The output level is measured into the samples, but a constant one is
+  // not warned about publicly:  keeps its
+  // audio-level-constant-audio-output-level to its own logs.
   private checkConstantLevels(): void {
     if (this.source?.isMuted?.()) {
       // What was heard before does not count towards what follows.
       this.inputSeconds = [];
-      this.outputSeconds = [];
       return;
     }
 
-    this.checkConstantLevel('audioInputLevel', this.inputSeconds);
-    this.checkConstantLevel('audioOutputLevel', this.outputSeconds);
+    this.checkConstantLevel(this.inputSeconds);
   }
 
-  private checkConstantLevel(measure: 'audioInputLevel' | 'audioOutputLevel', seconds: number[][]): void {
+  private checkConstantLevel(seconds: number[][]): void {
     if (seconds.length < SAMPLES_KEPT) {
       return;
     }
 
     const value = deviation(seconds.flat());
     const data: WarningData = {
-      name: measure,
+      name: 'audioInputLevel',
       value,
       values: [],
       samples: [...this.samples],
