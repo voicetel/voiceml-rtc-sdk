@@ -10,6 +10,8 @@
 import type {
   Invitation,
   Registerer,
+  Session,
+  SessionDescriptionHandler,
   SessionDescriptionHandlerFactory,
   SessionDescriptionHandlerModifier,
   SessionDescriptionHandlerOptions,
@@ -311,6 +313,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly codecModifier: SessionDescriptionHandlerModifier;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
+  /** Initial acquisition waits for this, then reads inputConstraints afresh. */
+  private inputChange: Promise<void> = Promise.resolve();
   private outputDeviceId = '';
   private readonly registerExpires: number;
   private readonly reconnectMinMs: number;
@@ -750,6 +754,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return {
       codecModifier: this.codecModifier,
       sdhOptions: () => this.sdhOptions(),
+      pendingSelection: () => this.inputChange,
       outputDeviceId: () => this.outputDeviceId,
       dtmfPauseMs: this.dtmfPauseMs,
     };
@@ -788,6 +793,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * back when another cannot: it is all of them or none.
    */
   async useInput(constraints: MediaTrackConstraints): Promise<void> {
+    const change = this.changeInput(constraints);
+    // Initial acquisition waits for the outcome but handles a failed selection
+    // by using the choice that stayed in place.
+    this.inputChange = change.catch(() => undefined);
+    await change;
+  }
+
+  private async changeInput(constraints: MediaTrackConstraints): Promise<void> {
     const calls = [...this.calls];
     const opened = await Promise.allSettled(calls.map((call) => call.openInput(constraints)));
     const failed = opened.find((each) => each.status === 'rejected');
@@ -1033,6 +1046,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.socketFault = undefined;
   }
 
+  private acquireInitialMedia(
+    session: Session,
+    constraints: MediaStreamConstraints,
+    handler: SessionDescriptionHandler,
+  ): Promise<MediaStream> {
+    const call = [...this.calls].find((each) => each.ownsSession(session));
+    if (!call) {
+      return Promise.reject(new Error('The call that owns this media session is gone.'));
+    }
+    return call.acquireInitialMedia(constraints, handler);
+  }
+
   private createUserAgent(sip: SipModule): void {
     const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
     this.currentCredentials = creds;
@@ -1096,8 +1121,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (this.sessionDescriptionHandlerFactory) {
       uaOptions.sessionDescriptionHandlerFactory = this.sessionDescriptionHandlerFactory;
     } else {
-      const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory();
-      uaOptions.sessionDescriptionHandlerFactory = (session, options) => supportIceRestart(browserHandler(session, options));
+      uaOptions.sessionDescriptionHandlerFactory = (session, options) => {
+        const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory((constraints, handler) =>
+          this.acquireInitialMedia(session, constraints, handler),
+        );
+        return supportIceRestart(browserHandler(session, options));
+      };
     }
 
     const ua = new sip.UserAgent(uaOptions);

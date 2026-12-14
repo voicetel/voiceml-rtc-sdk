@@ -24,6 +24,7 @@ import type { CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError, requireMembers } from './auth.js';
+import { InitialInput } from './initial-input.js';
 import { startPlayback } from './playback.js';
 
 const SIP_STATE = {
@@ -57,6 +58,8 @@ export interface SipCallMediaConfig {
   readonly codecModifier: SessionDescriptionHandlerModifier;
   /** How a call that starts now captures. */
   readonly sdhOptions: () => SessionDescriptionHandlerOptions;
+  /** Settles when the input selection in progress is over, successfully or not. */
+  readonly pendingSelection?: () => Promise<void>;
   /** The speaker to play on. An empty string is the default one. */
   readonly outputDeviceId: () => string;
   readonly dtmfPauseMs: number;
@@ -305,6 +308,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly outgoing: boolean;
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
+  private readonly initialInput: InitialInput;
   // What this call was started with. It stays the same for its life: sip.js
   // opens the microphone again for an offer whose constraints differ.
   private sdhOptions: SessionDescriptionHandlerOptions;
@@ -360,6 +364,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.clientTarget = outgoing && /^client:.+/i.test(customParameters.get('To') ?? '');
     this.callerInfo = callerInfo;
     this.mediaConfig = mediaConfig;
+    this.initialInput = new InitialInput({
+      ended: () => this.hasEnded(),
+      constraints: () => this.mediaConfig.sdhOptions().constraints,
+      pendingSelection: () => this.mediaConfig.pendingSelection?.() ?? Promise.resolve(),
+    });
     this.sdhOptions = mediaConfig.sdhOptions();
 
     this.monitor.on('sample', (sample) => this.emit('sample', sample));
@@ -409,6 +418,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    */
   static createOutgoing(params: Record<string, string>, mediaConfig: SipCallMediaConfig): SipTransportCall {
     return new SipTransportCall(true, {}, new Map(Object.entries(params)), null, mediaConfig);
+  }
+
+  /** Identifies the session for the transport's initial media factory. */
+  ownsSession(session: Session): boolean {
+    return this.session === session;
+  }
+
+  /** Acquires the first microphone under this call's ownership. */
+  acquireInitialMedia(constraints: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
+    return this.initialInput.acquire(constraints, handler);
   }
 
   get codec(): Codec | undefined {
@@ -548,6 +567,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         sessionDescriptionHandlerOptions: this.sdhOptions,
       });
     } catch (error) {
+      if (this.hasEnded()) {
+        return;
+      }
       const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
       this.pendingEnd = { cause: 'hangup', error: failure };
       throw failure;
@@ -1002,6 +1024,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
+    this.initialInput.guard(sdh);
     const pc = sdh.peerConnection;
     if (pc && pc !== this.trackedPc && typeof pc.addEventListener === 'function') {
       this.cleanupIceListener();
@@ -1079,6 +1102,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return { use: () => Promise.resolve(), discard: () => undefined };
     }
 
+    this.initialInput.supersede();
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: Object.keys(constraints).length > 0 ? constraints : true,
     });
@@ -1098,6 +1122,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         // sip.js closes the one in use once this one has taken its place.
         try {
           await sdh.setLocalMediaStream?.(stream);
+          this.initialInput.markReplaced();
         } catch (error) {
           discard();
           if (this.hasEnded()) {
@@ -1148,6 +1173,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private cleanupMediaHandlers(): void {
+    this.initialInput.close();
     this.monitor.stop();
     this.clearIceRestart();
     this.cleanupIceListener();
