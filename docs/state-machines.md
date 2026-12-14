@@ -62,8 +62,8 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early input / connection / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string. Nothing at all for the token in use |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)` | returns; the token, the identity and the expiry notice stay |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (counts `tokenWillExpire` anew) | returns; throws `InvalidArgumentError` on non-string. The token in use is only counted anew |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)`, after the method has returned | returns; the token, the identity and the expiry notice stay |
 | `registered` | `updateToken(token)` for another identity | `unregistered` → `registered` | `unregistered`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
@@ -77,10 +77,32 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
 | non-`destroyed` | transport `error(20104)` or `error(31205)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
-| non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once, next tick if already in window) | — |
+| non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (next tick if already in window) | see [The expiry notice](#the-expiry-notice) |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
 | `destroyed` | transport `incoming` | unchanged | none | transport call ignored |
+
+### The expiry notice
+
+`tokenWillExpire` is counted as in `the reference SDK` 2.19.1
+(`tests/token-lifecycle.test.ts` runs both side by side):
+
+- From the first connection to the platform, which `register()` or `connect()`
+  opens. A device that has done neither is not told.
+- Anew from each later connection, and from each `updateToken()`. In the last
+  seconds of a token the notice is therefore given again when the connection
+  is restored, or when the same token is given once more, though not twice
+  within a second.
+- With the `tokenRefreshMs` there is at that time: `updateOptions()` changes
+  the notice after the next connection or token, and not the one under way.
+- Without regard to the registration: `unregister()` and a connection that is
+  down do not stop it.
+
+One difference is deliberate. 's SDK keeps the timer of a token that was
+replaced, gives its notice all the same, and then may not give that of the new
+one. Here only the token in use has a notice.
+
+### Placing and answering
 
 As in `the reference SDK` 2.19.1 (`Device.connect`, `isBusy`, `beforeAccept`),
 pending invitations can coexist and do not make the device busy. Placing a

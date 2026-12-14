@@ -162,6 +162,11 @@ const TOKEN_FAULTS: ReadonlySet<number> = new Set([
   ErrorCode.AccessTokenExpirationTooLong,
 ]);
 
+// The expiry notice for one token is given again after each connection in its
+// last seconds, and when updateToken() is given that token once more. 's
+// SDK has a round trip to the platform in between, which this stands for.
+const REPEATED_NOTICE_MS = 1_000;
+
 /** The lead of the expiry notice: what was given, when it makes sense. */
 function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
@@ -277,7 +282,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   private identityValue: string | null = null;
+  /** The transport has had a connection to the platform. */
+  private connected = false;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The expiry notice given last: for which token, and when. */
+  private lastNotice: { token: string | undefined; at: number } = { token: undefined, at: 0 };
   private onBeforeUnload: ((event: BeforeUnloadEvent) => void) | undefined;
   private onPageHide: ((event: PageTransitionEvent) => void) | undefined;
   private onPageShow: ((event: PageTransitionEvent) => void) | undefined;
@@ -307,6 +316,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.transport.setLogger?.(this.log);
     this.audio = this.createAudio();
     this.transport.updateToken(token);
+    this.transport.on('connected', () => this.onConnected());
     this.transport.on('registered', () => this.onRegistered());
     this.transport.on('unregistered', () => this.onUnregistered());
     this.transport.on('error', (error) => this.onTransportError(error));
@@ -314,7 +324,6 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.transport.on('incomingPush', (notification) => this.emit('incomingPush', notification));
     this.transport.on('callEndedPush', (notification) => this.emit('callEndedPush', notification));
     this.transport.on('wakeTimeout', (notification) => this.emit('wakeTimeout', notification));
-    this.startExpiryTimer();
 
     this.setCloseProtection(options.closeProtection);
     this.watchPage();
@@ -499,6 +508,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw error;
     }
 
+    if (!this.connected) {
+      this.onConnected();
+    }
     const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
 
@@ -575,20 +587,26 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     const previous = this.tokenValue;
-    if (token === previous) {
-      return;
+    if (token !== previous) {
+      this.tokenValue = token;
+      try {
+        this.transport.updateToken(token);
+      } catch (error) {
+        this.tokenValue = previous;
+        // Not from inside this method: with  it is the platform that
+        // finds the fault, and its answer comes later.
+        queueMicrotask(() => {
+          if (!this.inState('destroyed')) {
+            detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid)));
+          }
+        });
+        return;
+      }
     }
 
-    this.tokenValue = token;
-    try {
-      this.transport.updateToken(token);
-    } catch (error) {
-      this.tokenValue = previous;
-      detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid)));
-      return;
+    if (this.connected) {
+      this.startExpiryTimer();
     }
-
-    this.startExpiryTimer();
   }
 
   /**
@@ -612,7 +630,6 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     if (options.tokenRefreshMs !== undefined) {
       this.options.tokenRefreshMs = refreshLead(options.tokenRefreshMs);
-      if (this.expiryTimer !== undefined) this.startExpiryTimer();
     }
 
     if (options.closeProtection !== undefined) {
@@ -663,11 +680,21 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   // --- what the transport reports, and what it means for the device ---
 
+  private onConnected(): void {
+    if (this.stateValue !== 'destroyed') {
+      this.connected = true;
+      this.startExpiryTimer();
+    }
+  }
+
   private onRegistered(): void {
     if (this.stateValue === 'destroyed') {
       return;
     }
 
+    if (!this.connected) {
+      this.onConnected();
+    }
     this.identityValue = this.transport.identity ?? this.identityOf(this.tokenValue);
     this.setState('registered');
   }
@@ -736,16 +763,25 @@ export class Device extends PublicEmitter<DeviceEvents> {
     return isClientIdentity(identity) ? identity : null;
   }
 
-  // The notice belongs to the credential, independent of registration.
+  // The notice that the token in use will expire, as 's SDK counts it:
+  // from a connection to the platform, with every later one and every token
+  // given meanwhile starting it anew, and with the lead set at that time. It
+  // goes on without the registration, and while the connection is down.
   private startExpiryTimer(): void {
     this.stopExpiryTimer();
 
-    const left = tokenLifetimeLeft(this.tokenValue, Date.now());
+    const now = Date.now();
+    const left = tokenLifetimeLeft(this.tokenValue, now);
     if (left === null || left <= 0) {
       return;
     }
 
-    const remaining = Math.max(0, left - this.options.tokenRefreshMs);
+    const { token, at } = this.lastNotice;
+    const remaining = Math.max(
+      left - this.options.tokenRefreshMs,
+      token === this.tokenValue ? at + REPEATED_NOTICE_MS - now : 0,
+      0,
+    );
     const maxDelay = 0x7fffffff;
 
     this.expiryTimer = setTimeout(() => {
@@ -754,6 +790,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
         this.startExpiryTimer();
         return;
       }
+      this.lastNotice = { token: this.tokenValue, at: Date.now() };
       this.emit('tokenWillExpire', this);
     }, Math.min(remaining, maxDelay));
   }
