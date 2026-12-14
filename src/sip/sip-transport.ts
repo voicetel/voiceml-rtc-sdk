@@ -367,6 +367,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  /** The page is in the back/forward cache: no connection is opened. */
+  private suspended = false;
   private destroyed = false;
   private readonly liveness: Liveness;
   /** Why this transport closed the socket itself. */
@@ -650,8 +652,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // while there is a token worth trying.
   private onRegisterFailed(error: VoiceMLError): void {
     // What became of a token replaced since is no news of the one in use,
-    // whose REGISTER follows.
-    if (this.destroyed || error === this.staleRefusal) {
+    // whose REGISTER follows. A page that is put away gave this one up.
+    if (this.destroyed || this.suspended || error === this.staleRefusal) {
       return;
     }
 
@@ -891,6 +893,33 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  /**
+   * Closes the connection for a page that goes into the back/forward cache.
+   * The contact stays at the registrar, which would have to challenge the
+   * request that removes it and cannot reach the page any more. The next
+   * registration has the same one.
+   */
+  suspend(): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    this.log.debug('The page may be cached: closing the connection');
+    this.suspended = true;
+    this.reregisterQueued = false;
+    this.clearReconnectTimer();
+    void this.userAgent?.transport.disconnect().catch(() => undefined);
+  }
+
+  resume(): boolean {
+    this.suspended = false;
+    // register() takes the place of this retry, and puts it back if it fails.
+    this.scheduleReconnect();
+    this.reconnectDelayMs = this.reconnectMinMs;
+
+    return this.canRegister();
+  }
+
   destroy(options?: { pageClosing?: boolean }): void {
     if (this.destroyed) {
       return;
@@ -1022,6 +1051,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     if (!this.userAgent) {
       this.createUserAgent(sip);
+    }
+
+    if (this.suspended) {
+      throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.');
     }
 
     const ua = this.userAgent!;
@@ -1440,7 +1473,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   /** Whether there is something for a reconnect to do. */
   private needsSocket(): boolean {
-    if (this.destroyed || !this.userAgent) {
+    if (this.destroyed || this.suspended || !this.userAgent) {
       return false;
     }
 
