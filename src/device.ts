@@ -164,7 +164,7 @@ export class Device extends Emitter<DeviceEvents> {
 
     const transport = options?.transport ?? (options?.sip ? new SipTransport(options.sip) : undefined);
     if (!transport) {
-      throw new InvalidArgumentError('A `transport` is required: new Device(token, { transport })');
+      throw new InvalidArgumentError('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
     }
 
     this.tokenValue = token;

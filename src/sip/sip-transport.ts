@@ -59,8 +59,12 @@ const DEFAULT_OUTGOING_TARGET = 'client';
  * Configuration for SipTransport.
  */
 export interface SipTransportOptions {
-  /** Secure WebSocket URI of the SIP edge (e.g. `wss://edge.voiceml.voicetel.com:8089/ws`). */
-  server: string;
+  /**
+   * Secure WebSocket URI of the SIP edge. Defaults to port 8443 of a
+   * `*.vml.voice.tel` domain, whose name leads to the nearest node. Any
+   * other domain needs it.
+   */
+  server?: string | undefined;
 
   /** SIP registrar domain for this client (e.g. `example.vml.voice.tel`). */
   domain: string;
@@ -112,6 +116,12 @@ export interface SipTransportOptions {
    * or custom WebRTC environments).
    */
   sessionDescriptionHandlerFactory?: SessionDescriptionHandlerFactory | undefined;
+}
+
+// Every name in the platform's zone resolves to its nearest node, whose
+// certificate covers the name and which takes secure WebSockets on this port.
+function defaultServer(domain: string): string | undefined {
+  return /^[a-z0-9-]+\.vml\.voice\.tel$/i.test(domain) ? `wss://${domain}:8443` : undefined;
 }
 
 function makeTargetUri(
@@ -238,15 +248,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   constructor(options: SipTransportOptions) {
     super();
 
-    if (!options || typeof options.server !== 'string' || options.server.trim().length === 0) {
-      throw new InvalidArgumentError('SipTransport requires a non-empty `server` WebSocket URL.');
-    }
-
-    if (typeof options.domain !== 'string' || options.domain.trim().length === 0) {
+    if (!options || typeof options.domain !== 'string' || options.domain.trim().length === 0) {
       throw new InvalidArgumentError('SipTransport requires a non-empty `domain`.');
     }
 
-    this.server = options.server;
+    const server = options.server === undefined ? defaultServer(options.domain.trim()) : options.server;
+    if (typeof server !== 'string' || server.trim().length === 0) {
+      throw new InvalidArgumentError('SipTransport requires a non-empty `server` WebSocket URL for a domain outside vml.voice.tel.');
+    }
+
+    this.server = server;
     this.defaultDomain = options.domain;
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];

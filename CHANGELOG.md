@@ -17,6 +17,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `sip.server` is optional for a `*.vml.voice.tel` domain: `new Device(token, { sip: { domain } })`. The address the README gave before did not exist.
 - Incoming calls use `X-VoiceML-From` for `call.parameters.From` when it names a valid client, so numeric identities such as `client:7501` remain distinct from phone numbers.
 - A `client:` call rejected with SIP 486 after 180 Ringing now emits call-only `31000 UnknownError` before disconnect, matching  Voice SDK 2.19.1. Explicit platform codes still take precedence.
 - Node 20.19 is the lowest version supported, and continuous integration runs on 20.19, 22 and 24.
