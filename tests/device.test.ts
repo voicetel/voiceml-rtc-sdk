@@ -1215,3 +1215,34 @@ describe('the statics', () => {
     expect(Device.isSupported).toBe(false);
   });
 });
+
+describe('the options  takes', () => {
+  it('accepts the application name and version, and logs them at debug', () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+
+    const { device } = makeDevice({ appName: 'Console', appVersion: '2.1.0', logLevel: 'debug' });
+
+    expect(device.state).toBe('unregistered');
+    expect(debug).toHaveBeenCalledWith('[Device] Application: Console 2.1.0');
+  });
+
+  it('says nothing about the application when none was given', () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+
+    makeDevice({ logLevel: 'debug' });
+
+    expect(debug).not.toHaveBeenCalledWith(expect.stringContaining('Application'));
+  });
+
+  it('accepts disableAudioContextSounds; the SDK plays no sounds either way', () => {
+    const { device } = makeDevice({ disableAudioContextSounds: true });
+
+    expect(device.state).toBe('unregistered');
+  });
+
+  it('accepts the codecPreferences option, which a custom transport ignores', () => {
+    const { device } = makeDevice({ codecPreferences: ['pcmu', 'opus'] });
+
+    expect(device.state).toBe('unregistered');
+  });
+});

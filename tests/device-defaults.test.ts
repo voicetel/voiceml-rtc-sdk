@@ -62,3 +62,46 @@ describe('the edge a device connects to', () => {
     expect(() => new Device(TOKEN, { sip: { domain: ' ' } })).toThrow('requires a non-empty `domain`');
   });
 });
+
+async function flush(turns = 64): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe('the codecPreferences Device option', () => {
+  function rig(preferences: readonly string[] | undefined, sipPreferences: readonly string[] | undefined) {
+    const registrar = new FakeRegistrar('client.vml.voice.tel');
+    const device = new Device(TOKEN, {
+      ...(preferences !== undefined ? { codecPreferences: preferences } : {}),
+      sip: {
+        domain: 'client.vml.voice.tel',
+        server: 'wss://edge.voiceml.voicetel.com:8089/ws',
+        ...(sipPreferences !== undefined ? { codecPreferences: sipPreferences } : {}),
+        transportConstructor: registrar.transportConstructor(),
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    return { device, registrar };
+  }
+
+  it('is passed to the SipTransport the device builds', async () => {
+    const { device, registrar } = rig(['pcmu', 'opus'], undefined);
+    const call = await device.connect({ params: { To: '+18005550123' } });
+    await flush();
+
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 0 111');
+    call.disconnect();
+    device.destroy();
+  });
+
+  it('is overridden by sip.codecPreferences', async () => {
+    const { device, registrar } = rig(['g729', 'pcmu'], ['pcmu', 'opus']);
+    const call = await device.connect({ params: { To: '+18005550123' } });
+    await flush();
+
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 0 111');
+    call.disconnect();
+    device.destroy();
+  });
+});
