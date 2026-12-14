@@ -78,10 +78,7 @@ import { Device, type Call, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk'
 // Fetch a short-lived VoiceML access token from your backend
 const token = await fetch('/api/voiceml/token').then((r) => r.text());
 
-const device = new Device(token, {
-  logLevel: 'warn',
-  sip: { domain: 'example.vml.voice.tel' },
-});
+const device = new Device(token, { logLevel: 'warn' });
 
 device.on('registered', () => {
   console.log('Ready as', device.identity);
@@ -170,7 +167,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`): the account's first domain with registration enabled, which is where `client:` calls are sent |
+| `domain` | from the token | SIP registrar domain. The token names its account, and the platform takes the device to the account's first domain with registration enabled, which is where `client:` calls are sent. Set it for another domain (`<tenant>.vml.voice.tel`), or for a token that names no account |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
@@ -254,7 +251,7 @@ Misuse of the API is different: a call the code should not have made throws, or 
 
 ## 🔁 Migration from `the reference SDK`
 
-Switch your backend token endpoint to mint a VoiceML access token, swap the import, and pass your client domain in `sip`. The token does not name the domain, so `new Device(token)` alone does not work yet.
+Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
 
 The promise boundaries match 's: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
@@ -279,10 +276,7 @@ call.on('error', (error) => console.error(error));
 // After: VoiceML
 import { Device } from '@voicetel/voiceml-rtc-sdk';
 
-const device = new Device(voicemlToken, {
-  logLevel: 'warn',
-  sip: { domain: 'example.vml.voice.tel' },
-});
+const device = new Device(voicemlToken, { logLevel: 'warn' });
 await device.register();
 // The same early-setup rejection boundary applies here.
 const call = await device.connect({ params: { To: '+12025550123' } });
@@ -296,6 +290,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 - Every event of `Device` and `Call`, with its arguments, and every state of both.
 - What becomes of an exception in a listener, and of an `error` that nobody listens for; which errors are raised on the `Device` and which on the `Call`; and whether `error` comes before `disconnect` or after it. See [Events and exceptions](docs/state-machines.md#events-and-exceptions).
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
+- `new Device(token)`, with nothing else to configure.
 - The methods and accessors of both, except for those in the next two tables.
 - The `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
@@ -304,8 +299,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 
 |  | This SDK |
 | --- | --- |
-| `new Device(token)` | `sip: { domain }` is required, or a `transport` of your own |
-| `edge` picks a region | The client domain leads to the nearest edge. `sip.server` sets another address |
+| `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
 | `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
@@ -331,12 +325,10 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 ### Codecs
 
 VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.1 does, set
-`sip.codecPreferences`:
+`codecPreferences`:
 
 ```ts
-const device = new Device(token, {
-  sip: { domain, codecPreferences: ['pcmu', 'opus'] },
-});
+const device = new Device(token, { codecPreferences: ['pcmu', 'opus'] });
 ```
 
 Both `codecPreferences` and `maxAverageBitrate` are also options of the
