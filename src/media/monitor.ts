@@ -1,9 +1,11 @@
 // The quality of a call's media: a sample a second, the volumes in between,
 // and a warning when a measure crosses its threshold.
 //
-// The measures, the thresholds, the names of the warnings and the moments
-// they are raised and cleared at are those of 's Voice SDK 2.19, so
-// that an application reads them as it reads 's.
+// The measures, the thresholds and the moments they are raised and cleared
+// at are those of 's Voice SDK 2.19. The warning names are 's
+// public ones: `network-quality-*` for the network measures and
+// `audio-level-*` for the constant audio levels, so that an application
+// reads them as it reads 's.
 
 import { Emitter } from '../emitter.js';
 import type { CallSample, WarningData } from '../types.js';
@@ -38,7 +40,6 @@ type Measure = 'bytesReceived' | 'bytesSent' | 'jitter' | 'mos' | 'packetsLostFr
 // A warning raised when enough of the last samples are past a limit, or
 // their average is, and cleared when few enough are.
 interface Rule {
-  warning: string;
   measure: Measure;
   threshold: { name: 'min' | 'max' | 'maxAverage'; value: number };
   /** How many of the last samples are looked at. */
@@ -54,25 +55,56 @@ interface Rule {
 const usual = { of: SAMPLES_KEPT, raise: 3, clear: 0 };
 
 const RULES: readonly Rule[] = [
-  { warning: 'low-bytes-received', measure: 'bytesReceived', threshold: { name: 'min', value: 1 }, of: 3, raise: 3, clear: 2 },
-  { warning: 'low-bytes-sent', measure: 'bytesSent', threshold: { name: 'min', value: 1 }, of: 3, raise: 3, clear: 2 },
-  { warning: 'high-jitter', measure: 'jitter', threshold: { name: 'max', value: 30 }, ...usual },
-  { warning: 'low-mos', measure: 'mos', threshold: { name: 'min', value: 3 }, ...usual },
-  { warning: 'high-packet-loss', measure: 'packetsLostFraction', threshold: { name: 'max', value: 1 }, ...usual },
+  { measure: 'bytesReceived', threshold: { name: 'min', value: 1 }, of: 3, raise: 3, clear: 2 },
+  { measure: 'bytesSent', threshold: { name: 'min', value: 1 }, of: 3, raise: 3, clear: 2 },
+  { measure: 'jitter', threshold: { name: 'max', value: 30 }, ...usual },
+  { measure: 'mos', threshold: { name: 'min', value: 3 }, ...usual },
+  { measure: 'packetsLostFraction', threshold: { name: 'max', value: 1 }, ...usual },
   {
-    warning: 'high-packets-lost-fraction',
     measure: 'packetsLostFraction',
     threshold: { name: 'maxAverage', value: 3 },
     ...usual,
     of: 7,
     clearAt: 1,
   },
-  { warning: 'high-rtt', measure: 'rtt', threshold: { name: 'max', value: 400 }, ...usual },
+  { measure: 'rtt', threshold: { name: 'max', value: 400 }, ...usual },
 ];
 
-// A microphone whose level hardly moves for ten seconds is one that is not
-// picking anything up: one hundredth of the scale.
-const CONSTANT_INPUT = 'constant-audio-input-level';
+// 's public warning names, built the way its Call._reemitWarning
+// builds them: a group for the measure (`network-quality-` unless it is an
+// audio level), a prefix from the kind of threshold, and the name of the
+// measure. A measure with two thresholds gets a name of its own for each.
+const WARNING_NAMES: Readonly<Record<string, string>> = {
+  audioInputLevel: 'audio-input-level',
+  audioOutputLevel: 'audio-output-level',
+  bytesReceived: 'bytes-received',
+  bytesSent: 'bytes-sent',
+  jitter: 'jitter',
+  mos: 'mos',
+  rtt: 'rtt',
+};
+
+const MULTIPLE_THRESHOLD_WARNING_NAMES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  packetsLostFraction: { max: 'packet-loss', maxAverage: 'packets-lost-fraction' },
+};
+
+const WARNING_PREFIXES: Readonly<Record<string, string>> = {
+  min: 'low-',
+  max: 'high-',
+  maxAverage: 'high-',
+  minStandardDeviation: 'constant-',
+};
+
+function publicWarningName(data: WarningData): string {
+  const group = data.name.startsWith('audio') ? 'audio-level-' : 'network-quality-';
+  const base =
+    MULTIPLE_THRESHOLD_WARNING_NAMES[data.name]?.[data.threshold.name] ?? WARNING_NAMES[data.name] ?? data.name;
+
+  return `${group}${WARNING_PREFIXES[data.threshold.name] ?? ''}${base}`;
+}
+
+// A level that hardly moves for ten seconds is one that carries nothing:
+// one hundredth of the scale.
 const CONSTANT_DEVIATION = 327.67;
 
 const average = (values: readonly number[]): number =>
@@ -92,6 +124,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   private outputLevels: number[] = [];
   /** The input levels of each of the last seconds. */
   private inputSeconds: number[][] = [];
+  /** The output levels of each of the last seconds. */
+  private outputSeconds: number[][] = [];
   private readonly raised = new Map<string, number>();
   private startedAt = 0;
   private reading = false;
@@ -119,6 +153,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.meter?.close();
     this.meter = this.source && local && remote ? VolumeMeter.create(local, remote) : undefined;
     this.inputSeconds = [];
+    this.outputSeconds = [];
   }
 
   /** Stops measuring, and forgets what was measured. */
@@ -133,6 +168,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.inputLevels = [];
     this.outputLevels = [];
     this.inputSeconds = [];
+    this.outputSeconds = [];
     this.raised.clear();
   }
 
@@ -179,7 +215,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
 
     if (source === this.source && Date.now() - this.startedAt > WARNINGS_AFTER_MS) {
       RULES.forEach((rule) => this.apply(rule));
-      this.checkConstantInput();
+      this.checkConstantLevels();
     }
   }
 
@@ -200,11 +236,15 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     if (inputLevels.length > 0) {
       this.inputSeconds = [...this.inputSeconds, inputLevels].slice(-SAMPLES_KEPT);
     }
+    const outputLevels = this.outputLevels.splice(0);
+    if (outputLevels.length > 0) {
+      this.outputSeconds = [...this.outputSeconds, outputLevels].slice(-SAMPLES_KEPT);
+    }
 
     return {
       timestamp: stats.timestamp,
       audioInputLevel: Math.round(average(inputLevels)),
-      audioOutputLevel: Math.round(average(this.outputLevels.splice(0))),
+      audioOutputLevel: Math.round(average(outputLevels)),
       bytesReceived: since('bytesReceived'),
       bytesSent: since('bytesSent'),
       packetsLost,
@@ -248,49 +288,59 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     }
 
     if (raise) {
-      this.raise(rule.warning, { name: rule.measure, values, samples, threshold: rule.threshold });
+      this.raiseWarning({ name: rule.measure, values, samples, threshold: rule.threshold });
     } else if (clear) {
-      this.clear(rule.warning);
+      this.clearWarning({ name: rule.measure, values, samples, threshold: rule.threshold });
     }
   }
 
-  private checkConstantInput(): void {
+  private checkConstantLevels(): void {
     if (this.source?.isMuted?.()) {
       // What was heard before does not count towards what follows.
       this.inputSeconds = [];
+      this.outputSeconds = [];
       return;
     }
 
-    if (this.inputSeconds.length < SAMPLES_KEPT) {
+    this.checkConstantLevel('audioInputLevel', this.inputSeconds);
+    this.checkConstantLevel('audioOutputLevel', this.outputSeconds);
+  }
+
+  private checkConstantLevel(measure: 'audioInputLevel' | 'audioOutputLevel', seconds: number[][]): void {
+    if (seconds.length < SAMPLES_KEPT) {
       return;
     }
 
-    const value = deviation(this.inputSeconds.flat());
+    const value = deviation(seconds.flat());
+    const data: WarningData = {
+      name: measure,
+      value,
+      values: [],
+      samples: [...this.samples],
+      threshold: { name: 'minStandardDeviation', value: CONSTANT_DEVIATION },
+    };
+
     if (value < CONSTANT_DEVIATION) {
-      this.raise(CONSTANT_INPUT, {
-        name: 'audioInputLevel',
-        value,
-        values: [],
-        samples: [...this.samples],
-        threshold: { name: 'minStandardDeviation', value: CONSTANT_DEVIATION },
-      });
+      this.raiseWarning(data);
     } else {
-      this.clear(CONSTANT_INPUT);
+      this.clearWarning(data);
     }
   }
 
-  private raise(warning: string, data: WarningData): void {
-    if (!this.raised.has(warning)) {
-      this.raised.set(warning, Date.now());
-      this.emit('warning', warning, data);
+  private raiseWarning(data: WarningData): void {
+    const name = publicWarningName(data);
+    if (!this.raised.has(name)) {
+      this.raised.set(name, Date.now());
+      this.emit('warning', name, data);
     }
   }
 
-  private clear(warning: string): void {
-    const since = this.raised.get(warning);
+  private clearWarning(data: WarningData): void {
+    const name = publicWarningName(data);
+    const since = this.raised.get(name);
     if (since !== undefined && Date.now() - since >= WARNING_LASTS_MS) {
-      this.raised.delete(warning);
-      this.emit('warningCleared', warning);
+      this.raised.delete(name);
+      this.emit('warningCleared', name);
     }
   }
 }

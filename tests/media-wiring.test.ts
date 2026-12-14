@@ -143,7 +143,9 @@ describe('call quality', () => {
     call.on('warning', (name) => warnings.push(name));
     await vi.advanceTimersByTimeAsync(8_000);
 
-    expect(warnings).toEqual(expect.arrayContaining(['low-bytes-received', 'low-bytes-sent']));
+    expect(warnings).toEqual(
+      expect.arrayContaining(['network-quality-low-bytes-received', 'network-quality-low-bytes-sent']),
+    );
   });
 
   it('keeps the codec that was negotiated while the browser names none', async () => {
