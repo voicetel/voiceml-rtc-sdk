@@ -3,6 +3,7 @@ import type { SessionDescriptionHandlerFactory, SessionDescriptionHandlerOptions
 import { Device } from '../src/device.js';
 import { ErrorCode } from '../src/errors.js';
 import type { VoiceMLError } from '../src/errors.js';
+import { supportIceRestart } from '../src/sip/ice-restart.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, parseSipMessage } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
@@ -316,5 +317,113 @@ describe('ICE restart', () => {
     await dropSocket();
 
     expect(setLocalDescription).toHaveBeenCalledWith({ type: 'rollback' });
+  });
+});
+
+describe('an ICE restart in the browser media handler', () => {
+  const SDP = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=setup:actpass\r\na=mid:0\r\n';
+  const restart = { offerOptions: { iceRestart: true } } as SessionDescriptionHandlerOptions;
+
+  function makeHandler() {
+    const steps: string[] = [];
+    const connection = {
+      signalingState: 'stable',
+      localDescription: null as RTCSessionDescriptionInit | null,
+      createOffer: async () => ({ type: 'offer', sdp: SDP }),
+      setLocalDescription: async ({ type, sdp }: RTCSessionDescriptionInit) => {
+        steps.push(`local ${type}${sdp?.includes('tls-id') ? ' with tls-id' : ''}`);
+      },
+      setRemoteDescription: async ({ type, sdp }: RTCSessionDescriptionInit) => {
+        steps.push(`remote ${type} ${sdp}`);
+      },
+    };
+    const browserHandler = {
+      peerConnection: connection,
+      close: () => undefined,
+      hasDescription: () => true,
+      sendDtmf: () => true,
+      getDescription: async () => {
+        steps.push('usual get');
+        connection.localDescription = { type: 'offer', sdp: SDP };
+        return { body: SDP, contentType: 'application/sdp' };
+      },
+      setDescription: async () => {
+        steps.push('usual set');
+      },
+    };
+    return { handler: supportIceRestart(browserHandler), steps };
+  }
+
+  const tlsId = (body: string) => /a=setup:actpass\r\na=tls-id:([0-9a-f]{32})\r\na=mid:0/.exec(body)?.[1];
+
+  it('names the same DTLS association in each description of a call, and another for another call', async () => {
+    const { handler } = makeHandler();
+    const first = tlsId((await handler.getDescription()).body);
+    const second = tlsId((await handler.getDescription(restart)).body);
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(tlsId((await makeHandler().handler.getDescription()).body)).not.toBe(first);
+  });
+
+  it('applies the offer with its answer, and not before', async () => {
+    const { handler, steps } = makeHandler();
+    await handler.getDescription();
+    await handler.setDescription('first');
+    steps.length = 0;
+
+    await handler.getDescription(restart);
+    expect(steps).toEqual([]);
+    const seen: string[] = [];
+    await handler.setDescription('answer', undefined, [
+      async (description) => {
+        seen.push(description.type);
+        return { ...description, sdp: 'modified' };
+      },
+    ]);
+    expect(seen).toEqual(['answer']);
+    expect(steps).toEqual(['local offer', 'remote answer modified']);
+
+    steps.length = 0;
+    await handler.setDescription('an offer from the far side');
+    expect(steps).toEqual(['usual set']);
+  });
+
+  it('leaves the offer to sip.js in Firefox, still with the DTLS association', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0' });
+    try {
+      const { handler, steps } = makeHandler();
+      const first = tlsId((await handler.getDescription()).body);
+      steps.length = 0;
+      expect(tlsId((await handler.getDescription(restart)).body)).toBe(first);
+      await handler.setDescription('answer');
+      expect(steps).toEqual(['usual get', 'usual set']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('forgets an offer that was refused', async () => {
+    const { handler, steps } = makeHandler();
+    await handler.getDescription();
+    await handler.getDescription(restart);
+    await handler.rollbackDescription?.();
+    await handler.rollbackDescription?.();
+    steps.length = 0;
+    await handler.setDescription('an offer from the far side');
+    expect(steps).toEqual(['usual set']);
+  });
+
+  it('leaves the first offer of a call to sip.js', async () => {
+    const { handler, steps } = makeHandler();
+    await handler.getDescription(restart);
+    expect(steps).toEqual(['usual get']);
+  });
+
+  it('passes on a failure to apply the answer', async () => {
+    const { handler } = makeHandler();
+    await handler.getDescription();
+    await handler.getDescription(restart);
+    const fault = new Error('no');
+    await expect(handler.setDescription('answer', undefined, [() => Promise.reject(fault)])).rejects.toBe(fault);
   });
 });

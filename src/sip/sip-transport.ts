@@ -33,6 +33,7 @@ import {
 import type { CredentialsResolver, SipCredentials } from './auth.js';
 import { logCall } from './call-log.js';
 import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
+import { supportIceRestart } from './ice-restart.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -723,6 +724,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     if (this.sessionDescriptionHandlerFactory) {
       uaOptions.sessionDescriptionHandlerFactory = this.sessionDescriptionHandlerFactory;
+    } else {
+      const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory();
+      uaOptions.sessionDescriptionHandlerFactory = (session, options) => supportIceRestart(browserHandler(session, options));
     }
 
     const ua = new sip.UserAgent(uaOptions);
