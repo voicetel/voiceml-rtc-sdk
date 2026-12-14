@@ -164,7 +164,7 @@ describe('a socket that drops with a REGISTER unanswered', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     registrar.dropConnection('closed (code: 1006)');
-    await registering;
+    await expect(registering).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
 
     expect(device.state).toBe('unregistered');
     expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionClosed]);

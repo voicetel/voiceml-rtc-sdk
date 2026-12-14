@@ -284,7 +284,7 @@ describe('a token that has expired by the local clock', () => {
     const { device, registrar, events } = makeRig(tokenFor('alice', -60));
     registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 32202 };
 
-    await device.register();
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpiredVoice });
     await tick(60_000);
 
     expect(events).toEqual(['unregistered', `error:${ErrorCode.AccessTokenExpiredVoice}`]);
