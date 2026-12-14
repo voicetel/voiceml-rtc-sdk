@@ -15,6 +15,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `tokenWillExpire` is counted as in 's SDK: from the first connection, which `register()` or `connect()` opens, and no longer from `new Device()`. It is given again when the connection is restored in the last seconds of a token, or when the same token is given once more. A new `tokenRefreshMs` from `updateOptions()` counts from the next connection or token.
 - `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
 - `codecPreferences` puts codecs first and no longer leaves the others out, as in 's SDK: a call offers every codec the browser has, with Opus first and in-band FEC as before. To offer some codecs alone, name them with the new `sip.codecs`. **`codecPreferences: ['pcmu']` no longer rules Opus out; `sip: { codecs: ['pcmu'] }` does.**
+- An access token that cannot be read is raised as 20101 and no longer as 31204, and one the platform calls expired is always raised as 20104 and no longer sometimes as 31205, as in 's SDK. **Code that checks for `ErrorCode.AccessTokenExpired` or `ErrorCode.AccessTokenInvalid` has to check for `AccessTokenExpiredVoice` or `AccessTokenInvalidVoice`.**
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Added
