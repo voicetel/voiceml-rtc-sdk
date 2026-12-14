@@ -132,7 +132,7 @@ describe('a call as it is given', () => {
     expect(call.direction).toBe('INCOMING');
     expect(call.parameters).toEqual(INCOMING_PARAMETERS);
     expect(call.customParameters.get('FirstName')).toBe('Jane');
-    expect(call.codec).toBeUndefined();
+    expect(call.codec).toBe('');
     expect(call.callerInfo).toBeNull();
   });
 
@@ -171,7 +171,7 @@ describe('a call as it is given', () => {
   it('knows its codec once a sample names it', () => {
     const { call, media } = open();
 
-    expect(call.codec).toBeUndefined();
+    expect(call.codec).toBe('');
 
     media.emit('sample', sample('opus'));
 
