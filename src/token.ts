@@ -49,6 +49,23 @@ export function isClientIdentity(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,121}$/.test(value);
 }
 
+/** Account SID grammar: `AC` plus 32 hex digits, in any case. */
+const ACCOUNT_SID_PATTERN = /^AC[0-9a-f]{32}$/i;
+
+/**
+ * The registrar domain a token alone names: the account SID (`sub`) in
+ * lower case under the managed suffix. The platform resolves the alias to
+ * the account's client domain when the token registers (VoiceML
+ * #502), so a device needs no domain of its own. Null when the token
+ * names no account.
+ */
+export function clientAliasDomain(token: string): string | null {
+  const sub = decodeToken(token)?.sub;
+  return typeof sub === 'string' && ACCOUNT_SID_PATTERN.test(sub)
+    ? `${sub.toLowerCase()}.vml.voice.tel`
+    : null;
+}
+
 /**
  * How long a token has left, in milliseconds, or null when it does not say.
  */
