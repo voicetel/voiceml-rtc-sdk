@@ -595,13 +595,11 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
 
-    const sending = call.sendDigits('123w456');
-    const next = call.sendDigits('#');
+    call.sendDigits('123w456');
+    call.sendDigits('#');
     await vi.advanceTimersByTimeAsync(1109);
     expect(registrar.sdhs[0].dtmfSent.join('')).toBe('123');
     await vi.advanceTimersByTimeAsync(581);
-    await sending;
-    await next;
     expect(registrar.sdhs[0].dtmfSent.join('')).toBe('123456#');
     expect(registrar.received.some((m) => !m.isResponse && m.method === 'INFO')).toBe(false);
   });
@@ -613,7 +611,10 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
 
-    await call.sendDigits('4*');
+    call.sendDigits('4*');
+    await vi.waitFor(() => {
+      expect(registrar.received.filter((m) => !m.isResponse && m.method === 'INFO')).toHaveLength(2);
+    });
 
     const infos = registrar.received.filter((m) => !m.isResponse && m.method === 'INFO');
     expect(infos).toHaveLength(2);
@@ -632,13 +633,14 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     call.on('messageSent', (m) => sentEvents.push(m));
     call.on('messageReceived', (m) => receivedEvents.push(m));
 
-    await call.sendMessage({
+    const voiceEventSid = call.sendMessage({
       content: 'confirm',
       contentType: 'text/plain; charset="utf-8"',
       messageType: 'user-defined-message',
     });
 
-    expect(sentEvents).toHaveLength(1);
+    expect(sentEvents).toHaveLength(0);
+    await vi.waitFor(() => expect(sentEvents).toHaveLength(1));
     const outMsg = registrar.received.find((m) => !m.isResponse && m.method === 'MESSAGE');
     expect(outMsg).toBeDefined();
     const outPayload = JSON.parse(outMsg!.body) as Record<string, unknown>;
@@ -646,6 +648,7 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     expect(outPayload.contentType).toBe('text/plain; charset="utf-8"');
     expect(outPayload.content).toBe('confirm');
     expect(typeof outPayload.voiceEventSid).toBe('string');
+    expect(outPayload.voiceEventSid).toBe(voiceEventSid);
 
     registrar.sendRemoteMessage({
       content: { ack: true },

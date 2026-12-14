@@ -251,26 +251,26 @@ export class Call extends Emitter<CallEvents> {
    * Sends digits as DTMF tones: 0 to 9, *, #, and w for a pause of half a
    * second. A digit outside these throws. The SDK sends tones; it raises
    * no event for digits that arrive in the audio. A tone that cannot be
-   * sent is reported with `error`, and the promise still resolves.
+   * sent is reported with `error`.
    */
-  sendDigits(digits: string): Promise<void> {
+  sendDigits(digits: string): void {
     if (/[^0-9*#w]/.test(digits)) {
       throw new InvalidArgumentError('Illegal character passed into sendDigits');
     }
 
-    return this.send((media) => media.sendDigits(digits));
+    void this.send((media) => media.sendDigits(digits));
   }
 
   /**
-   * Sends a message to the application. `messageSent` is raised once the
-   * platform took it, with the message and its voiceEventSid; `error` is
-   * raised if it could not be sent, and the promise still resolves.
+   * Sends a message to the application and returns its voiceEventSid at once.
+   * `messageSent` is raised once the platform took it, with the full message;
+   * `error` is raised if it could not be sent.
    *
    * Throws if the message has no content or no message type, if the call
    * is over, or if it has no CallSid yet: an outgoing call has none until
    * the platform has it.
    */
-  sendMessage(message: CallMessage): Promise<void> {
+  sendMessage(message: CallMessage): string {
     const { content, messageType } = message;
 
     if (content === undefined || content === null) {
@@ -294,12 +294,15 @@ export class Call extends Emitter<CallEvents> {
     }
 
     const contentType = messageContentType(message.contentType);
-    const sent: CallMessage = { ...message, contentType, voiceEventSid: voiceEventSid() };
+    const sid = voiceEventSid();
+    const sent: CallMessage = { ...message, contentType, voiceEventSid: sid };
 
-    return this.send(async (media) => {
-      await media.sendMessage(sent);
-      this.emit('messageSent', sent);
-    });
+    void this.send(
+      (media) => media.sendMessage(sent),
+      () => this.emit('messageSent', sent),
+    );
+
+    return sid;
   }
 
   /**
@@ -477,10 +480,11 @@ export class Call extends Emitter<CallEvents> {
     this.emit('sample', sample);
   }
 
-  // Runs a send against the transport and reports a failure as an error
-  // event rather than a rejected promise: a caller that does not await the
-  // send still learns that it failed, from the event, as with 's.
-  private async send(operation: (media: TransportCall) => Promise<void>): Promise<void> {
+  // Keeps a transport send's promise inside the SDK. Completion and failure
+  // are events, never a promise the application has to handle. As with the
+  // signalling listeners  removes on disconnect, a closed call has no
+  // late completion to report.
+  private async send(operation: (media: TransportCall) => Promise<void>, onSuccess?: () => void): Promise<void> {
     if (this.statusValue === 'closed') {
       return;
     }
@@ -488,7 +492,14 @@ export class Call extends Emitter<CallEvents> {
     try {
       await operation(this.media);
     } catch (error) {
-      this.emit('error', asVoiceMLError(error));
+      if (this.status() !== 'closed') {
+        this.emit('error', asVoiceMLError(error));
+      }
+      return;
+    }
+
+    if (this.status() !== 'closed') {
+      onSuccess?.();
     }
   }
 }

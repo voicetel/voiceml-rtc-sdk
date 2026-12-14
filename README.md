@@ -114,7 +114,7 @@ const outgoing = await device.connect({
 outgoing.on('ringing', (hasEarlyMedia) => console.log('Ringing', hasEarlyMedia));
 outgoing.on('accept', () => {
   outgoing.mute(false);
-  void outgoing.sendDigits('123w#');
+  outgoing.sendDigits('123w#');
 });
 outgoing.on('disconnect', () => console.log('Outgoing call closed'));
 ```
@@ -152,8 +152,8 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `accept()` / `reject()` / `ignore()` | method | Answer, decline (`486`), or silently ignore a `pending` incoming call |
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
-| `sendDigits(digits)` | method | Sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
-| `sendMessage(message)` | method | Sends an in-dialog `CallMessage` over SIP `MESSAGE`. `contentType` defaults to `application/json` |
+| `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
+| `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. `messageSent` carries the full message after acceptance. `contentType` defaults to `application/json` |
 | `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
 | `parameters`, `customParameters`, `direction`, `codec`, `callerInfo` | accessor | Call metadata, custom parameters, negotiated codec, and caller verification |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
@@ -266,6 +266,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 ### What matches
 
 - Every event of `Device` and `Call`, with its arguments, and every state of both.
+- `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - The methods and accessors of both, except for those in the next two tables.
 - The `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
@@ -277,8 +278,6 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 | `new Device(token)` | `sip: { domain }` is required, or a `transport` of your own |
 | `edge` picks a region | The client domain leads to the nearest edge. `sip.server` sets another address |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
-| `sendDigits()` returns nothing | Returns a promise that resolves once the digits are sent. A failure raises `error` and does not reject it |
-| `sendMessage()` returns the `voiceEventSid` | Returns a promise of the same kind. The `voiceEventSid` is on the message that `messageSent` carries |
 | `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 | An exception in a listener reaches the SDK code that raised the event | The other listeners run, and the exception is reported as an uncaught one |
