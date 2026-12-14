@@ -55,7 +55,10 @@ export interface CallEvents {
   reconnecting: (error: VoiceMLError) => void;
   /** An incoming call was declined from this device. */
   reject: () => void;
-  /** The callee is being notified of the call. */
+  /**
+   * The callee is being notified of the call. Raised once, and once more if
+   * early media begins after that.
+   */
   ringing: (hasEarlyMedia: boolean) => void;
   /** A sample of the call's media: once a second while it is open. */
   sample: (sample: CallSample) => void;
@@ -85,6 +88,7 @@ export class Call extends Emitter<CallEvents> {
   private statusValue: CallStatus;
   private codecValue: Codec | undefined;
   private wasConnected = false;
+  private hadEarlyMedia = false;
 
   constructor(
     media: TransportCall,
@@ -332,12 +336,17 @@ export class Call extends Emitter<CallEvents> {
   }
 
   // Ringing counts only while the call is being set up: once it is open, a
-  // late ringing from the far side is nothing new.
+  // late ringing from the far side is nothing new. Nor is another while it
+  // rings, unless it brings early media, which ends the application's own
+  // ringback.
   private onRinging(hasEarlyMedia: boolean): void {
-    if (this.statusValue !== 'connecting' && this.statusValue !== 'ringing') {
+    const isNews =
+      this.statusValue === 'connecting' || (this.statusValue === 'ringing' && hasEarlyMedia && !this.hadEarlyMedia);
+    if (!isNews) {
       return;
     }
 
+    this.hadEarlyMedia = hasEarlyMedia;
     this.statusValue = 'ringing';
     this.emit('ringing', hasEarlyMedia);
   }

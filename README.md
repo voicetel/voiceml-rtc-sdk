@@ -166,10 +166,12 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `domain` | *(required)* | SIP registrar domain (`<tenant>.vml.voice.tel`): the account's first domain with registration enabled, which is where `client:` calls are sent |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
+| `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
 | `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists in its SDP, in order; CN and `telephone-event` follow. The answering side selects the codec. G.729 is retained when offered by WebRTC, never injected |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `1000` / `30000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Randomizes each reconnect delay across `[delay/2, delay]` |
+| `keepAliveIntervalMs` | `30000` | How often the signalling connection is checked. One that does not answer is opened again. `0` leaves only the checks when the browser comes online or the page is shown |
 | `dtmfPauseMs` | `500` | Duration of each `w` pause in `sendDigits()` |
 | `credentials` | `resolveTokenCredentials` | Custom access-token-to-SIP-credentials resolver |
 
@@ -179,7 +181,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
-| `20104` | `AccessTokenExpiredVoice` | Access token expired. The SDK checks `exp` before it registers, and the platform reports it too. Registration stops until `updateToken()` |
+| `20104` | `AccessTokenExpiredVoice` | Access token expired, as the platform reports it. Registration stops until `updateToken()` |
 | `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`) |
@@ -194,8 +196,8 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
-| `53000` | `SignalingConnectionError` | Signaling connection could not be established (`500`, `502`, `503`) |
-| `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out. Also raised when the browser cannot read the call's statistics, which does not end the call |
+| `53000` | `SignalingConnectionError` | Signaling connection could not be established (`500`, `502`, `503`), or a request had no answer in 10 seconds |
+| `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
 
