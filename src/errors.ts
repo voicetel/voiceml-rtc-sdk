@@ -5,7 +5,9 @@
 //
 // The codes and names are 's, so that code written to handle one of
 // its errors handles ours without change. The descriptions here are our
-// own words for the same faults.
+// own words for the same faults, but for 20101 and 20104: the platform gives
+// these as 's does, and they read exactly as 's SDK has them, name
+// included, for code and tests that compare the message.
 
 /**
  * What an error is: everything a handler may want to know, and all that

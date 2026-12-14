@@ -23,6 +23,8 @@ export default tseslint.config(
         sourceType: 'module',
       },
     },
+    // The limit CONTRIBUTING.md sets for the library.
+    rules: { complexity: ['error', 10] },
   },
   {
     files: ['tests/**/*.ts'],
