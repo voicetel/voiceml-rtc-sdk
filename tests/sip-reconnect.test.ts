@@ -235,7 +235,7 @@ describe('requests that overlap', () => {
       registrar.script.registerReject = undefined;
     });
     release();
-    await expect(registering).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
+    await expect(registering).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpiredVoice });
     await flush(200);
 
     expect(device.state).toBe('registered');

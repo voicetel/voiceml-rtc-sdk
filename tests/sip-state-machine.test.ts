@@ -160,14 +160,14 @@ describe('Device state machine on the wire', () => {
       expect(registrar.connectCount).toBe(1);
     });
 
-    it('from unregistered, refused: back to unregistered with error(31205); the promise rejects', async () => {
+    it('from unregistered, refused: back to unregistered with error(20104); the promise rejects', async () => {
       const { device, registrar } = track(makeRig());
       registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 31205 };
       const events = recordDevice(device);
 
-      await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
+      await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpiredVoice });
 
-      expect(events).toEqual(['registering', 'unregistered', `error:${ErrorCode.AccessTokenExpired}`]);
+      expect(events).toEqual(['registering', 'unregistered', `error:${ErrorCode.AccessTokenExpiredVoice}`]);
       expect(device.state).toBe('unregistered');
     });
 
@@ -472,7 +472,7 @@ describe('Device state machine on the wire', () => {
       ]);
     });
 
-    it('error(31205) after a drop: retries halt until a new token is given and register() is called', async () => {
+    it('error(20104) after a drop: retries halt until a new token is given and register() is called', async () => {
       vi.useFakeTimers();
       const { device, registrar } = track(makeRig());
       const events = recordDevice(device);
@@ -484,7 +484,7 @@ describe('Device state machine on the wire', () => {
       await flush();
 
       expect(device.state).toBe('unregistered');
-      expect(events.at(-1)).toBe(`error:${ErrorCode.AccessTokenExpired}`);
+      expect(events.at(-1)).toBe(`error:${ErrorCode.AccessTokenExpiredVoice}`);
 
       const connects = registrar.connectCount;
       await vi.advanceTimersByTimeAsync(10_000);

@@ -63,7 +63,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (counts `tokenWillExpire` anew) | returns; throws `InvalidArgumentError` on non-string. The token in use is only counted anew |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)`, after the method has returned | returns; the token, the identity and the expiry notice stay |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(20101)`, after the method has returned | returns; the token, the identity and the expiry notice stay |
 | `registered` | `updateToken(token)` for another identity | `unregistered` → `registered` | `unregistered`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
@@ -76,7 +76,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` | the page goes into the back/forward cache with no call | unchanged | none | as above |
 | `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
-| non-`destroyed` | transport `error(20104)` or `error(31205)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
+| non-`destroyed` | transport `error(20104)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
 | non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (next tick if already in window) | see [The expiry notice](#the-expiry-notice) |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
