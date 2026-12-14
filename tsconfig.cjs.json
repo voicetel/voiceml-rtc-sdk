@@ -5,7 +5,8 @@
     "moduleResolution": "Node16",
     "outDir": "./dist/cjs",
     "rootDir": "./src",
-    "declaration": false,
+    "inlineSources": true,
+    "declaration": true,
     "declarationMap": false
   },
   "include": ["src/**/*"]
