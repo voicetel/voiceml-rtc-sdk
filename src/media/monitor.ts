@@ -229,11 +229,14 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     }
   }
 
-  // What changed since the last sample. The totals are the browser's.
+  // What changed since the last sample. The totals are the browser's. A
+  // renegotiation can switch the entry it reports to a fresh one of lower
+  // totals, and a count the far side revised goes down: the second then
+  // reports nothing rather than a loss that did not happen.
   private sampleOf(stats: MediaStats): CallSample {
     const last = this.samples.at(-1);
     const since = (total: 'bytesReceived' | 'bytesSent' | 'packetsReceived' | 'packetsSent' | 'packetsLost'): number =>
-      stats[total] - (last?.totals[total] ?? 0);
+      Math.max(0, stats[total] - (last?.totals[total] ?? 0));
     const percentLost = (lost: number, received: number): number =>
       lost + received > 0 ? (lost / (lost + received)) * 100 : 0;
     // The fraction of everything the call has received so far, as 

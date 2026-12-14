@@ -20,6 +20,16 @@ class FakeConnection {
   fails = false;
   readings = 0;
   private totals = { received: 0, lost: 0, bytesIn: 0, bytesOut: 0, sent: 0 };
+  private stale: Record<string, unknown>[] = [];
+
+  /** A renegotiation: the browser keeps the old entry, frozen, and counts on in a new one. */
+  restart(): void {
+    this.stale.push({
+      id: `I-old-${this.readings}`, type: 'inbound-rtp', kind: 'audio', timestamp: this.readings,
+      packetsLost: this.totals.lost, packetsReceived: this.totals.received, bytesReceived: this.totals.bytesIn, jitter: 0.005,
+    });
+    this.totals = { received: 0, lost: 0, bytesIn: 0, bytesOut: 0, sent: 0 };
+  }
 
   async getStats(): Promise<Map<string, unknown>> {
     if (this.fails) {
@@ -34,6 +44,7 @@ class FakeConnection {
     this.totals.sent += 50;
 
     const entries: Record<string, unknown>[] = [
+      ...this.stale,
       { id: 'C', type: 'codec', mimeType: 'audio/PCMU', timestamp: 1 },
       { id: 'V', type: 'inbound-rtp', kind: 'video', packetsReceived: 9_999, timestamp: 1 },
       {
@@ -117,6 +128,25 @@ describe('a sample', () => {
 
     expect(samples[0].packetsLostFraction).toBe(0);
     expect(samples[0].totals.packetsLostFraction).toBe(100);
+  });
+
+  it('reports nothing, never a loss, for the second a renegotiation switches the entry', async () => {
+    const { connection, samples, seconds } = makeRig();
+    await seconds(2);
+    connection.restart();
+    await seconds(1);
+    connection.next = { received: 45, lost: 5, bytesIn: 7_000, jitter: 0.01, rtt: 0.1 };
+    await seconds(1);
+
+    expect(samples).toHaveLength(4);
+    // The fresh entry's totals are below the old one's: the switch second
+    // reports no change rather than a negative one.
+    expect(samples[2]).toMatchObject({ packetsReceived: 0, packetsLost: 0, packetsSent: 0, bytesReceived: 0, bytesSent: 0 });
+    // The second after measures the new entry against itself again.
+    expect(samples[3]).toMatchObject({ packetsReceived: 45, packetsLost: 5, bytesReceived: 7_000 });
+    for (const sample of samples) {
+      expect(Math.min(sample.packetsReceived, sample.packetsLost, sample.packetsSent, sample.bytesReceived, sample.bytesSent)).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it('has no score until there is a second to compare with, and one after', async () => {
@@ -381,6 +411,15 @@ describe('readStats()', () => {
       jitter: 10,
       packetsSent: 50,
     });
+  });
+
+  it('reads the later of two entries one sweep stamped with the same time', async () => {
+    const stats = await read([
+      { id: 'I-first', type: 'inbound-rtp', kind: 'audio', timestamp: 9, packetsReceived: 1, packetsLost: 0, bytesReceived: 1, jitter: 0.5 },
+      { id: 'I-second', type: 'inbound-rtp', kind: 'audio', timestamp: 9, packetsReceived: 5, packetsLost: 0, bytesReceived: 3, jitter: 0.01 },
+    ]);
+
+    expect(stats).toMatchObject({ packetsReceived: 5, bytesReceived: 3, jitter: 10 });
   });
 });
 
