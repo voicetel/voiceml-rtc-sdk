@@ -37,6 +37,7 @@ const TWILIO_NAMES: Record<number, string> = {
   31401: 'PermissionDeniedError',
   31402: 'AcquisitionFailedError',
   53000: 'ConnectionError',
+  53001: 'ConnectionDisconnected',
   53405: 'ConnectionError',
 };
 
