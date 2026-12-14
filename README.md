@@ -64,7 +64,7 @@ If your package manager blocks dependency builds, run `npm ci` and `npm pack` in
 
 ### Requirements
 
-- **Runtime:** a browser or app runtime with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`) — current Chrome, Edge, Firefox, or Safari; Electron; or Capacitor on Android and iOS.
+- **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`). Live browser checks cover Chromium and Firefox. [Safari validation](docs/sip-transport.md#safari-validation) is pending. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
 - **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `^0.21.2`.
