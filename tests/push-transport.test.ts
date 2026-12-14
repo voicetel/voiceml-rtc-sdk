@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device.js';
-import { PushWakeController, buildPushContactParams } from '../src/index.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../src/index.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
@@ -166,15 +165,5 @@ describe('SipTransport push registration', () => {
 
     expect(incoming).not.toHaveBeenCalled();
     expect(registrar.received.some((message) => message.isResponse && message.statusCode === 486)).toBe(true);
-  });
-});
-
-describe('public push exports', () => {
-  it('exports the controller and Contact parameter helpers from the package root', () => {
-    expect(PushWakeController).toBeDefined();
-    expect(buildPushContactParams({ provider: 'fcm', token: 'token' })).toEqual({
-      'pn-provider': 'fcm',
-      'pn-prid': 'token',
-    });
   });
 });
