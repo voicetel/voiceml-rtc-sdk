@@ -118,6 +118,20 @@ const DEFAULT_TOKEN_REFRESH_MS = 10_000;
 const DEFAULT_CLOSE_PROTECTION_MESSAGE = 'A call is currently in progress. Leaving or reloading the page will end the call.';
 const INVALID_TOKEN_MESSAGE = 'Parameter "token" must be of type "string".';
 
+/** The lead of the expiry notice: what was given, when it makes sense. */
+function refreshLead(given: number | undefined): number {
+  return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
+}
+
+/** The transport that was given, or the built-in one. */
+function transportOf(options: DeviceOptions | undefined): Transport {
+  const transport = options?.transport ?? (options?.sip ? new SipTransport(options.sip) : undefined);
+  if (!transport) {
+    throw new InvalidArgumentError('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
+  }
+  return transport;
+}
+
 export class Device extends Emitter<DeviceEvents> {
   /** The states of a device, as .Device.State has them. */
   static readonly State = DeviceState;
@@ -164,16 +178,11 @@ export class Device extends Emitter<DeviceEvents> {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
 
-    const transport = options?.transport ?? (options?.sip ? new SipTransport(options.sip) : undefined);
-    if (!transport) {
-      throw new InvalidArgumentError('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
-    }
-
+    this.transport = transportOf(options);
     this.tokenValue = token;
-    this.transport = transport;
     this.options = {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
-      tokenRefreshMs: typeof options.tokenRefreshMs === 'number' && options.tokenRefreshMs >= 0 ? options.tokenRefreshMs : DEFAULT_TOKEN_REFRESH_MS,
+      tokenRefreshMs: refreshLead(options.tokenRefreshMs),
     };
     this.log = new Logger('Device', parseLogLevel(options.logLevel));
 
@@ -189,10 +198,7 @@ export class Device extends Emitter<DeviceEvents> {
     this.transport.on('wakeTimeout', (notification) => this.emit('wakeTimeout', notification));
     this.startExpiryTimer();
 
-    if (options.closeProtection) {
-      this.armCloseProtection(typeof options.closeProtection === 'string' ? options.closeProtection : DEFAULT_CLOSE_PROTECTION_MESSAGE);
-    }
-
+    this.setCloseProtection(options.closeProtection);
     this.armPageHideTeardown();
   }
 
@@ -441,24 +447,12 @@ export class Device extends Emitter<DeviceEvents> {
     }
 
     if (options.tokenRefreshMs !== undefined) {
-      this.options.tokenRefreshMs =
-        typeof options.tokenRefreshMs === 'number' && options.tokenRefreshMs >= 0
-          ? options.tokenRefreshMs
-          : DEFAULT_TOKEN_REFRESH_MS;
-
+      this.options.tokenRefreshMs = refreshLead(options.tokenRefreshMs);
       if (this.expiryTimer !== undefined) this.startExpiryTimer();
     }
 
     if (options.closeProtection !== undefined) {
-      this.disarmCloseProtection();
-
-      if (options.closeProtection) {
-        this.armCloseProtection(
-          typeof options.closeProtection === 'string'
-            ? options.closeProtection
-            : DEFAULT_CLOSE_PROTECTION_MESSAGE,
-        );
-      }
+      this.setCloseProtection(options.closeProtection);
     }
   }
 
@@ -612,6 +606,13 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   // --- leaving the page on a call ---
+
+  private setCloseProtection(protection: boolean | string | undefined): void {
+    this.disarmCloseProtection();
+    if (protection) {
+      this.armCloseProtection(typeof protection === 'string' ? protection : DEFAULT_CLOSE_PROTECTION_MESSAGE);
+    }
+  }
 
   private armCloseProtection(message: string): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {

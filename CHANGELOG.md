@@ -19,6 +19,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - An outgoing call is always addressed to the client's own domain. A `sip:` address given as `To` still reaches the application in the parameters. Before, the call went to that address, which the platform's edge refuses and can block the caller's network for.
 - `ringing` is raised once for a call, and once more if early media begins after that, where every `180` and `183` raised it.
 - A `MESSAGE`, an `INFO` and an `INVITE` without any answer fail after 10 seconds (53000), where it took 32.
+- `sip.js` is pinned to 0.21.2 exactly, in place of `^0.21.2`.
+- `call.parameters` of an outgoing call has no `To` and `From` any more, as in 's SDK. The target is in `call.customParameters`.
 - A version of `sip.js` without the internals this package goes by is refused with an error that names them.
 
 ### Fixed

@@ -104,10 +104,11 @@ describe('the verification of a caller', () => {
 });
 
 describe('the parameters of a call out', () => {
-  it('have the CallSid the platform answers with', async () => {
+  it('are what the platform answers with, and not who was called, which the application said', async () => {
     const call = await placed(CALL_SID);
 
-    expect(call.parameters).toMatchObject({ CallSid: CALL_SID, AccountSid: 'AC1', From: 'client:alice' });
+    expect(call.parameters).toEqual({ CallSid: CALL_SID, AccountSid: 'AC1' });
+    expect(call.customParameters.get('To')).toBe('+15550001111');
   });
 
   it('have no CallSid when the platform names none: the SIP Call-ID is not one', async () => {

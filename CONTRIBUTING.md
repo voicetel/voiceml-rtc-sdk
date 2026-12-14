@@ -53,7 +53,7 @@ All existing tests must pass. Add meaningful tests for new behaviour, including 
 
 The requirements below are merge criteria. Check `.github/workflows/ci.yml` for what runs automatically. The current workflow installs the lockfile, lints, typechecks, tests, builds and checks the package. It also audits the dependencies, scans the history for secrets and analyses the sources. For checks not yet automated, include the tool, version and result in the PR. A green workflow alone does not verify those criteria.
 
-- Run ESLint with the TypeScript rules and `npm run typecheck` (`tsc --noEmit`). Keep cyclomatic complexity at **10 or less per function**. Check changed files with ESLint's `complexity` rule. Refactor violations or justify an exception in the PR for maintainer review.
+- Run ESLint with the TypeScript rules and `npm run typecheck` (`tsc --noEmit`). Keep cyclomatic complexity at **10 or less per function**. `npm run lint` enforces that limit for `src/`. Check changed scripts and tests with `npx eslint <files> --rule 'complexity: [error, 10]'`. Refactor violations or justify an exception in the PR for maintainer review.
 - Compare duplication against the base branch with a clone detector such as jscpd. Reject new duplicate blocks of **50 tokens or more** by default. Configure the same minimum in both runs and document any threshold change.
 - Check unused exports as well as unreachable branches. Remove dead code before merge, taking care to distinguish documented package exports from unused internals.
 
