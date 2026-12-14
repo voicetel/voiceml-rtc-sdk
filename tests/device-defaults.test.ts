@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Device } from '../src/device.js';
 import { InvalidArgumentError } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
+import { clientAliasDomain } from '../src/token.js';
 import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
@@ -103,5 +104,57 @@ describe('the codecPreferences Device option', () => {
     expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 0 111');
     call.disconnect();
     device.destroy();
+  });
+});
+
+describe('the client domain the token names', () => {
+  // The account of the shared test token: AC plus 32 hex digits. The alias
+  // is its lower-case spelling under the managed suffix (platform task 502).
+  const ALIAS = 'ac11111111111111111111111111111111.vml.voice.tel';
+
+  it('is the account SID of the token, lower case, under the suffix', () => {
+    expect(clientAliasDomain(TOKEN)).toBe(ALIAS);
+    expect(clientAliasDomain('not-a-token')).toBeNull();
+  });
+
+  async function registeredWithoutDomain(domain: string | undefined): Promise<{ used: string | undefined; device: Device }> {
+    const registrar = new FakeRegistrar(domain ?? ALIAS);
+    const Transport = registrar.transportConstructor()!;
+    let used: string | undefined;
+    const recording = class extends Transport {
+      constructor(...args: ConstructorParameters<typeof Transport>) {
+        super(...args);
+        used = (args[1] as { server?: string }).server;
+      }
+    };
+    const device = new Device(TOKEN, {
+      sip: {
+        ...(domain === undefined ? {} : { domain }),
+        transportConstructor: recording,
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    await device.register();
+    return { used, device };
+  }
+
+  it('registers at the edge of the alias when no domain is given', async () => {
+    const { used, device } = await registeredWithoutDomain(undefined);
+    expect(used).toBe(`wss://${ALIAS}:8443`);
+    expect(device.state).toBe('registered');
+    device.destroy();
+  });
+
+  it('keeps a domain that is given over the alias', async () => {
+    const { used, device } = await registeredWithoutDomain('client.vml.voice.tel');
+    expect(used).toBe('wss://client.vml.voice.tel:8443');
+    device.destroy();
+  });
+
+  it('builds from the token alone, opening no socket', () => {
+    const device = new Device(TOKEN);
+    expect(device.state).toBe('unregistered');
+    device.destroy();
+    expect(device.state).toBe('destroyed');
   });
 });

@@ -129,9 +129,11 @@ describe('a device as it is created', () => {
     expect(() => new Device(token as never, { transport: new FakeTransport() })).toThrow('Parameter "token" must be of type "string".');
   });
 
-  it('refuses to be made without a transport, and says what is needed', () => {
-    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow(InvalidArgumentError);
-    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
+  it('refuses a token that names no account, and says what is needed', () => {
+    const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const noAccount = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: 'not-a-sid', exp: (NOW + HOUR) / 1000, grants: { identity: 'alice' } })}.signature`;
+    expect(() => new Device(noAccount, {} as DeviceOptions)).toThrow(InvalidArgumentError);
+    expect(() => new Device(noAccount, {} as DeviceOptions)).toThrow('The token names no account, so no client domain follows from it');
   });
 });
 
