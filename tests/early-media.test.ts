@@ -165,4 +165,64 @@ describe('early media', () => {
     ice.setIceConnectionState('connected');
     expect(call.status()).toBe('open');
   });
+
+  it('measures the volumes of the early media, before the call opens, as  measures them', async () => {
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      createMediaStreamSource(): object {
+        return { connect: () => undefined, disconnect: () => undefined };
+      }
+      async close(): Promise<void> {}
+    });
+    vi.stubGlobal('AnalyserNode', class {
+      frequencyBinCount = 16;
+      getByteFrequencyData(bins: Uint8Array): void {
+        bins.fill(128);
+      }
+    });
+
+    const { call, respond } = await ring(true);
+    const volumes: number[][] = [];
+    call.on('volume', (...pair) => volumes.push(pair));
+
+    await tick(200);
+    expect(call.status()).toBe('ringing');
+    expect(volumes.length).toBeGreaterThanOrEqual(3);
+
+    // The answer keeps the one volume polling, it does not add a second.
+    const before = volumes.length;
+    respond('200 OK', SAMPLE_ANSWER_SDP);
+    await tick();
+    expect(call.status()).toBe('open');
+    await tick(1_000);
+    expect(volumes.length - before).toBeGreaterThanOrEqual(15);
+    expect(volumes.length - before).toBeLessThanOrEqual(25);
+  });
+
+  it('has its warnings ready at the answer of a call that rang long, as  has', async () => {
+    const { registrar, call, respond } = await ring(false);
+    let readings = 0;
+    const getStats = async (): Promise<Map<string, unknown>> => {
+      readings += 1;
+      return new Map<string, unknown>([
+        ['O', { id: 'O', type: 'outbound-rtp', kind: 'audio', codecId: 'C', timestamp: readings, packetsSent: readings * 50, bytesSent: readings * 8_000 }],
+        ['I', { id: 'I', type: 'inbound-rtp', kind: 'audio', timestamp: readings, packetsReceived: readings * 50, packetsLost: 0, bytesReceived: readings * 8_000, jitter: 0.005 }],
+        ['R', { id: 'R', type: 'remote-inbound-rtp', kind: 'audio', roundTripTime: 0.42, timestamp: readings }],
+        ['C', { id: 'C', type: 'codec', mimeType: 'audio/PCMU', timestamp: 1 }],
+      ]);
+    };
+    Object.assign(registrar.sdhs[0].peerConnection, { getStats });
+
+    // The far side lets it ring for six seconds: the warm-up, which 
+    // counts from the making of the Call, is over by the answer.
+    await tick(6_000);
+    respond('200 OK', SAMPLE_ANSWER_SDP);
+    await tick();
+    expect(call.status()).toBe('open');
+
+    const warnings: string[] = [];
+    call.on('warning', (name) => warnings.push(name));
+    await tick(3_000);
+    expect(warnings).toEqual(['network-quality-high-rtt']);
+  });
 });

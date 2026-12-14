@@ -33,6 +33,9 @@ export interface MediaMonitorSource {
 const SAMPLE_INTERVAL_MS = 1_000;
 const VOLUME_INTERVAL_MS = 50;
 // The first seconds of a call are uneven, and say nothing about the rest.
+//  counts them from the making of the Call, not from when its media
+// opens: a call that rings for a long time has its warnings ready at the
+// answer. The monitor is made with the call, so its making is the Call's.
 const WARNINGS_AFTER_MS = 5_000;
 const WARNING_LASTS_MS = 5_000;
 const SAMPLES_KEPT = 10;
@@ -120,14 +123,17 @@ function deviation(values: readonly number[]): number {
 export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   private source: MediaMonitorSource | undefined;
   private meter: VolumeMeter | undefined;
-  private timers: ReturnType<typeof setInterval>[] = [];
+  private sampleTimer: ReturnType<typeof setInterval> | undefined;
+  private volumeTimer: ReturnType<typeof setInterval> | undefined;
+  private local: MediaStream | undefined;
+  private remote: MediaStream | undefined;
   private samples: CallSample[] = [];
   private inputLevels: number[] = [];
   private outputLevels: number[] = [];
   /** The input levels of each of the last seconds. */
   private inputSeconds: number[][] = [];
   private readonly raised = new Map<string, number>();
-  private startedAt = 0;
+  private readonly constructedAt = Date.now();
   private reading = false;
   private failing = false;
 
@@ -138,11 +144,23 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     }
 
     this.source = source;
-    this.startedAt = Date.now();
-    this.timers.push(setInterval(() => void this.takeSample(), SAMPLE_INTERVAL_MS));
+    this.sampleTimer = setInterval(() => void this.takeSample(), SAMPLE_INTERVAL_MS);
+    this.startVolumes(source.local, source.remote);
+  }
 
-    this.timers.push(setInterval(() => this.takeVolumes(), VOLUME_INTERVAL_MS));
-    this.setStreams(source.local, source.remote);
+  /**
+   * Measures the volumes of these streams from now on, before the samples
+   * start.  begins polling when the remote media arrives, which for a
+   * call that is still ringing is its early media.
+   */
+  startVolumes(local: MediaStream | undefined, remote: MediaStream | undefined): void {
+    if (this.volumeTimer !== undefined && local === this.local && remote === this.remote) {
+      return;
+    }
+    if (this.volumeTimer === undefined) {
+      this.volumeTimer = setInterval(() => this.takeVolumes(), VOLUME_INTERVAL_MS);
+    }
+    this.setStreams(local, remote);
   }
 
   /**
@@ -151,18 +169,23 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
    * new one, also when the stream is the same.
    */
   setStreams(local: MediaStream | undefined, remote: MediaStream | undefined): void {
+    this.local = local;
+    this.remote = remote;
     this.meter?.close();
-    this.meter = this.source && local && remote ? VolumeMeter.create(local, remote) : undefined;
+    this.meter = this.volumeTimer !== undefined && local && remote ? VolumeMeter.create(local, remote) : undefined;
     this.inputSeconds = [];
   }
 
   /** Stops measuring, and forgets what was measured. */
   stop(): void {
-    for (const timer of this.timers.splice(0)) {
-      clearInterval(timer);
-    }
+    clearInterval(this.sampleTimer);
+    clearInterval(this.volumeTimer);
+    this.sampleTimer = undefined;
+    this.volumeTimer = undefined;
     this.meter?.close();
     this.meter = undefined;
+    this.local = undefined;
+    this.remote = undefined;
     this.source = undefined;
     this.samples = [];
     this.inputLevels = [];
@@ -219,7 +242,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.samples = [...this.samples, sample].slice(-SAMPLES_KEPT);
     this.emit('sample', sample);
 
-    if (source === this.source && Date.now() - this.startedAt > WARNINGS_AFTER_MS) {
+    if (source === this.source && Date.now() - this.constructedAt > WARNINGS_AFTER_MS) {
       RULES.forEach((rule) => this.apply(rule));
       this.checkConstantLevels();
     }
@@ -263,6 +286,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       packetsSent: since('packetsSent'),
       codecName: stats.codecName,
       jitter: stats.jitter,
+      localAddress: stats.localAddress,
+      remoteAddress: stats.remoteAddress,
       mos: last ? meanOpinionScore(rtt, stats.jitter, packetsLostFraction) : null,
       rtt,
       totals: {
