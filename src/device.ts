@@ -280,6 +280,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private onBeforeUnload: ((event: BeforeUnloadEvent) => void) | undefined;
   private onPageHide: ((event: PageTransitionEvent) => void) | undefined;
+  private onPageShow: ((event: PageTransitionEvent) => void) | undefined;
+  /** The page is in the back/forward cache, or on its way there. */
+  private suspended = false;
+  /** The expiry notice was still to come then. */
+  private expiryNoticeDue = false;
 
   constructor(token: string, options: DeviceOptions = {}) {
     super();
@@ -312,7 +317,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.startExpiryTimer();
 
     this.setCloseProtection(options.closeProtection);
-    this.armPageHideTeardown();
+    this.watchPage();
   }
 
   /**
@@ -404,7 +409,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
       }
 
       const failure = asVoiceMLError(error);
-      detached(() => this.emit('error', failure));
+      // A page put in the cache gave the request up: that is no fault.
+      if (!this.suspended) {
+        detached(() => this.emit('error', failure));
+      }
       throw failure;
     }
 
@@ -526,7 +534,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => {
         this.stopExpiryTimer();
         this.disarmCloseProtection();
-        this.disarmPageHideTeardown();
+        this.unwatchPage();
       },
       () => {
         if (this.stateValue === 'registering' || this.stateValue === 'registered') {
@@ -795,27 +803,66 @@ export class Device extends PublicEmitter<DeviceEvents> {
   // Closing or navigating away from the page ends the device: the call
   // gets its BYE and the registration its un-REGISTER before the socket
   // closes, so that neither outlives the page. A page that enters the
-  // back/forward cache with no call is to be restored as it was, and is
-  // left alone.
-  private armPageHideTeardown(): void {
+  // back/forward cache with no call, one that rings included, may come back.
+  // Its device closes the connection, which would keep the page out of the
+  // cache, and registers again when the page is shown.
+  private watchPage(): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return;
     }
 
     this.onPageHide = (event: PageTransitionEvent) => {
-      if (event.persisted && !this.activeCall() && !this.makingCall) {
-        return;
+      if (event.persisted && this.callsList.size === 0 && !this.makingCall) {
+        this.suspend();
+      } else {
+        this.tearDown(true);
       }
-
-      this.tearDown(true);
+    };
+    this.onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        this.resume();
+      }
     };
     window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('pageshow', this.onPageShow);
   }
 
-  private disarmPageHideTeardown(): void {
-    if (this.onPageHide && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+  private unwatchPage(): void {
+    if (this.onPageHide && this.onPageShow && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('pagehide', this.onPageHide);
+      window.removeEventListener('pageshow', this.onPageShow);
       this.onPageHide = undefined;
+      this.onPageShow = undefined;
+    }
+  }
+
+  private suspend(): void {
+    const { transport } = this;
+    if (this.suspended || !transport.suspend || !transport.resume) {
+      return;
+    }
+
+    this.suspended = true;
+    this.expiryNoticeDue = this.expiryTimer !== undefined;
+    this.stopExpiryTimer();
+    transport.suspend();
+    if (this.inState('registering', 'registered')) {
+      this.setState('unregistered');
+    }
+  }
+
+  private resume(): void {
+    if (!this.suspended) {
+      return;
+    }
+
+    this.suspended = false;
+    if (this.expiryNoticeDue) {
+      this.startExpiryTimer();
+    }
+    if (this.transport.resume?.() && this.inState('unregistered')) {
+      this.log.debug('The page is back from the cache: registering again');
+      this.register().catch((error: unknown) => this.log.warn(`Could not register again: ${asVoiceMLError(error).message}`));
     }
   }
 }
