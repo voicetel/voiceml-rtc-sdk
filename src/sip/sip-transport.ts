@@ -314,6 +314,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly extraTransportOptions: Record<string, unknown> | undefined;
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
   private readonly pushController: PushWakeController | undefined;
+  private pushStartup: Promise<void> | undefined;
+  private releasePushStartup: (() => void) | undefined;
   private readonly calls = new Set<SipTransportCall>();
   /** What calls could not send while signalling was down, oldest first. */
   private unsent: Array<{ send: () => void; until: number }> = [];
@@ -387,6 +389,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           }
         },
       });
+      this.pushController.on('incomingPush', (notification) => this.emit('incomingPush', notification));
+      this.pushController.on('callEndedPush', (notification) => this.emit('callEndedPush', notification));
+      this.pushController.on('wakeTimeout', (notification) => this.emit('wakeTimeout', notification));
     }
   }
 
@@ -408,6 +413,25 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** Declines a pushed call before its parked SIP INVITE reaches this device. */
   declinePushCall(callId: string): void {
     this.pushController?.declinePendingCall(callId);
+  }
+
+  private startPush(controller: PushWakeController): Promise<void> {
+    // Share one deadline across register, connect and subsequent reconnects.
+    return this.pushStartup ??= new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        this.log.warn('Push registration timed out; continuing without waiting for the adapter.');
+        this.releasePushStartup?.();
+      }, 5000);
+      this.releasePushStartup = () => {
+        clearTimeout(timer);
+        this.releasePushStartup = undefined;
+        resolve();
+      };
+      void controller.start().then((registration) => {
+        if (this.releasePushStartup) this.releasePushStartup();
+        else if (registration) this.onPushRegistrationChange();
+      });
+    });
   }
 
   private onPushRegistrationChange(): void {
@@ -783,6 +807,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.destroyed = true;
+    this.releasePushStartup?.();
     this.pushController?.destroy();
     for (const call of this.calls) {
       call.release();
@@ -900,10 +925,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
-    // Push startup only reads the adapter and subscribes to its events; it
-    // never opens a socket itself. The registration is known before the
-    // UserAgent builds the Contact URI used by its first REGISTER.
-    await this.pushController?.start();
+    // Include the initial registration in the first Contact if the adapter
+    // answers in time. A late result updates an existing registration.
+    if (this.pushController) await this.startPush(this.pushController);
     if (this.destroyed) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
