@@ -337,6 +337,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private iceRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
+  private onRemoteTrack: (() => void) | undefined;
+  /** An outgoing call plays once ringing or the answer has been reported, as 's does. */
+  private playbackAllowed = false;
   private audioElement: HTMLAudioElement | undefined;
   private stopPlayback: (() => void) | undefined;
 
@@ -428,6 +431,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
               readCallHeaders(response.message, this.parameters);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
               this.emit('ringing', hasEarlyMedia);
+              this.playbackAllowed = true;
+              if (!this.hasEnded()) {
+                this.wireMediaHandlers();
+              }
             }
           },
           onAccept: (response) => {
@@ -971,6 +978,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (pc && pc !== this.trackedPc && typeof pc.addEventListener === 'function') {
       this.cleanupIceListener();
       this.trackedPc = pc;
+      this.onRemoteTrack = () => this.wireMediaHandlers();
+      pc.addEventListener('track', this.onRemoteTrack);
       this.onIceStateChange = () => {
         // Early media has a connection before the call is open. What becomes
         // of it is dealt with once there is a dialog to restart it in.
@@ -998,15 +1007,25 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
     }
 
-    const remote = sdh.remoteMediaStream;
-    if (remote && !this.audioElement && typeof document !== 'undefined' && typeof document.createElement === 'function') {
-      const el = document.createElement('audio');
-      const deviceId = this.mediaConfig.outputDeviceId();
-      el.autoplay = !deviceId;
-      el.srcObject = remote;
-      this.audioElement = el;
+    this.wireAudio(sdh.remoteMediaStream);
+  }
+
+  private wireAudio(remote: MediaStream | undefined): void {
+    const mayPlay = !this.outgoing || this.playbackAllowed;
+    if (!mayPlay || !remote || remote.getAudioTracks().length === 0 || this.audioElement ||
+        typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return;
+    }
+
+    const el = document.createElement('audio');
+    const deviceId = this.mediaConfig.outputDeviceId();
+    el.autoplay = !deviceId;
+    el.srcObject = remote;
+    this.audioElement = el;
+    //  reports the element before asking it to play.
+    this.emit('audio', el);
+    if (this.audioElement === el && !this.hasEnded()) {
       this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
-      this.emit('audio', el);
     }
   }
 
@@ -1014,8 +1033,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (this.trackedPc && this.onIceStateChange && typeof this.trackedPc.removeEventListener === 'function') {
       this.trackedPc.removeEventListener('iceconnectionstatechange', this.onIceStateChange);
     }
+    if (this.trackedPc && this.onRemoteTrack && typeof this.trackedPc.removeEventListener === 'function') {
+      this.trackedPc.removeEventListener('track', this.onRemoteTrack);
+    }
     this.trackedPc = undefined;
     this.onIceStateChange = undefined;
+    this.onRemoteTrack = undefined;
   }
 
   /**
@@ -1143,6 +1166,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private emitOpen(): void {
+    this.playbackAllowed = true;
     this.wireMediaHandlers();
     this.applyMuteToTracks();
     if (!this.openEmitted && !this.locallyEnded && !this.ignored) {
