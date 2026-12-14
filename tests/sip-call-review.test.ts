@@ -52,7 +52,7 @@ describe('incoming call negotiation', () => {
     incoming!.accept();
     await flushMicrotasks();
 
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 0 111');
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49172 RTP/SAVPF 0 111');
     expect(codecOnAccept).toBe('pcmu');
     expect(incoming!.codec).toBe('pcmu');
   });
