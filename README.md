@@ -91,6 +91,8 @@ device.on('incoming', (call: Call) => {
   console.log('Incoming call from', call.parameters.From);
   call.on('accept', () => console.log('Connected on codec', call.codec));
   call.on('disconnect', () => console.log('Call ended'));
+  // What goes wrong with a call is raised on the call, not on the device.
+  call.on('error', (err) => console.error('Incoming call failed', err));
   call.accept();
 });
 
@@ -99,8 +101,10 @@ device.on('tokenWillExpire', async () => {
   device.updateToken(freshToken);
 });
 
-device.on('error', (err: VoiceMLError, call?: Call) => {
-  console.error(`Error ${err.code}: ${err.message}`, call?.parameters.CallSid);
+// Registration, connection and token. Always listen for it: as with any
+// EventEmitter, an 'error' of the device that nobody listens for is thrown.
+device.on('error', (err: VoiceMLError) => {
+  console.error(`Error ${err.code}: ${err.message}`);
 });
 
 // Call from a user gesture so browser audio playback is permitted
@@ -228,9 +232,10 @@ device.on('error', (err: VoiceMLError) => {
   }
 });
 
-// For an incoming call, microphone failure follows `disconnect` and is not
-// raised on the device. Initial acquisition for an outgoing call instead
-// rejects device.connect(), before a Call exists.
+// What goes wrong with a call is raised on the call alone, unless its token was
+// refused. When its media failed, as here, `error` follows `disconnect`; when
+// the far side ended it with an error, `error` comes first. A microphone that
+// fails for an outgoing call rejects device.connect(), before a Call exists.
 call.on('error', (err: VoiceMLError) => {
   if (err.code === ErrorCode.MicrophonePermissionDenied) {
     console.warn('Microphone access was denied:', err.solutions);
@@ -282,6 +287,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 ### What matches
 
 - Every event of `Device` and `Call`, with its arguments, and every state of both.
+- What becomes of an exception in a listener, and of an `error` that nobody listens for; which errors are raised on the `Device` and which on the `Call`; and whether `error` comes before `disconnect` or after it. See [Events and exceptions](docs/state-machines.md#events-and-exceptions).
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - The methods and accessors of both, except for those in the next two tables.
 - The `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, and `tokenRefreshMs` options.
@@ -296,7 +302,6 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
 | `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
-| An exception in a listener reaches the SDK code that raised the event | The other listeners run, and the exception is reported as an uncaught one |
 
 ### What is absent
 

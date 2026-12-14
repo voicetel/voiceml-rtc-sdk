@@ -357,7 +357,7 @@ describe('accept()', () => {
     await settled();
 
     expect(call.status()).toBe('closed');
-    expect(events).toEqual(['error', 'disconnect']);
+    expect(events).toEqual(['disconnect', 'error']);
     expect(codeOf(args('error'))).toBe(31000);
   });
 

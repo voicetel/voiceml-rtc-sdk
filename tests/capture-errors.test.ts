@@ -82,7 +82,7 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call', (direction) => {
     }
   });
 
-  it(`whose media fails otherwise: ${early ? 'connect() rejects without a Call event' : 'device and call errors precede disconnect'}`, async () => {
+  it(`whose media fails otherwise: ${early ? 'connect() rejects without a Call event' : 'disconnects, then reports it on the call alone'}`, async () => {
     const { heard, failure } = await failCall(direction, new DOMException('no such codec', 'InvalidAccessError'));
 
     if (early) {
@@ -90,10 +90,7 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call', (direction) => {
       expect(heard).toEqual([]);
     } else {
       expect(failure).toBeUndefined();
-      expect(heard).toHaveLength(3);
-      expect(heard[0]).toMatch(/^device\.error 53\d{3} with call/);
-      expect(heard[1]).toMatch(/^call\.error 53\d{3} connecting/);
-      expect(heard[2]).toBe('call.disconnect closed');
+      expect(heard).toEqual(['call.disconnect closed', 'call.error 53405 closed busy:false']);
     }
   });
 });

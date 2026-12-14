@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    setupFiles: ['tests/helpers/setup.ts'],
     sequence: { shuffle: Boolean(process.env.CI) },
     coverage: {
       provider: 'v8',

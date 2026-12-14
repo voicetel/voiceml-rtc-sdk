@@ -506,18 +506,34 @@ describe('connect()', () => {
     expect(transport.calls).toHaveLength(1);
   });
 
-  it('identifies the call on device errors and releases the relay when it ends', async () => {
+  it('leaves what goes wrong with a call to the call', async () => {
     const made = await registered();
     const outgoing = await made.device.connect();
-    const error = voiceMLError(31002);
-    made.transport.calls[0].hangUp(error);
-    expect(made.args('error')).toEqual([error, outgoing]);
-    const { call, media } = arrive(made);
-    media.fail(53405);
-    expect(made.args('error', 1)).toEqual([expect.objectContaining({ code: 53405 }), call]);
-    call.ignore();
-    expect(call.listenerCount('error')).toBe(0);
+    const heard: number[] = [];
+    outgoing.on('error', (error) => heard.push(error.code));
+    made.transport.calls[0].fail(53405);
+    made.transport.calls[0].hangUp(voiceMLError(31002));
+
+    expect(heard).toEqual([53405, 31002]);
+    expect(made.events).not.toContain('error');
   });
+
+  it.each([20101, 20104, 31201, 31202, 31203, 31204, 31205, 31207])(
+    'raises a refusal of its token (%i) with the call it was found by, before the call does',
+    async (code) => {
+      const made = await registered();
+      const call = await made.device.connect();
+      const order: string[] = [];
+      made.device.on('error', () => order.push('device.error'));
+      call.on('error', () => order.push('call.error'));
+      call.on('disconnect', () => order.push('call.disconnect'));
+      const error = voiceMLError(code);
+      made.transport.calls[0].hangUp(error);
+
+      expect(made.args('error')).toEqual([error, call]);
+      expect(order).toEqual(['device.error', 'call.error', 'call.disconnect']);
+    },
+  );
 
   it('refuses a second call while one is active', async () => {
     const { device, transport } = await registered();

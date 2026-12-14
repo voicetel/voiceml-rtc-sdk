@@ -12,8 +12,8 @@
 // underneath reaches the platform and reports what happened there.
 
 import { Call } from './call.js';
-import { Emitter } from './emitter.js';
-import { asVoiceMLError, ClientRejectionError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
+import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
+import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
@@ -33,7 +33,11 @@ import { VERSION } from './version.js';
 export interface DeviceEvents extends Pick<TransportEvents, 'incomingPush' | 'callEndedPush' | 'wakeTimeout'> {
   /** The device was destroyed: it can no longer place or take calls. */
   destroyed: () => void;
-  /** The platform refused a request, a connection failed, or a call failed. The call is given when one was involved. */
+  /**
+   * A fault of the device: its registration, its connection or its token. The
+   * call is given when the token was refused for one. What goes wrong with a
+   * call is raised on the call.
+   */
   error: (error: VoiceMLError, call?: Call) => void;
   /** A call is arriving. */
   incoming: (call: Call) => void;
@@ -145,6 +149,19 @@ const DEFAULT_TOKEN_REFRESH_MS = 10_000;
 const DEFAULT_CLOSE_PROTECTION_MESSAGE = 'A call is currently in progress. Leaving or reloading the page will end the call.';
 const INVALID_TOKEN_MESSAGE = 'Parameter "token" must be of type "string".';
 
+// The faults of an access token. They are the device's, whose token it is,
+// also when it is a call they were found by.
+const TOKEN_FAULTS: ReadonlySet<number> = new Set([
+  ErrorCode.AccessTokenInvalidVoice,
+  ErrorCode.AccessTokenExpiredVoice,
+  ErrorCode.Authorization,
+  ErrorCode.AccessTokenSignatureValidationFailed,
+  ErrorCode.NoValidAccount,
+  ErrorCode.AccessTokenInvalid,
+  ErrorCode.AccessTokenExpired,
+  ErrorCode.AccessTokenExpirationTooLong,
+]);
+
 /** The lead of the expiry notice: what was given, when it makes sense. */
 function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
@@ -171,7 +188,7 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
   });
 }
 
-export class Device extends Emitter<DeviceEvents> {
+export class Device extends PublicEmitter<DeviceEvents> {
   /** The states of a device, as .Device.State has them. */
   static readonly State = DeviceState;
 
@@ -361,11 +378,19 @@ export class Device extends Emitter<DeviceEvents> {
       throw new InvalidStateError(`Attempt to register when device is in state "${this.stateValue}". Must be "unregistered".`);
     }
 
-    this.setState('registering');
+    // What a listener throws here is the caller's, once the registration it
+    // asked for is through.
+    const thrown: unknown[] = [];
+    try {
+      this.setState('registering');
+    } catch (error) {
+      thrown.push(error);
+    }
 
     try {
       await this.transport.register();
     } catch (error) {
+      thrown.forEach(reportUncaught);
       // The device may have changed state while the transport worked: a
       // destroyed device is left alone, and one unregistered by the way is
       // not unregistered again. The state is read through inState, which
@@ -375,11 +400,11 @@ export class Device extends Emitter<DeviceEvents> {
       }
 
       if (this.inState('registering')) {
-        this.setState('unregistered');
+        detached(() => this.setState('unregistered'));
       }
 
       const failure = asVoiceMLError(error);
-      this.emit('error', failure);
+      detached(() => this.emit('error', failure));
       throw failure;
     }
 
@@ -387,7 +412,10 @@ export class Device extends Emitter<DeviceEvents> {
     // has still registered: its promise is the contract. One that reported it
     // may have lost it again by now.
     if (this.inState('registering')) {
-      this.onRegistered();
+      detached(() => this.onRegistered());
+    }
+    if (thrown.length > 0) {
+      throw thrown[0];
     }
   }
 
@@ -409,13 +437,13 @@ export class Device extends Emitter<DeviceEvents> {
     } catch (error) {
       const failure = asVoiceMLError(error);
       if (!this.inState('destroyed')) {
-        this.emit('error', failure);
+        detached(() => this.emit('error', failure));
       }
 
       throw failure;
     }
 
-    this.onUnregistered();
+    detached(() => this.onUnregistered());
   }
 
   /**
@@ -451,16 +479,18 @@ export class Device extends Emitter<DeviceEvents> {
       this.makingCall = false;
     }
 
-    // A custom transport can finish after the device that asked for it is
-    // gone. Its call is not exposed, but its resources still belong here.
-    if (this.inState('destroyed')) {
-      media.disconnect();
+    // An incoming call accepted during setup is replaced by the outgoing
+    // one, as it is when accept() follows 's _makeCall(). A listener of
+    // that one may throw, and the device may be gone by now: this call is not
+    // exposed then, but its resources still belong here.
+    try {
+      this.activeCall()?.disconnect();
       this.throwIfDestroyed();
+    } catch (error) {
+      media.disconnect();
+      throw error;
     }
 
-    // An incoming call accepted during setup is replaced by the outgoing
-    // one, as it is when accept() follows 's _makeCall().
-    this.activeCall()?.disconnect();
     const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
 
@@ -471,9 +501,7 @@ export class Device extends Emitter<DeviceEvents> {
    * Ends every call the device is on.
    */
   disconnectAll(): void {
-    for (const call of this.callsList) {
-      call.disconnect();
-    }
+    runAll(...this.calls.map((call) => () => call.disconnect()));
   }
 
   /**
@@ -491,24 +519,30 @@ export class Device extends Emitter<DeviceEvents> {
       return;
     }
 
-    for (const call of this.callsList) {
-      call.reject();
-    }
-
-    this.disconnectAll();
-    this.stopExpiryTimer();
-    this.disarmCloseProtection();
-    this.disarmPageHideTeardown();
-
-    if (this.stateValue === 'registering' || this.stateValue === 'registered') {
-      this.setState('unregistered');
-    }
-
-    this.audio?.destroy();
-    this.transport.destroy({ pageClosing });
-    this.setState('destroyed');
-    this.callsList.clear();
-    this.removeAllListeners();
+    // All of it, whatever a listener throws on the way.
+    runAll(
+      ...this.calls.map((call) => () => call.reject()),
+      () => this.disconnectAll(),
+      () => {
+        this.stopExpiryTimer();
+        this.disarmCloseProtection();
+        this.disarmPageHideTeardown();
+      },
+      () => {
+        if (this.stateValue === 'registering' || this.stateValue === 'registered') {
+          this.setState('unregistered');
+        }
+      },
+      () => {
+        this.audio?.destroy();
+        this.transport.destroy({ pageClosing });
+      },
+      () => this.setState('destroyed'),
+      () => {
+        this.callsList.clear();
+        this.removeAllListeners();
+      },
+    );
   }
 
   /**
@@ -542,7 +576,7 @@ export class Device extends Emitter<DeviceEvents> {
       this.transport.updateToken(token);
     } catch (error) {
       this.tokenValue = previous;
-      this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid));
+      detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid)));
       return;
     }
 
@@ -670,22 +704,18 @@ export class Device extends Emitter<DeviceEvents> {
   }
 
   private trackCall(media: TransportCall, direction: Call['direction']): Call {
-    const relay = (error: VoiceMLError) => {
-      if (!(error instanceof ClientRejectionError)) this.emit('error', error, call);
-    };
-    const forget = (ended: Call) => {
-      ended.off('error', relay);
-      this.callsList.delete(ended);
-    };
+    const forget = (ended: Call): void => void this.callsList.delete(ended);
+    const replaceOthers = (accepted: Call): void =>
+      runAll(...this.calls.filter((other) => other !== accepted).map((other) => () => other.disconnect()));
     const status = direction === 'INCOMING' ? 'pending' : 'connecting';
-    const call: Call = new Call(media, direction, status, forget, (accepted) => {
-      for (const other of this.calls) {
-        if (other !== accepted) other.disconnect();
-      }
-    });
+    const call: Call = new Call(media, direction, status, forget, replaceOthers);
 
     this.callsList.add(call);
-    call.on('error', relay);
+    call.on('error', (error) => {
+      if (TOKEN_FAULTS.has(error.code)) {
+        detached(() => this.emit('error', error, call));
+      }
+    });
     // A browser names the devices once the page may use the microphone.
     call.once('accept', () => void this.audio?.refresh());
     return call;

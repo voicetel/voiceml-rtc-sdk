@@ -7,10 +7,38 @@ against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`),
 and every row a wire can carry is driven the same way through the real SIP
 transport against the fake registrar (`tests/sip-state-machine.test.ts`).
 
-An event listener that throws changes none of this. The other listeners run, the
-transition completes, and the exception is reported as an uncaught one (the
-console and `window.onerror`), not to the method or transport that raised the
-event (`tests/listener-isolation.test.ts`).
+## Events and exceptions
+
+`Device`, `Call` and `device.audio` raise events as Node's `EventEmitter` does,
+which is also the one behind 's SDK (`tests/emitter-parity.test.ts` runs
+both side by side):
+
+- An exception in a listener stops the listeners after it. When a method of
+  yours raised the event, the exception comes out of that method: `mute()`,
+  `disconnect()`, `destroy()`. `register()` rejects with one from a
+  `registering` listener. When the network raised the event, nobody is there to
+  catch it, and it is an uncaught exception (the console and `window.onerror`).
+- An `error` of a `Device` or of `device.audio` that nobody listens for is
+  thrown, and so is an uncaught exception. **Listen for `error` on every
+  device.** A `Call` listens for its own, so one you do not listen for is
+  dropped, as in 's SDK.
+
+The transitions below complete in either case: a call is released and a device
+is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
+
+### Where an error is raised
+
+| What failed | Raised on | Order |
+| --- | --- | --- |
+| Registration, the signalling connection, the token | `Device` | — |
+| A token that was refused for a call | `Device` with the call, then the `Call` | `error`, then `disconnect` |
+| A call that the far side ended with an error | `Call` | `error`, then `disconnect` |
+| The media of a call: `accept()` failed, or the connection was lost for good (`53405`) | `Call` | `disconnect`, then `error` |
+| A digit or message that was not sent, or audio the browser would not play | `Call` | `error` alone, the call goes on |
+
+By the time `disconnect` is raised the device has let go of the call:
+`device.calls` does not have it and `isBusy` is false
+(`tests/call-error-order.test.ts`).
 
 ## Device
 
@@ -71,13 +99,12 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 
 - Incoming calls start in `pending` (`direction: "INCOMING"`).
 - Outgoing calls start in `connecting` (`direction: "OUTGOING"`).
-- A `closed` call is terminal: no further state changes or events are emitted, but for the `error` that follows the `disconnect` of an incoming call whose microphone could not be used.
+- A `closed` call is terminal: no further state changes or events are emitted, but for the `error` that follows the `disconnect` of a call whose media failed.
 
 | Current state | Action / trigger | Next state | Events emitted | Notes |
 | --- | --- | --- | --- | --- |
 | `pending` | `accept()` | `connecting` | none (awaits media) | `accept(call)` emits once media opens |
-| `pending` | `accept()` microphone refused (`31401`) or not opened (`31402`) | `closed` | `disconnect(call)`, `error(err)` | on the call alone; the device has already forgotten it |
-| `pending` | `accept()` other media failure | `closed` | `error(err)`, `disconnect(call)` | also raised on the device, with the call |
+| `pending` | `accept()` fails: the microphone was refused (`31401`) or not opened (`31402`), or the media failed otherwise | `closed` | `disconnect(call)`, `error(err)` | on the call alone; the device has already forgotten it |
 | `pending` | `reject()` | `closed` | `reject` | notifies caller |
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
@@ -88,6 +115,7 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `connecting` / `ringing` | media opens | `open` | `accept(call)` | emitted only on first open |
 | `connecting` / `ringing` / `open` / `reconnecting` | `disconnect()` | `closed` | `disconnect(call)` | — |
 | `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |
+| `connecting` / `ringing` / `open` / `reconnecting` | media lost for good (`53405`) | `closed` | `disconnect(call)`, `error(err)` | — |
 | `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | ignored outside `open` |
 | `reconnecting` | media restored (`reconnected`) | `open` | `reconnected` | does not re-emit `accept` |
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
