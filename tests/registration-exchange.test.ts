@@ -117,6 +117,44 @@ describe('a re-REGISTER with a new token that fails', () => {
   });
 });
 
+describe('a token replaced while its REGISTER is unanswered', () => {
+  it.each([31205, 20104])('is refused with %i without a word, and the new one keeps its expiry notice', async (errorCode) => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig();
+    await device.register();
+    const notices = vi.fn();
+    device.on('tokenWillExpire', notices);
+    // Holds the REGISTER signed with the second token.
+    const deliver = registrar.handleClientMessage.bind(registrar);
+    const second = tokenOf(2);
+    let held: string | undefined;
+    const spy = vi.spyOn(registrar, 'handleClientMessage').mockImplementation((raw) => {
+      if (raw.includes(second)) {
+        held = raw;
+      } else {
+        deliver(raw);
+      }
+    });
+    device.updateToken(second);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held).toBeDefined();
+
+    device.updateToken(tokenOf(3));
+    spy.mockRestore();
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode };
+    deliver(held!);
+    registrar.script.registerReject = undefined;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('registered');
+    await vi.advanceTimersByTimeAsync(3 * 3600 * 1000 - 60_000);
+    expect(notices).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(notices).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a socket that drops with a REGISTER unanswered', () => {
   it('is reported once by the first registration, with the reason', async () => {
     vi.useFakeTimers();

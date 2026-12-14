@@ -17,6 +17,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - `updateToken()` with a token that cannot be read raises `error` (31204), and the device goes on with the one it has. With the token it has already, it does nothing.
+- The refusal of a token that was replaced meanwhile raises no `error`, and no longer cancels `tokenWillExpire` for the one in use.
 
 ## [0.2.0] - 2026-12-14
 
