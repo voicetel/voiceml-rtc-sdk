@@ -62,11 +62,18 @@ export interface CallEvents {
   ringing: (hasEarlyMedia: boolean) => void;
   /** A sample of the call's media: once a second while it is open. */
   sample: (sample: CallSample) => void;
-  /** The input and output volumes: about twenty times a second while it is open. */
+  /**
+   * The input and output volumes: about twenty times a second from when the
+   * remote media arrives — early media included — as 's does.
+   */
   volume: (inputVolume: number, outputVolume: number) => void;
-  /** A quality measure crossed a threshold. */
-  warning: (warningName: string, warningData: WarningData) => void;
-  /** A quality measure is back within its threshold. */
+  /**
+   * A quality measure crossed a threshold, or the ICE connectivity was
+   * lost. The warning of a lost connectivity carries no data, as 's
+   * does not.
+   */
+  warning: (warningName: string, warningData?: WarningData | undefined) => void;
+  /** A quality measure is back within its threshold, or the ICE connectivity is back. */
   'warning-cleared': (warningName: string) => void;
 }
 

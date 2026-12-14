@@ -159,6 +159,42 @@ describe('call quality', () => {
   });
 });
 
+describe('the warning of a lost ICE connectivity', () => {
+  it('is raised on the loss, without data, and cleared on the recovery, as  raises and clears it', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const warnings: unknown[][] = [];
+    const cleared: string[] = [];
+    call.on('warning', (...args: unknown[]) => warnings.push(args));
+    call.on('warning-cleared', (name) => cleared.push(name));
+    const pc = registrar.sdhs[0].fakePeerConnection;
+
+    pc.setIceConnectionState('disconnected');
+    expect(warnings).toEqual([['ice-connectivity-lost', undefined]]);
+    expect(call.status()).toBe('reconnecting');
+
+    pc.setIceConnectionState('connected');
+    expect(cleared).toEqual(['ice-connectivity-lost']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('is cleared after a failure that never raised it, as  clears it', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const warnings: string[] = [];
+    const cleared: string[] = [];
+    call.on('warning', (name) => warnings.push(name));
+    call.on('warning-cleared', (name) => cleared.push(name));
+    const pc = registrar.sdhs[0].fakePeerConnection;
+
+    pc.setIceConnectionState('failed');
+    expect(warnings).toEqual([]);
+
+    pc.setIceConnectionState('connected');
+    expect(cleared).toEqual(['ice-connectivity-lost']);
+  });
+});
+
 describe('device.audio', () => {
   it('is null where there are no media devices, or the transport cannot change them', () => {
     const custom = new Device('t', { transport: new FakeTransport() });

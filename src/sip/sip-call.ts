@@ -725,6 +725,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.clearIceRestart();
     if (this.reconnectingMedia && !this.closedEmitted && !this.locallyEnded) {
       this.reconnectingMedia = false;
+      //  clears the warning on the recovery, also after a failure
+      // that never raised it.
+      this.emit('warningCleared', 'ice-connectivity-lost');
       this.emit('reconnected');
     }
   }
@@ -1044,13 +1047,18 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE failed'));
           }
           void this.restartIce();
-        } else if (ice === 'disconnected' && !this.reconnectingMedia) {
-          this.reconnectingMedia = true;
-          this.iceRestartTimer = setTimeout(() => {
-            if (this.isIceConnected()) this.finishIceRestart();
-            else void this.restartIce();
-          }, ICE_DISCONNECTED_GRACE_MS);
-          this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
+        } else if (ice === 'disconnected') {
+          //  warns of the lost connectivity on the transition itself,
+          // with no data, whichever way it began.
+          this.emit('warning', 'ice-connectivity-lost');
+          if (!this.reconnectingMedia) {
+            this.reconnectingMedia = true;
+            this.iceRestartTimer = setTimeout(() => {
+              if (this.isIceConnected()) this.finishIceRestart();
+              else void this.restartIce();
+            }, ICE_DISCONNECTED_GRACE_MS);
+            this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
+          }
         } else if (ice === 'connected' || ice === 'completed') {
           this.finishIceRestart();
         }
@@ -1058,7 +1066,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
     }
 
-    this.wireAudio(sdh.remoteMediaStream);
+    const remote = sdh.remoteMediaStream;
+    this.wireAudio(remote);
+    //  starts measuring the volumes when the remote media arrives,
+    // which for an outgoing call is while it still rings.
+    if (!this.hasEnded() && remote && remote.getAudioTracks().length > 0) {
+      this.monitor.startVolumes(sdh.localMediaStream, remote);
+    }
   }
 
   private wireAudio(remote: MediaStream | undefined): void {
