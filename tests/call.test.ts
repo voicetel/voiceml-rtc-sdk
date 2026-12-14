@@ -445,7 +445,7 @@ describe('a closed call', () => {
     ['warning', (media) => media.emit('warning', 'low-mos', { name: 'mos', values: [2], samples: [], threshold: { name: 'min', value: 3 } })],
     ['warning cleared', (media) => media.emit('warningCleared', 'low-mos')],
     ['audio', (media) => media.emit('audio', {} as HTMLAudioElement)],
-    ['message', (media) => media.emit('messageReceived', { ...message(), voiceEventSid: 'UT1' })],
+    ['message', (media) => media.emit('messageReceived', { ...message(), voiceEventSid: 'KX1' })],
   ];
 
   it.each(wire)('raises nothing more when the wire says %s', (_what, say) => {
@@ -605,7 +605,7 @@ describe('sendMessage()', () => {
 
     expect(sent).toEqual(args('messageSent')[0]);
     expect(sent.content).toEqual({ hello: 'world' });
-    expect(sent.voiceEventSid).toMatch(/^UT[0-9a-f]{32}$/);
+    expect(sent.voiceEventSid).toMatch(/^KX[0-9a-f]{32}$/);
   });
 
   it('gives each message an identifier of its own', async () => {
@@ -671,7 +671,7 @@ describe('sendMessage()', () => {
   it('raises messageReceived with the message the application sent', () => {
     const { media, events, args } = open();
     events.length = 0;
-    const received = { ...message(), voiceEventSid: 'UT11111111111111111111111111111111' };
+    const received = { ...message(), voiceEventSid: 'KX11111111111111111111111111111111' };
 
     media.emit('messageReceived', received);
 
