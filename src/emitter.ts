@@ -115,7 +115,7 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
   }
 
   /**
-   * Removes one listener for event: the first that is listener, or that
+   * Removes one listener for event: the last that is listener, or that
    * stands for it as a once-listener.
    */
   off<K extends keyof Events>(event: K, listener: Events[K]): this {
@@ -263,12 +263,13 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
       return;
     }
 
-    const index = list.findIndex((other) => other === listener || (isOnce(other) && other.listener === listener));
-    if (index === -1) {
-      return;
+    for (let index = list.length - 1; index >= 0; index--) {
+      const other = list[index];
+      if (other === listener || (isOnce(other) && other.listener === listener)) {
+        list.splice(index, 1);
+        break;
+      }
     }
-
-    list.splice(index, 1);
 
     if (list.length === 0) {
       this.registry.delete(event);

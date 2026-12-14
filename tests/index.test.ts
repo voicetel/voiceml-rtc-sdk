@@ -4,6 +4,7 @@
 // mismatched listener signatures fail typecheck.
 
 import { describe, expect, it } from 'vitest';
+import * as publicApi from '../src/index.js';
 import {
   asVoiceMLError,
   Call,
@@ -24,6 +25,7 @@ import {
   voiceMLError,
 } from '../src/index.js';
 import type {
+  AudioHelper,
   CallerInfo,
   CallEvents,
   CallMessage,
@@ -32,12 +34,15 @@ import type {
   ConnectOptions,
   DeviceEvents,
   DeviceOptions,
+  ErrorCodeMap,
   ErrorDefinition,
   EventMap,
   KnownErrorCode,
+  Logger,
   LogLevel,
   LogLevelName,
   LogLevelNumber,
+  PushAdapter,
   TokenClaims,
   Transport,
   TransportCall,
@@ -50,6 +55,34 @@ import type {
 import { FakeTransport, tokenExpiringAt } from './helpers/fake-transport.js';
 
 describe('the public API surface', () => {
+  it('exports only the supported runtime surface', () => {
+    expect(Object.keys(publicApi).sort()).toEqual(
+      [
+        'asVoiceMLError',
+        'Call',
+        'CallDirection',
+        'CallStatus',
+        'DEFAULT_CODEC_PREFERENCES',
+        'DEFAULT_ICE_SERVERS',
+        'decodeToken',
+        'Device',
+        'DeviceState',
+        'Emitter',
+        'ErrorCode',
+        'InvalidArgumentError',
+        'InvalidStateError',
+        'isVoiceMLError',
+        'NotSupportedError',
+        'parseLogLevel',
+        'resolveTokenCredentials',
+        'SipTransport',
+        'VERSION',
+        'VoiceMLError',
+        'voiceMLError',
+      ].sort(),
+    );
+  });
+
   it('exports the version, state constants and error codes', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(Device.version).toBe(VERSION);
@@ -228,10 +261,14 @@ export function _compileTimeSurfaceChecks(
   caller: CallerInfo,
   codec: Codec,
   end: TransportCallEnd,
+  logger: Logger,
+  errorCodeMap: ErrorCodeMap,
+  pushAdapter: PushAdapter,
   _transportEvents: TransportEvents,
   _transportCallEvents: TransportCallEvents,
 ): void {
-  void [transport, transportCall, def, sample, warning, caller, codec, end, _transportEvents, _transportCallEvents];
+  const audio: AudioHelper | null = device.audio;
+  void [transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter, audio, _transportEvents, _transportCallEvents];
 
   // @ts-expect-error misspelt Device event name must not compile
   device.on('notAnEvent', () => undefined);
