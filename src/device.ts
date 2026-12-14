@@ -21,7 +21,8 @@ import type { LogLevel } from './logger.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
 import { decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
-import type { Transport, TransportCall } from './transport.js';
+import type { Transport, TransportCall, TransportEvents } from './transport.js';
+import type { PushNotification } from './push/types.js';
 import { DeviceState } from './types.js';
 import type { DeviceState as DeviceStateName } from './types.js';
 import { VERSION } from './version.js';
@@ -29,7 +30,7 @@ import { VERSION } from './version.js';
 /**
  * The events a Device raises.
  */
-export interface DeviceEvents {
+export interface DeviceEvents extends Pick<TransportEvents, 'incomingPush' | 'callEndedPush' | 'wakeTimeout'> {
   /** The device was destroyed: it can no longer place or take calls. */
   destroyed: () => void;
   /** The platform refused a request, a connection failed, or a call failed. The call is given when one was involved. */
@@ -183,6 +184,9 @@ export class Device extends Emitter<DeviceEvents> {
     this.transport.on('unregistered', () => this.onUnregistered());
     this.transport.on('error', (error) => this.onTransportError(error));
     this.transport.on('incoming', (call) => this.onIncoming(call));
+    this.transport.on('incomingPush', (notification) => this.emit('incomingPush', notification));
+    this.transport.on('callEndedPush', (notification) => this.emit('callEndedPush', notification));
+    this.transport.on('wakeTimeout', (notification) => this.emit('wakeTimeout', notification));
     this.startExpiryTimer();
 
     if (options.closeProtection) {
@@ -198,6 +202,17 @@ export class Device extends Emitter<DeviceEvents> {
    */
   get state(): DeviceStateName {
     return this.stateValue;
+  }
+
+  /** Deliver a native notification when the adapter has no notification listener. */
+  handlePushNotification(payload: unknown): PushNotification | null {
+    if (this.stateValue === 'destroyed') return null;
+    return this.transport.handlePushNotification?.(payload) ?? null;
+  }
+
+  /** Decline a parked call before its SIP invitation arrives. */
+  declinePushCall(callId: string): void {
+    if (this.stateValue !== 'destroyed') this.transport.declinePushCall?.(callId);
   }
 
   /**
