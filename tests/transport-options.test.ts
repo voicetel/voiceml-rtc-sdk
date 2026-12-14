@@ -59,6 +59,15 @@ describe('the options that are lengths of time', () => {
   });
 });
 
+describe('keepAliveIntervalMs', () => {
+  it('may be zero, unlike a length of time, and nothing below it', () => {
+    expect(() => make({ keepAliveIntervalMs: 0 })).not.toThrow();
+    for (const value of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => make({ keepAliveIntervalMs: value })).toThrow('`keepAliveIntervalMs` must be a positive number');
+    }
+  });
+});
+
 describe('iceGatheringTimeoutMs', () => {
   it.each([
     [undefined, 2_000],
