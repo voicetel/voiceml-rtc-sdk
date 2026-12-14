@@ -49,7 +49,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 - Full unit and integration test suite running against an in-memory fake SIP registrar, fake WebSocket, and headless WebRTC session description handler — zero network sockets and zero browser binaries required.
 
 ### 📦 Clean Distribution
-- Zero bundled runtime dependencies (`sip.js ^0.21.2` as the sole peer dependency).
+- Zero bundled runtime dependencies (`sip.js 0.21.2` as the sole peer dependency).
 - Built with `tsc`; packs only `dist/`, `README.md`, `LICENSE`, and `package.json`.
 
 ## 🚀 Installation
@@ -57,17 +57,17 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source.
 
 ```bash
-npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@^0.21.2
+npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@0.21.2
 ```
 
-If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout. Install the resulting `.tgz` alongside `sip.js@^0.21.2` in your application.
+If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout. Install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
 
 ### Requirements
 
 - **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`). Live browser checks cover Chromium and Firefox. [Safari validation](docs/sip-transport.md#safari-validation) is pending. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
 - **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
-- **Peer dependency:** `sip.js` `^0.21.2`.
+- **Peer dependency:** `sip.js` `0.21.2`, exactly: the SDK relies on internals of this version.
 - **Server credential:** a VoiceML access token minted on your backend.
 
 ## 🏁 Quickstart

@@ -291,8 +291,9 @@ export class Call extends Emitter<CallEvents> {
 
   /**
    * The parameters the platform sent with the call. For an incoming call:
-   * From, CallSid, To, AccountSid. For an outgoing call they are empty
-   * until the platform has the call, which is when `accept` is raised.
+   * From, CallSid, To, AccountSid. For an outgoing call: CallSid and
+   * AccountSid, once the platform has the call. Who was called is what was
+   * given to connect(), in customParameters.
    */
   get parameters(): Record<string, string> {
     return { ...this.media.parameters };

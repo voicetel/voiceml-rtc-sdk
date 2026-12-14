@@ -153,6 +153,35 @@ export function installTokenAuthentication(userAgent: UserAgent, getCredentials:
   };
 }
 
+/** The codes of the failures that say no more than their status. */
+const STATUS_CODES: ReadonlyMap<number, number> = new Map([
+  [401, ErrorCode.Authorization],
+  [403, ErrorCode.Authorization],
+  [407, ErrorCode.Authorization],
+  [404, ErrorCode.ConnectionDeclined],
+  [410, ErrorCode.ConnectionDeclined],
+  [480, ErrorCode.ConnectionDeclined],
+  [486, ErrorCode.ConnectionDeclined],
+  [600, ErrorCode.ConnectionDeclined],
+  [603, ErrorCode.ConnectionDeclined],
+  [408, ErrorCode.ConnectionTimeout],
+  [504, ErrorCode.ConnectionTimeout],
+  [429, ErrorCode.RateExceeded],
+  [500, ErrorCode.SignalingConnectionError],
+  [502, ErrorCode.SignalingConnectionError],
+  [503, ErrorCode.SignalingConnectionError],
+]);
+
+/** The error the platform names in its `X-Twilio-Error` header, if it does. */
+function namedError(header: string | undefined, detail: string): VoiceMLError | undefined {
+  const code = Number.parseInt(header?.trim() ?? '', 10);
+  // The registrar uses 32202 for all bad credentials, including expired
+  // tokens. Only an explicit expiry or the local exp is conclusive.
+  if (code === 32202) return voiceMLError(ErrorCode.Authorization, detail);
+  if (code === 20101 || code === 20104) return voiceMLError(code);
+  return code > 0 ? voiceMLError(code, detail) : undefined;
+}
+
 /**
  * Maps a SIP failure response (and optional `X-Twilio-Error` header) into a
  * VoiceMLError carrying the matching -compatible numeric code.
@@ -163,44 +192,12 @@ export function mapSipResponseError(
   errorHeader?: string,
 ): VoiceMLError {
   const detail = reasonPhrase ? `SIP ${statusCode} ${reasonPhrase}` : `SIP ${statusCode}`;
-
-  if (errorHeader) {
-    const parsed = Number.parseInt(errorHeader.trim(), 10);
-    // The registrar uses 32202 for all bad credentials, including
-    // expired tokens. Only an explicit expiry or the local exp is conclusive.
-    if (parsed === 32202) return voiceMLError(ErrorCode.Authorization, detail);
-    if (parsed === 20101 || parsed === 20104) return voiceMLError(parsed);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return voiceMLError(parsed, detail);
-    }
+  const named = namedError(errorHeader, detail);
+  if (named) {
+    return named;
   }
 
-  switch (statusCode) {
-    case 401:
-    case 403:
-    case 407: {
-      if (reasonPhrase && /expir/i.test(reasonPhrase)) {
-        return voiceMLError(ErrorCode.AccessTokenExpired, detail);
-      }
-      return voiceMLError(ErrorCode.Authorization, detail);
-    }
-    case 404:
-    case 410:
-    case 480:
-    case 486:
-    case 600:
-    case 603:
-      return voiceMLError(ErrorCode.ConnectionDeclined, detail);
-    case 408:
-    case 504:
-      return voiceMLError(ErrorCode.ConnectionTimeout, detail);
-    case 429:
-      return voiceMLError(ErrorCode.RateExceeded, detail);
-    case 500:
-    case 502:
-    case 503:
-      return voiceMLError(ErrorCode.SignalingConnectionError, detail);
-    default:
-      return voiceMLError(ErrorCode.UnknownError, detail);
-  }
+  const code = STATUS_CODES.get(statusCode) ?? ErrorCode.UnknownError;
+  const expired = code === ErrorCode.Authorization && /expir/i.test(reasonPhrase ?? '');
+  return voiceMLError(expired ? ErrorCode.AccessTokenExpired : code, detail);
 }
