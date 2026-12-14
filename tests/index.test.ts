@@ -171,7 +171,7 @@ describe('the public API surface', () => {
     expect(outgoing.status()).toBe(CallStatus.Connecting);
     expect(outgoing.parameters).toEqual({});
     expect(outgoing.customParameters.get('To')).toBe('+15550001111');
-    expect(outgoing.codec).toBeUndefined();
+    expect(outgoing.codec).toBe('');
     expect(outgoing.callerInfo).toBeNull();
     expect(outgoing.getLocalStream()).toBeUndefined();
     expect(outgoing.getRemoteStream()).toBeUndefined();
