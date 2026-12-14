@@ -14,7 +14,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - A page that goes into the browser's back/forward cache with no call closes its connection and is `unregistered`, and registers again when it is shown, as 's SDK does. Before, the connection was left to fail, with an `error` (31005) when the page came back. A page with a call that rings is now ended like one with a call in progress.
 - `tokenWillExpire` is counted as in 's SDK: from the first connection, which `register()` or `connect()` opens, and no longer from `new Device()`. It is given again when the connection is restored in the last seconds of a token, or when the same token is given once more. A new `tokenRefreshMs` from `updateOptions()` counts from the next connection or token.
 - `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
+- `codecPreferences` puts codecs first and no longer leaves the others out, as in 's SDK: a call offers every codec the browser has, with Opus first and in-band FEC as before. To offer some codecs alone, name them with the new `sip.codecs`. **`codecPreferences: ['pcmu']` no longer rules Opus out; `sip: { codecs: ['pcmu'] }` does.**
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
+
+### Added
+
+- `maxAverageBitrate`, on the `Device` as in 's SDK or in `sip`: the average bitrate of Opus to ask the other side for at most.
 
 ### Fixed
 
