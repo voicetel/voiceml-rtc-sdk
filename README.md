@@ -175,9 +175,10 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |
 | `maxAverageBitrate` | none | The average bitrate of Opus to ask the other side for at most, in bits a second: `6000` to `510000`, and any other value is ignored |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
-| `reconnectMinMs` / `reconnectMaxMs` | `1000` / `30000` | Exponential backoff bounds in milliseconds |
-| `reconnectJitter` | `true` | Randomizes each reconnect delay across `[delay/2, delay]` |
-| `keepAliveIntervalMs` | `30000` | How often the signalling connection is checked. One that does not answer is opened again. `0` leaves only the checks when the browser comes online or the page is shown |
+| `reconnectMinMs` / `reconnectMaxMs` | `100` / `20000` | Exponential backoff bounds in milliseconds |
+| `reconnectJitter` | `true` | Makes each reconnect delay up to 40 percent longer or shorter |
+| `maxCallSignalingTimeoutMs` | `0` | For how long after its signalling connection drops a call has it retried at least once a second. Also an option of the `Device`, as in 's SDK |
+| `keepAliveIntervalMs` | `10000` | After how long without a message the signalling connection is checked. One on which nothing arrives for 5 more seconds is opened again. `0` leaves only the checks when the browser comes online or the page is shown |
 | `dtmfPauseMs` | `500` | Duration of each `w` pause in `sendDigits()` |
 | `credentials` | `resolveTokenCredentials` | Custom access-token-to-SIP-credentials resolver |
 
@@ -192,7 +193,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`) |
-| `31005` | `SignalingConnectionClosed` | WebSocket signaling connection closed unexpectedly |
+| `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened |
 | `31009` | `TransportError` | No transport to send on: it was destroyed, or the push adapter failed |
 | `31100` | `MalformedRequest` | The `To` of a call cannot be made into a SIP address |
 | `31103` | `MaxParameterLengthExceeded` | `connect({ params })` exceeds 800 UTF-8 bytes |
@@ -201,7 +202,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
-| `53000` | `SignalingConnectionError` | Signaling connection could not be established (`500`, `502`, `503`), or a request had no answer in 10 seconds |
+| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`, `503`), or a request had no answer in 10 seconds |
 | `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
@@ -310,7 +311,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
 | `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
 | `Device` members | `edge`, `home` | |
