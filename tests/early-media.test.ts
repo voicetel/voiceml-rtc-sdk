@@ -97,7 +97,7 @@ describe('early media', () => {
     // No final response is needed for the answer, its audio or the ring event.
     expect(descriptions).toEqual(['setDescription:start', 'setDescription:end']);
     expect(registrar.sdhs[0].remoteDescriptions).toEqual([SAMPLE_ANSWER_SDP]);
-    expect(events).toEqual(['audio', 'ringing:true']);
+    expect(events).toEqual(['ringing:true', 'audio']);
     expect(audio.srcObject).toBe(registrar.sdhs[0].remoteMediaStream);
     expect(audio.play).toHaveBeenCalledOnce();
     expect(call.status()).toBe('ringing');
@@ -105,7 +105,7 @@ describe('early media', () => {
     respond('200 OK', SAMPLE_ANSWER_SDP);
     await tick();
 
-    expect(events).toEqual(['audio', 'ringing:true', 'accept']);
+    expect(events).toEqual(['ringing:true', 'audio', 'accept']);
     expect(descriptions).toEqual(['setDescription:start', 'setDescription:end']);
     expect(audio.play).toHaveBeenCalledOnce();
   });
