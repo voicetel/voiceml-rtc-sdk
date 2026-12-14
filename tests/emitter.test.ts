@@ -13,6 +13,22 @@ function create(): Emitter<TestEvents> & { seen: string[] } {
 }
 
 describe('Emitter', () => {
+  it.each([
+    ['once', 'on', 1],
+    ['on', 'once', 2],
+    ['on', 'prependOnceListener', 1],
+    ['once', 'prependListener', 2],
+  ] as const)('removes the last match after %s and %s', (first, second, expected) => {
+    const emitter = create();
+    const listener = vi.fn();
+    emitter[first]('ping', listener);
+    emitter[second]('ping', listener);
+    emitter.off('ping', listener);
+    emitter.emit('ping', 1);
+    emitter.emit('ping', 2);
+    expect(listener).toHaveBeenCalledTimes(expected);
+  });
+
   it('runs the listeners of an event in the order they were added', () => {
     const emitter = create();
     const order: string[] = [];

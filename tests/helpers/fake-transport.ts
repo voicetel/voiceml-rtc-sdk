@@ -2,6 +2,9 @@
 // every transition. The tests tell it what happened on "the wire"; the SDK
 // under test decides what that means.
 
+import { setImmediate, setTimeout as nextTimer } from 'node:timers/promises';
+import { expect, vi } from 'vitest';
+import type { Call } from '../../src/call';
 import { Emitter } from '../../src/emitter';
 import { voiceMLError } from '../../src/errors';
 import type {
@@ -248,9 +251,17 @@ export function recorder(): {
   };
 }
 
-/**
- * The tick it takes for a promise the SDK made to settle.
- */
+// Some transport errors are deliberately delivered on the next timer turn.
 export async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await nextTimer(0);
+}
+
+/** Drain pending promise chains without advancing the simulated SIP clock. */
+export async function flushMicrotasks(): Promise<void> {
+  await setImmediate();
+}
+
+export async function waitForOpen(call: Call): Promise<void> {
+  await flushMicrotasks();
+  await vi.waitFor(() => expect(call.status()).toBe('open'), { interval: 1 });
 }

@@ -117,6 +117,15 @@ export function parseDigestHeader(header: string): Record<string, string> {
   return out;
 }
 
+/** The user of a To / From header URI, e.g. "alice" of "<sip:alice@example.com>". */
+function uriUser(header: string | undefined): string | undefined {
+  if (header === undefined) {
+    return undefined;
+  }
+  const match = /<(?:sip|sips):([^@>;]+)@/.exec(header);
+  return match?.[1];
+}
+
 function md5(input: string): string {
   return createHash('md5').update(input).digest('hex');
 }
@@ -228,6 +237,13 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
   readonly fakePeerConnection: FakePeerConnection;
   closed = false;
 
+  // The signalling state a real WebRTC peer connection tracks, and which
+  // decides whether the next local description is an offer or an answer:
+  // after a remote offer has been applied the answer to it is produced;
+  // otherwise the description is an offer.
+  private signalingState: 'stable' | 'have-remote-offer' = 'stable';
+  private localOfferPending = false;
+
   private readonly allowRtpDtmf: () => boolean;
   private readonly offerError: () => unknown;
 
@@ -257,12 +273,21 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
       throw err;
     }
 
-    let desc: RTCSessionDescriptionInit = { type: 'offer', sdp: SAMPLE_OFFER_SDP };
+    // The type the real browser would produce: an answer to a remote offer
+    // that is waiting, an offer otherwise.
+    const type = this.signalingState === 'have-remote-offer' ? 'answer' : 'offer';
+    const template = type === 'answer' ? SAMPLE_ANSWER_SDP : SAMPLE_OFFER_SDP;
+    let desc: RTCSessionDescriptionInit = { type, sdp: template };
     for (const mod of modifiers) {
       desc = await mod(desc);
     }
-    const sdp = desc.sdp ?? SAMPLE_OFFER_SDP;
+    const sdp = desc.sdp ?? template;
     this.localDescriptions.push(sdp);
+    if (type === 'offer') {
+      this.localOfferPending = true;
+    } else {
+      this.signalingState = 'stable';
+    }
     return { body: sdp, contentType: 'application/sdp' };
   }
 
@@ -275,7 +300,12 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
     _options?: unknown,
     modifiers: SessionDescriptionHandlerModifier[] = [],
   ): Promise<void> {
-    let desc: RTCSessionDescriptionInit = { type: 'answer', sdp };
+    // A remote description that answers a local offer is the answer; any
+    // other is a remote offer that the next local description answers.
+    const type = this.localOfferPending ? 'answer' : 'offer';
+    this.localOfferPending = false;
+    this.signalingState = type === 'offer' ? 'have-remote-offer' : 'stable';
+    let desc: RTCSessionDescriptionInit = { type, sdp };
     for (const mod of modifiers) {
       desc = await mod(desc);
     }
@@ -319,13 +349,39 @@ export interface RegistrarScript {
 export class FakeRegistrar {
   readonly domain: string;
   readonly realm: string;
-  readonly nonce = 'vml-test-nonce-0001';
   readonly received: ParsedSipMessage[] = [];
   readonly sdhs: FakeSessionDescriptionHandler[] = [];
   readonly sdhFactoryOptionsSeen: unknown[] = [];
 
   allowRtpDtmf = true;
   sdhOfferError: unknown = undefined;
+
+  // A nonce is good for one digest response, as on a real registrar: every
+  // challenge carries a fresh one, and a response signed with a nonce the
+  // registrar did not issue for it — or one already answered — is
+  // challenged again. Two requests challenged at once therefore carry two
+  // nonces, and neither steals the other's.
+  private nonceCounter = 1;
+  private lastNonce = 'vml-test-nonce-0001';
+  private readonly issuedNonces = new Set<string>();
+
+  /** The nonce the last challenge carried. */
+  get nonce(): string {
+    return this.lastNonce;
+  }
+
+  /** Mints the nonce of the next challenge, and remembers it as unanswered. */
+  private nextNonce(): string {
+    this.nonceCounter += 1;
+    const nonce = `vml-test-nonce-${String(this.nonceCounter).padStart(4, '0')}`;
+    this.lastNonce = nonce;
+    this.issuedNonces.add(nonce);
+    return nonce;
+  }
+
+  // The dialogs this registrar has seen, so that an in-dialog request for
+  // a dialog that does not exist gets the 481 a real registrar answers.
+  private readonly dialogs = new Set<string>();
 
   script: RegistrarScript = {
     challengeRegister: true,
@@ -453,6 +509,7 @@ export class FakeRegistrar {
       cseq: 1,
       requestUri: this.lastContact,
     };
+    this.dialogs.add(callId);
 
     this.deliverToClient(lines.join('\r\n'));
     return callId;
@@ -630,13 +687,21 @@ export class FakeRegistrar {
         this.handleCancel(msg);
         break;
       case 'BYE':
-        this.reply(msg, 200, 'OK');
+        this.handleBye(msg);
         break;
       case 'INFO':
-        this.reply(msg, this.script.infoStatus, this.script.infoStatus === 200 ? 'OK' : 'Server Error');
+        if (this.dialogs.has(headerOf(msg, 'call-id') ?? '')) {
+          this.reply(msg, this.script.infoStatus, this.script.infoStatus === 200 ? 'OK' : 'Server Error');
+        } else {
+          this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+        }
         break;
       case 'MESSAGE':
-        this.reply(msg, this.script.messageStatus, this.script.messageStatus === 200 ? 'OK' : 'Forbidden');
+        if (this.dialogs.has(headerOf(msg, 'call-id') ?? '')) {
+          this.reply(msg, this.script.messageStatus, this.script.messageStatus === 200 ? 'OK' : 'Forbidden');
+        } else {
+          this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+        }
         break;
       case 'ACK':
         break;
@@ -648,20 +713,8 @@ export class FakeRegistrar {
 
   private handleRegister(msg: ParsedSipMessage): void {
     const auth = headerOf(msg, 'authorization');
-    if (this.script.challengeRegister && !auth) {
-      this.reply(msg, 401, 'Unauthorized', [
-        `WWW-Authenticate: Digest realm="${this.realm}", nonce="${this.nonce}", algorithm=MD5, qop="auth"`,
-      ]);
+    if (this.script.challengeRegister && !this.authenticate(msg, auth, 'REGISTER', 401)) {
       return;
-    }
-
-    if (auth) {
-      const digest = parseDigestHeader(auth);
-      const token = digest.token;
-      if (!token || !verifyDigest(digest, 'REGISTER', token)) {
-        this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31204']);
-        return;
-      }
     }
 
     if (this.script.registerReject) {
@@ -679,20 +732,8 @@ export class FakeRegistrar {
 
   private handleInvite(msg: ParsedSipMessage): void {
     const proxyAuth = headerOf(msg, 'proxy-authorization');
-    if (this.script.challengeInvite && !proxyAuth) {
-      this.reply(msg, 407, 'Proxy Authentication Required', [
-        `Proxy-Authenticate: Digest realm="${this.realm}", nonce="${this.nonce}", algorithm=MD5, qop="auth"`,
-      ]);
+    if (this.script.challengeInvite && !this.authenticate(msg, proxyAuth, 'INVITE', 407)) {
       return;
-    }
-
-    if (proxyAuth) {
-      const digest = parseDigestHeader(proxyAuth);
-      const token = digest.token;
-      if (!token || !verifyDigest(digest, 'INVITE', token)) {
-        this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31204']);
-        return;
-      }
     }
 
     const behavior = this.script.inviteBehavior;
@@ -709,6 +750,7 @@ export class FakeRegistrar {
     const toHeader = rawTo.includes(';tag=') ? rawTo : `${rawTo};tag=${toTag}`;
 
     this.lastOutgoingDialog = { callId, fromHeader, toHeader, toTag, remoteCSeq: 100 };
+    this.dialogs.add(callId);
 
     const ringCode = behavior.ringCode ?? 180;
     const ringReason = ringCode === 183 ? 'Session Progress' : 'Ringing';
@@ -741,13 +783,68 @@ export class FakeRegistrar {
   }
 
   private handleCancel(msg: ParsedSipMessage): void {
-    this.reply(msg, 200, 'OK');
     const invite = [...this.received]
       .reverse()
       .find((m) => !m.isResponse && m.method === 'INVITE' && headerOf(m, 'call-id') === headerOf(msg, 'call-id'));
-    if (invite) {
-      this.reply(invite, 487, 'Request Terminated');
+    if (!invite) {
+      this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+      return;
     }
+    this.reply(msg, 200, 'OK');
+    this.reply(invite, 487, 'Request Terminated');
+  }
+
+  private handleBye(msg: ParsedSipMessage): void {
+    const callId = headerOf(msg, 'call-id') ?? '';
+    if (!this.dialogs.has(callId)) {
+      this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+      return;
+    }
+    this.dialogs.delete(callId);
+    this.reply(msg, 200, 'OK');
+  }
+
+  /**
+   * Challenges an unauthenticated or stale request, and checks the digest of
+   * an authenticated one: the response must be made with the token the
+   * request carries, the nonce must be the one the registrar issued and
+   * unused since, and the digest username must be the user the request
+   * speaks for (its To on a REGISTER, its From on an INVITE).
+   */
+  private authenticate(msg: ParsedSipMessage, auth: string | undefined, method: 'REGISTER' | 'INVITE', status: 401 | 407): boolean {
+    if (!auth) {
+      this.issueChallenge(msg, method, status);
+      return false;
+    }
+
+    const digest = parseDigestHeader(auth);
+    if (!this.issuedNonces.has(digest.nonce)) {
+      this.issueChallenge(msg, method, status);
+      return false;
+    }
+
+    const token = digest.token;
+    if (!token || !verifyDigest(digest, method, token)) {
+      this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31204']);
+      return false;
+    }
+
+    const user = method === 'REGISTER' ? uriUser(headerOf(msg, 'to')) : uriUser(headerOf(msg, 'from'));
+    if (user !== undefined && digest.username !== user) {
+      this.reply(msg, 403, 'Forbidden', ['X-Twilio-Error: 31201']);
+      return false;
+    }
+
+    this.issuedNonces.delete(digest.nonce);
+    return true;
+  }
+
+  private issueChallenge(msg: ParsedSipMessage, method: 'REGISTER' | 'INVITE', status: 401 | 407): void {
+    const header = method === 'REGISTER' ? 'WWW-Authenticate' : 'Proxy-Authenticate';
+    const reason = status === 401 ? 'Unauthorized' : 'Proxy Authentication Required';
+    this.reply(msg, status, reason, [
+      `${header}: Digest realm="${this.realm}", nonce="${this.nextNonce()}", algorithm=MD5, qop="auth"`,
+    ]);
   }
 
   private reply(

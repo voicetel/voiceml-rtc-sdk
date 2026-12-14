@@ -18,6 +18,8 @@ export interface MediaMonitorEvents {
   volume: (inputVolume: number, outputVolume: number) => void;
   warning: (name: string, data: WarningData) => void;
   warningCleared: (name: string) => void;
+  /** The browser could not give its statistics. Measuring goes on, and answers again once it can. */
+  error: (error: unknown) => void;
 }
 
 export interface MediaMonitorSource {
@@ -129,6 +131,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   private readonly raised = new Map<string, number>();
   private startedAt = 0;
   private reading = false;
+  private failing = false;
 
   /** Starts measuring a call. Nothing happens if one is being measured. */
   start(source: MediaMonitorSource): void {
@@ -170,6 +173,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.inputSeconds = [];
     this.outputSeconds = [];
     this.raised.clear();
+    this.failing = false;
   }
 
   private takeVolumes(): void {
@@ -193,16 +197,22 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.reading = true;
     try {
       stats = await readStats(source.connection);
-    } catch {
-      // A connection that has no statistics has none later either. The call
-      // goes on without samples.
-      if (source === this.source) {
-        this.stop();
+    } catch (error) {
+      // A failure is not the end of measuring: a renegotiation or an ICE
+      // restart can refuse the statistics for a moment and answer again
+      // later. The samples and volumes go on; the call is told once, so
+      // that it is not a silent gap, and again only when the browser has
+      // answered in between.
+      if (source === this.source && !this.failing) {
+        this.failing = true;
+        this.emit('error', error);
       }
       return;
     } finally {
       this.reading = false;
     }
+
+    this.failing = false;
 
     // The call may have ended while the browser gathered them.
     if (source !== this.source) {
@@ -226,6 +236,10 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       stats[total] - (last?.totals[total] ?? 0);
     const percentLost = (lost: number, received: number): number =>
       lost + received > 0 ? (lost / (lost + received)) * 100 : 0;
+    // The fraction of everything the call has received so far, as 
+    // reports it: 100 while nothing has arrived at all.
+    const totalPercentLost = (lost: number, received: number): number =>
+      lost + received > 0 ? (lost / (lost + received)) * 100 : 100;
 
     const packetsLost = since('packetsLost');
     const packetsReceived = since('packetsReceived');
@@ -259,7 +273,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
         bytesReceived: stats.bytesReceived,
         bytesSent: stats.bytesSent,
         packetsLost: stats.packetsLost,
-        packetsLostFraction: percentLost(stats.packetsLost, stats.packetsReceived),
+        packetsLostFraction: totalPercentLost(stats.packetsLost, stats.packetsReceived),
         packetsReceived: stats.packetsReceived,
         packetsSent: stats.packetsSent,
       },
