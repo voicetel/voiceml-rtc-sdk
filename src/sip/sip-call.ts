@@ -103,40 +103,37 @@ function readHeader(
   return value && value.length > 0 ? value : undefined;
 }
 
-export function extractCustomParameters(headers: Record<string, Array<{ raw: string }>>): Map<string, string> {
-  const result = new Map<string, string>();
-  const prefixes = [PARAM_HEADER_PREFIX.toLowerCase(), TWILIO_PARAM_PREFIX.toLowerCase()];
-  const jsonHeaderLower = PARAMS_HEADER_NAME.toLowerCase();
-  let jsonRaw: string | undefined;
+/** The object a JSON text holds, or undefined for anything else. */
+function parseObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  for (const [name, values] of Object.entries(headers)) {
-    const lower = name.toLowerCase();
-    if (lower === jsonHeaderLower && values.length > 0) {
-      jsonRaw = values[0].raw;
-      continue;
-    }
-    for (const prefix of prefixes) {
-      if (lower.startsWith(prefix) && values.length > 0) {
-        const paramKey = name.slice(prefix.length);
-        if (paramKey.length > 0) {
-          result.set(paramKey, values[0].raw);
-        }
-      }
+/** The parameters of the headers that carry one each, with the name as the header has it. */
+function readParamHeaders(headers: Record<string, Array<{ raw: string }>>): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const [name, [first]] of Object.entries(headers)) {
+    const prefix = [PARAM_HEADER_PREFIX, TWILIO_PARAM_PREFIX].find((each) => name.toLowerCase().startsWith(each.toLowerCase()));
+    const key = prefix === undefined ? '' : name.slice(prefix.length);
+    if (first && key.length > 0) {
+      result.set(key, first.raw);
     }
   }
+  return result;
+}
 
-  if (jsonRaw) {
-    try {
-      const parsed: unknown = JSON.parse(jsonRaw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-          if (key.length > 0 && value !== undefined && value !== null) {
-            result.set(key, String(value));
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed X-VoiceML-Params header and keep any per-param fallbacks.
+export function extractCustomParameters(headers: Record<string, Array<{ raw: string }>>): Map<string, string> {
+  const result = readParamHeaders(headers);
+  const json = Object.entries(headers).find(([name]) => name.toLowerCase() === PARAMS_HEADER_NAME.toLowerCase());
+
+  // A malformed X-VoiceML-Params header leaves the parameters of the others.
+  for (const [key, value] of Object.entries(parseObject(json?.[1][0]?.raw ?? '') ?? {})) {
+    if (key.length > 0 && value !== undefined && value !== null) {
+      result.set(key, String(value));
     }
   }
 
@@ -157,16 +154,24 @@ function partyOf(user: string): string {
   return /^\+?\d+$/.test(user) || user === 'anonymous' ? user : `client:${user}`;
 }
 
+/** Who is calling: the client the platform names, or the SIP user. */
+function callerOf(req: Invitation['request']): string | undefined {
+  const publicFrom = readHeader(req, CLIENT_FROM_HEADER);
+  if (publicFrom?.startsWith('client:') && isClientIdentity(publicFrom.slice('client:'.length))) {
+    return publicFrom;
+  }
+
+  const user = req.from?.uri?.user;
+  return user ? partyOf(user) : undefined;
+}
+
 function extractIncomingParameters(invitation: Invitation): Record<string, string> {
   const req = invitation.request;
   const params: Record<string, string> = {};
 
-  const fromUser = req.from?.uri?.user;
-  const publicFrom = readHeader(req, CLIENT_FROM_HEADER);
-  if (publicFrom?.startsWith('client:') && isClientIdentity(publicFrom.slice('client:'.length))) {
-    params.From = publicFrom;
-  } else if (fromUser) {
-    params.From = partyOf(fromUser);
+  const caller = callerOf(req);
+  if (caller) {
+    params.From = caller;
   }
 
   // The call came to this client, so its user is an identity, digits or not.
@@ -200,6 +205,31 @@ function readCallHeaders(
   if (accountSid) {
     params.AccountSid = accountSid;
   }
+}
+
+/** The message a SIP MESSAGE carries: in its envelope, or as it is. */
+function readMessage(request: Message['request']): CallMessage {
+  const contentType = request.getHeader('Content-Type') ?? 'application/json';
+  const voiceEventSid = readHeader(request, 'X-Voice-Event-Sid');
+  const envelope = parseObject(request.body ?? '');
+
+  if (!envelope || !('content' in envelope) || typeof envelope.messageType !== 'string') {
+    return { content: envelope ?? request.body ?? '', contentType, messageType: 'user-defined-message', voiceEventSid };
+  }
+
+  return {
+    content: envelope.content,
+    contentType: typeof envelope.contentType === 'string' ? envelope.contentType : contentType,
+    messageType: envelope.messageType,
+    voiceEventSid: typeof envelope.voiceEventSid === 'string' ? envelope.voiceEventSid : voiceEventSid,
+  };
+}
+
+/** Every audio track a media handler sends: those it captured, and those its connection holds. */
+function sentAudio(sdh: MediaCapableSdh | undefined): MediaStreamTrack[] {
+  const captured = sdh?.localMediaStream?.getAudioTracks?.() ?? [];
+  const senders = sdh?.peerConnection?.getSenders?.() ?? [];
+  return [...captured, ...senders.flatMap(({ track }) => (track?.kind === 'audio' ? [track] : []))];
 }
 
 function extractCallerInfo(invitation: Invitation): CallerInfo | null {
@@ -403,14 +433,6 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onAccept: (response) => {
             onHeard();
             readCallHeaders(response.message, this.parameters);
-            const toUser = response.message.to?.uri?.user;
-            if (toUser && !this.parameters.To) {
-              this.parameters.To = toUser;
-            }
-            const fromUser = response.message.from?.uri?.user;
-            if (fromUser && !this.parameters.From) {
-              this.parameters.From = `client:${fromUser}`;
-            }
             const negotiated = extractPrimaryCodec(response.message.body);
             if (negotiated) {
               this.codecValue = negotiated;
@@ -1096,38 +1118,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    const rawBody = message.request.body;
-    const contentType = message.request.getHeader('Content-Type') ?? 'application/json';
-    const voiceEventSid = readHeader(message.request, 'X-Voice-Event-Sid');
-
-    let parsed: Record<string, unknown> | undefined;
-    if (rawBody) {
-      try {
-        const value: unknown = JSON.parse(rawBody);
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-          parsed = value as Record<string, unknown>;
-        }
-      } catch {
-        // Non-JSON payload is delivered as raw string content.
-      }
-    }
-
-    const callMessage: CallMessage =
-      parsed && 'content' in parsed && typeof parsed.messageType === 'string'
-        ? {
-            content: parsed.content,
-            contentType: typeof parsed.contentType === 'string' ? parsed.contentType : contentType,
-            messageType: parsed.messageType,
-            voiceEventSid: typeof parsed.voiceEventSid === 'string' ? parsed.voiceEventSid : voiceEventSid,
-          }
-        : {
-            content: parsed ?? rawBody ?? '',
-            contentType,
-            messageType: 'user-defined-message',
-            voiceEventSid,
-          };
-
-    this.emit('messageReceived', callMessage);
+    this.emit('messageReceived', readMessage(message.request));
   }
 
   private async sendDtmfInfo(session: Session, digit: string): Promise<void> {
@@ -1146,20 +1137,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private applyMuteToTracks(): void {
-    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
-    const localStream = sdh?.localMediaStream;
-    if (localStream && typeof localStream.getAudioTracks === 'function') {
-      for (const track of localStream.getAudioTracks()) {
-        track.enabled = !this.muted;
-      }
-    }
-    const pc = sdh?.peerConnection;
-    if (pc && typeof pc.getSenders === 'function') {
-      for (const sender of pc.getSenders()) {
-        if (sender.track && sender.track.kind === 'audio') {
-          sender.track.enabled = !this.muted;
-        }
-      }
+    for (const track of sentAudio(this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined)) {
+      track.enabled = !this.muted;
     }
   }
 
