@@ -6,7 +6,7 @@ import type { VoiceMLError } from '../src/errors.js';
 import { supportIceRestart } from '../src/sip/ice-restart.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, parseSipMessage } from './helpers/fake-registrar.js';
-import { tokenExpiringAt } from './helpers/fake-transport.js';
+import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
 
 const DOMAIN = 'client.vml.voice.tel';
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
@@ -15,6 +15,11 @@ const activeDevices: Device[] = [];
 async function flushMicrotasks(turns = 40): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
+  }
+  if (vi.isFakeTimers()) {
+    await vi.advanceTimersByTimeAsync(0);
+  } else {
+    await settled();
   }
 }
 

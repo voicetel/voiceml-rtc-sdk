@@ -114,7 +114,7 @@ afterEach(() => {
 });
 
 async function openCalls(count: number): Promise<SipTransportCall[]> {
-  const calls = Array.from({ length: count }, () => transport.connect({ To: 'client:bob' }) as SipTransportCall);
+  const calls = await Promise.all(Array.from({ length: count }, () => transport.connect({ To: 'client:bob' })));
   let open = 0;
   calls.forEach((call) => call.on('open', () => (open += 1)));
   await vi.waitFor(() => expect(open).toBe(count), { interval: 1 });
