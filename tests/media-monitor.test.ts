@@ -150,10 +150,10 @@ describe('a sample', () => {
 
 describe('a warning', () => {
   it.each([
-    ['high-rtt', { rtt: 0.42 }],
-    ['high-jitter', { jitter: 0.04 }],
-    ['low-bytes-received', { bytesIn: 0 }],
-    ['low-bytes-sent', { bytesOut: 0 }],
+    ['network-quality-high-rtt', { rtt: 0.42 }],
+    ['network-quality-high-jitter', { jitter: 0.04 }],
+    ['network-quality-low-bytes-received', { bytesIn: 0 }],
+    ['network-quality-low-bytes-sent', { bytesOut: 0 }],
   ])('%s is raised by the third bad second, once, and cleared by good ones', async (name, bad) => {
     const { connection, events, seconds } = makeRig();
     await seconds(7);
@@ -179,7 +179,11 @@ describe('a warning', () => {
     // The first sample has no score, and has to leave the ten looked at.
     await seconds(4);
 
-    expect([...events].sort()).toEqual(['+high-packet-loss', '+high-packets-lost-fraction', '+low-mos']);
+    expect([...events].sort()).toEqual([
+      '+network-quality-high-packet-loss',
+      '+network-quality-high-packets-lost-fraction',
+      '+network-quality-low-mos',
+    ]);
   });
 
   it('is not raised in the first five seconds', async () => {
@@ -188,7 +192,7 @@ describe('a warning', () => {
     await seconds(5);
     expect(events).toEqual([]);
     await seconds(1);
-    expect(events).toEqual(['+high-rtt']);
+    expect(events).toEqual(['+network-quality-high-rtt']);
   });
 
   it('lasts five seconds at least', async () => {
@@ -198,9 +202,9 @@ describe('a warning', () => {
     await seconds(3);
     connection.next = GOOD;
     await seconds(4);
-    expect(events).toEqual(['+low-bytes-received']);
+    expect(events).toEqual(['+network-quality-low-bytes-received']);
     await seconds(1);
-    expect(events).toEqual(['+low-bytes-received', '-low-bytes-received']);
+    expect(events).toEqual(['+network-quality-low-bytes-received', '-network-quality-low-bytes-received']);
   });
 
   it('says which measure, which limit, and the samples it is about', async () => {
@@ -262,17 +266,26 @@ describe('the volumes', () => {
     expect(samples[0].audioOutputLevel).toBe(32_767);
   });
 
-  it('warn of a microphone that hears nothing for ten seconds, until it does', async () => {
+  it('warn of a level that holds still for ten seconds, until it moves', async () => {
     const { events, data, seconds } = makeRig(undefined, true);
     await seconds(9);
     expect(events).toEqual([]);
     await seconds(2);
-    expect(events).toEqual(['+constant-audio-input-level']);
+    expect(events).toEqual([
+      '+audio-level-constant-audio-input-level',
+      '+audio-level-constant-audio-output-level',
+    ]);
     expect(data[0]).toMatchObject({ name: 'audioInputLevel', value: 0, threshold: { name: 'minStandardDeviation' } });
+    expect(data[1]).toMatchObject({ name: 'audioOutputLevel', value: 0, threshold: { name: 'minStandardDeviation' } });
 
     level = 120;
     await seconds(6);
-    expect(events).toEqual(['+constant-audio-input-level', '-constant-audio-input-level']);
+    expect(events).toEqual([
+      '+audio-level-constant-audio-input-level',
+      '+audio-level-constant-audio-output-level',
+      '-audio-level-constant-audio-input-level',
+      '-audio-level-constant-audio-output-level',
+    ]);
   });
 
   it('do not warn of a microphone that is muted', async () => {
