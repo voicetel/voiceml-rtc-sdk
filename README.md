@@ -195,7 +195,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
 | `53000` | `SignalingConnectionError` | Signaling connection could not be established (`500`, `502`, `503`) |
-| `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out |
+| `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out. Also raised when the browser cannot read the call's statistics, which does not end the call |
 
 These come only from the platform, which names the code in its answer:
 
