@@ -9,10 +9,13 @@
 // eventNames, listeners, rawListeners, listenerCount, getMaxListeners,
 // setMaxListeners).
 //
-// The semantics are Node's: listeners run in the order they were added,
-// a once-listener is removed before it runs, an exception a listener
-// throws propagates to the caller of emit, and removeListener matches the
-// original listener of a once-listener.
+// The semantics are Node's but for one: listeners run in the order they
+// were added, a once-listener is removed before it runs, and
+// removeListener matches the original listener of a once-listener. An
+// exception a listener throws does not reach the caller of emit, which here
+// is nearly always the SDK in the middle of a change of state: the other
+// listeners run, the change is completed, and the exception is reported as
+// one that nothing caught, so that the console and window.onerror have it.
 
 /**
  * A listener: a function called with the arguments of its event.
@@ -43,6 +46,20 @@ function isOnce(listener: Listener): listener is OnceListener {
 
 function isListener(value: unknown): value is Listener {
   return typeof value === 'function';
+}
+
+// Hands an exception to whatever the platform does with one that nothing
+// caught. Where there is no reportError, a microtask of its own throws it.
+function reportUncaught(error: unknown): void {
+  const { reportError } = globalThis as { reportError?: (error: unknown) => void };
+  if (typeof reportError === 'function') {
+    reportError(error);
+    return;
+  }
+
+  queueMicrotask(() => {
+    throw error;
+  });
 }
 
 export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
@@ -122,7 +139,9 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
   }
 
   /**
-   * Raises event with args, and reports whether any listener ran.
+   * Raises event with args, and reports whether any listener ran. A
+   * listener that throws stops neither the others nor the caller: its
+   * exception is reported as an uncaught one.
    */
   emit<K extends keyof Events>(event: K, ...args: Parameters<Events[K]>): boolean {
     const list = this.list(event, false);
@@ -133,7 +152,11 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
         this.remove(event, listener);
       }
 
-      (listener as (...args: unknown[]) => unknown)(...args);
+      try {
+        (listener as (...args: unknown[]) => unknown)(...args);
+      } catch (error) {
+        reportUncaught(error);
+      }
     }
 
     return snapshot.length > 0;
