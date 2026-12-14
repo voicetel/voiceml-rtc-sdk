@@ -32,6 +32,7 @@ const SIP_STATE = {
   Terminated: 'Terminated',
 } as const;
 
+const ICE_DISCONNECTED_GRACE_MS = 3_000;
 const ICE_RESTART_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
@@ -496,6 +497,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return Promise.resolve();
     }
 
+    // A failure or signalling recovery supersedes the disconnected grace period.
+    clearTimeout(this.iceRestartTimer);
     this.iceRestartPending = true;
     if (!this.reconnectingMedia) {
       this.reconnectingMedia = true;
@@ -893,6 +896,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           void this.restartIce();
         } else if (ice === 'disconnected' && !this.reconnectingMedia) {
           this.reconnectingMedia = true;
+          this.iceRestartTimer = setTimeout(() => {
+            if (this.isIceConnected()) this.finishIceRestart();
+            else void this.restartIce();
+          }, ICE_DISCONNECTED_GRACE_MS);
           this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
         } else if (ice === 'connected' || ice === 'completed') {
           this.finishIceRestart();
