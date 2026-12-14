@@ -20,7 +20,7 @@ import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
-import { decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
+import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
 import type { Transport, TransportCall, TransportEvents } from './transport.js';
 import type { PushNotification } from './push/types.js';
 import { DeviceState } from './types.js';
@@ -124,9 +124,11 @@ export interface DeviceOptions {
 
   /**
    * Options for the built-in SIP-over-WSS transport (`SipTransport`). Used
-   * when `transport` is not supplied directly.
+   * when `transport` is not supplied directly. `domain` may be left out:
+   * the device derives it from the token's account, as the alias the
+   * platform resolves to the account's client domain.
    */
-  sip?: SipTransportOptions;
+  sip?: Omit<SipTransportOptions, 'domain'> & { domain?: string | undefined };
 }
 
 /**
@@ -149,16 +151,24 @@ function refreshLead(given: number | undefined): number {
 }
 
 /** The transport that was given, or the built-in one. */
-function transportOf(options: DeviceOptions | undefined): Transport {
-  const transport =
-    options?.transport ??
-    (options?.sip
-      ? new SipTransport({ ...options.sip, codecPreferences: options.sip.codecPreferences ?? options.codecPreferences })
-      : undefined);
-  if (!transport) {
-    throw new InvalidArgumentError('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
+function transportOf(token: string, options: DeviceOptions | undefined): Transport {
+  if (options?.transport) {
+    return options.transport;
   }
-  return transport;
+
+  const sip = { ...options?.sip };
+  const domain = sip.domain ?? clientAliasDomain(token);
+  if (!domain) {
+    throw new InvalidArgumentError(
+      'The token names no account, so no client domain follows from it: pass `sip: { domain }` or a `transport` of your own',
+    );
+  }
+
+  return new SipTransport({
+    ...sip,
+    domain,
+    codecPreferences: sip.codecPreferences ?? options?.codecPreferences,
+  });
 }
 
 export class Device extends Emitter<DeviceEvents> {
@@ -252,14 +262,14 @@ export class Device extends Emitter<DeviceEvents> {
   private onBeforeUnload: ((event: BeforeUnloadEvent) => void) | undefined;
   private onPageHide: ((event: PageTransitionEvent) => void) | undefined;
 
-  constructor(token: string, options: DeviceOptions) {
+  constructor(token: string, options: DeviceOptions = {}) {
     super();
 
     if (typeof token !== 'string') {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
 
-    this.transport = transportOf(options);
+    this.transport = transportOf(token, options);
     this.tokenValue = token;
     this.options = {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
