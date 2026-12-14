@@ -131,7 +131,7 @@ describe('a device as it is created', () => {
 
   it('refuses to be made without a transport, and says what is needed', () => {
     expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow(InvalidArgumentError);
-    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow('A `transport` is required: new Device(token, { transport })');
+    expect(() => new Device(TOKEN, {} as DeviceOptions)).toThrow('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
   });
 });
 

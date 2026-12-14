@@ -23,7 +23,7 @@ function render() {
 
 function createDevice() {
   const created = new Device($('token').value.trim(), {
-    sip: { server: $('server').value.trim(), domain: $('domain').value.trim() },
+    sip: { server: $('server').value.trim() || undefined, domain: $('domain').value.trim() },
     closeProtection: true,
   });
 
