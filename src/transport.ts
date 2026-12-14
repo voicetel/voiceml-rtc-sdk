@@ -152,8 +152,8 @@ export interface TransportCallEvents {
   reconnecting: (error: VoiceMLError) => void;
   /** The media connection is back. */
   reconnected: () => void;
-  /** A quality measure crossed a threshold. */
-  warning: (name: string, data: WarningData) => void;
+  /** A quality measure crossed a threshold, or the ICE connectivity was lost. */
+  warning: (name: string, data?: WarningData | undefined) => void;
   /** A quality measure is back within its threshold. */
   warningCleared: (name: string) => void;
   /** A sample of the call's media. */

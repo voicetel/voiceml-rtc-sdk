@@ -84,8 +84,12 @@ export interface CallSample {
   packetsSent: number;
   codecName: string;
   jitter: number;
+  /** The local address of the ICE pair in use. Undefined while the browser reports none. */
+  localAddress?: string | undefined;
   /** The mean opinion score, 1 to about 4.5. Null while a measure it needs is missing. */
   mos: number | null;
+  /** The remote address of the ICE pair in use. Undefined while the browser reports none. */
+  remoteAddress?: string | undefined;
   /** The round trip in milliseconds. Undefined until the browser has measured one. */
   rtt: number | undefined;
   totals: {
