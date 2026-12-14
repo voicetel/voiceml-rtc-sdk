@@ -33,15 +33,18 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (idle) | unchanged | none | resolves `Call` (`OUTGOING`, `connecting`) |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy) | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (reschedules `tokenWillExpire`) | returns; throws `InvalidArgumentError` on non-string. Nothing at all for the token in use |
+| `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(31204)` | returns; the token, the identity and the expiry notice stay |
+| `registered` | `updateToken(token)` for another identity | `unregistered` → `registered` | `unregistered`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
 | `destroyed` | `updateOptions(opts)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
 | `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
+| non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | a page that enters the back/forward cache with no call is left as it was |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
-| `registered` | transport `error(31205)` | unchanged | `error(err)` (stops expiry timer until `updateToken`) | — |
+| non-`destroyed` | transport `error(20104)` or `error(31205)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
 | non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (once, next tick if already in window) | — |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
 | non-`destroyed` | transport `incoming` (busy and `allowIncomingWhileBusy: false`) | unchanged | none | transport call ignored |
@@ -70,7 +73,9 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
 | `pending` | remote cancel | `closed` | `cancel` | — |
-| `connecting` / `ringing` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | ignored once `open` or `closed` |
+| `connecting` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | — |
+| `ringing` | remote ringing | unchanged | `ringing(true)` if early media begins, otherwise none | raised again for early media only once |
+| `open` / `reconnecting` / `closed` | remote ringing | unchanged | none | ignored |
 | `connecting` / `ringing` | media opens | `open` | `accept(call)` | emitted only on first open |
 | `connecting` / `ringing` / `open` / `reconnecting` | `disconnect()` | `closed` | `disconnect(call)` | — |
 | `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |

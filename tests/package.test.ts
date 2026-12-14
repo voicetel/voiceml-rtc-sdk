@@ -130,11 +130,12 @@ describe('the built package', () => {
     for (const name of maps) {
       const map = JSON.parse(readFileSync(entry(name), 'utf8'));
       const script = name.slice(0, -'.map'.length);
-      const [source] = map.sources;
       expect(script.endsWith(map.file), `${name} names ${map.file}`).toBe(true);
       expect(readFileSync(entry(script), 'utf8').endsWith(`//# sourceMappingURL=${map.file}.map`)).toBe(true);
-      expect(map.sources).toHaveLength(1);
-      expect(map.sourcesContent).toEqual([readFileSync(resolve(dirname(entry(name)), source), 'utf8')]);
+      // The text is not compared with src/, which may have changed since the
+      // build: a plain test run does not depend on a fresh one.
+      expect(map.sources).toEqual([expect.stringMatching(/^(\.\.\/)+src\/.+\.ts$/)]);
+      expect(map.sourcesContent).toEqual([expect.stringMatching(/\S/)]);
     }
   });
 

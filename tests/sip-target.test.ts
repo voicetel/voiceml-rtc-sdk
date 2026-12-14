@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Device } from '../src/device.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
-import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
+import { tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
 
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
@@ -24,8 +24,7 @@ async function dial(to: string) {
   devices.push(device);
 
   const call = await device.connect({ params: { To: to } });
-  await settled();
-  await settled();
+  await waitForOpen(call);
   const invite = registrar.received.find((message) => message.method === 'INVITE');
 
   return { call, invite };
@@ -63,9 +62,21 @@ describe('the target of a call', () => {
     expect(call.status()).toBe('open');
   });
 
-  it('is a SIP address as it is given', async () => {
-    const { invite } = await dial('sip:bob@other.example.com');
+  // The edge takes an address outside the platform's zone for a scanner's.
+  it.each([
+    ['sip:bob@other.example.com', 'sip:bob%40other.example.com'],
+    ['sip:@@', 'sip:%40%40'],
+    // Two colons have no place in an address.
+    ['sips:bob@192.0.2.1:5061', 'client'],
+    ['a:b:c', 'client'],
+  ])(
+    'stays at the domain of the client for %s, which the application reads from the parameters',
+    async (to, user) => {
+      const { call, invite } = await dial(to);
 
-    expect(invite?.requestUri).toBe('sip:bob@other.example.com');
-  });
+      expect(invite?.requestUri).toBe(`sip:${user}@${DOMAIN}`);
+      expect((JSON.parse(headerOf(invite!, 'x-voiceml-params')!) as { To: string }).To).toBe(to);
+      expect(call.status()).toBe('open');
+    },
+  );
 });
