@@ -81,6 +81,33 @@ export class Call extends Emitter<CallEvents> {
   /** The ways a call can go, as .Call.CallDirection has them. */
   static readonly CallDirection = CallDirection;
 
+  /** The codecs a call can settle on, as .Call.Codec names them. */
+  static readonly Codec = { Opus: 'opus', PCMU: 'pcmu' } as const;
+
+  /** The media failures of a call, as .Call.MediaFailure names them. */
+  static readonly MediaFailure = {
+    ConnectionDisconnected: 'ConnectionDisconnected',
+    ConnectionFailed: 'ConnectionFailed',
+    IceGatheringFailed: 'IceGatheringFailed',
+    LowBytes: 'LowBytes',
+  } as const;
+
+  /** Why ICE gathering failed, as .Call.IceGatheringFailureReason names it. */
+  static readonly IceGatheringFailureReason = { None: 'none', Timeout: 'timeout' } as const;
+
+  /** The issues a call can be rated for, as .Call.FeedbackIssue names them. */
+  static readonly FeedbackIssue = {
+    AudioLatency: 'audio-latency',
+    ChoppyAudio: 'choppy-audio',
+    DroppedCall: 'dropped-call',
+    Echo: 'echo',
+    NoisyCall: 'noisy-call',
+    OneWayAudio: 'one-way-audio',
+  } as const;
+
+  /** The scores a call can be rated with, as .Call.FeedbackScore numbers them. */
+  static readonly FeedbackScore = { One: 1, Two: 2, Three: 3, Four: 4, Five: 5 } as const;
+
   /** One placed from this device, or one placed to it. */
   readonly direction: CallDirection;
 
@@ -308,10 +335,11 @@ export class Call extends Emitter<CallEvents> {
   }
 
   /**
-   * The codec the media settled on: for example "opus", "pcmu", "pcma" or "g729". Set once it has.
+   * The codec the media settled on: for example "opus", "pcmu", "pcma" or
+   * "g729". Empty until it has, as 's is.
    */
-  get codec(): Codec | undefined {
-    return this.codecValue ?? this.media.codec;
+  get codec(): Codec {
+    return this.codecValue ?? this.media.codec ?? '';
   }
 
   /**
