@@ -1197,6 +1197,32 @@ describe('the statics', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
+  it('name the events and the sounds as  names them', () => {
+    expect(Device.EventName).toEqual({
+      Error: 'error',
+      Incoming: 'incoming',
+      Destroyed: 'destroyed',
+      Unregistered: 'unregistered',
+      Registering: 'registering',
+      Registered: 'registered',
+      TokenWillExpire: 'tokenWillExpire',
+    });
+
+    expect(Device.SoundName.Incoming).toBe('incoming');
+    expect(Device.SoundName.Outgoing).toBe('outgoing');
+    expect(Device.SoundName.Disconnect).toBe('disconnect');
+    expect(Device.SoundName.Dtmf0).toBe('dtmf0');
+    expect(Device.SoundName.Dtmf9).toBe('dtmf9');
+    expect(Device.SoundName.DtmfS).toBe('dtmfs');
+    expect(Device.SoundName.DtmfP).toBe('dtmfp');
+    expect(Device.SoundName.DtmfW).toBe('dtmfw');
+  });
+
+  it('names a sound extension, and keeps no audio context of its own', () => {
+    expect(Device.extension).toBe('ogg');
+    expect(Device.audioContext).toBeUndefined();
+  });
+
   it('is not supported where there is no browser', () => {
     expect(Device.isSupported).toBe(false);
   });

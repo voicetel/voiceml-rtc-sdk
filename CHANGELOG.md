@@ -39,6 +39,7 @@ The first version that places and takes calls.
 **The rest**
 
 - `NotSupportedError`, for a browser without a choice of speaker.
+- The `Device` statics of 's SDK: `EventName` and `SoundName`, and the `extension` and `audioContext` getters. The latter is `undefined`: the SDK plays no sounds of its own.
 - A log of each step of a registration and a call at `debug`, and of every SIP message at `trace`, without credentials.
 - CommonJS type declarations beside the ESM ones, and source maps that carry their source.
 - A demo page: `npm run demo`.
