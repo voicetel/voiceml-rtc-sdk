@@ -49,12 +49,7 @@ function loadSipModule(): Promise<SipModule> {
   return cachedSipModule;
 }
 
-/**
- * None. The platform's media server has a public address, and learns a
- * client's own from the checks the client sends it: a STUN server would tell
- * the client nothing that helps, and have every call wait for its answer.
- */
-export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [];
+export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 const DEFAULT_REGISTER_EXPIRES = 600;
 const DEFAULT_RECONNECT_MIN_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
@@ -102,11 +97,7 @@ export interface SipTransportOptions {
   /** Optional mobile push bridge used for RFC 8599 registration and wake recovery. */
   push?: PushAdapter | undefined;
 
-  /**
-   * ICE servers passed to WebRTC peer connections. Defaults to none: the
-   * platform needs no STUN server to reach a client. A client whose network
-   * lets no UDP out needs a TURN server of the application's here.
-   */
+  /** ICE servers passed to WebRTC peer connections. Defaults to public STUN. */
   iceServers?: readonly RTCIceServer[] | undefined;
 
   /**
