@@ -592,6 +592,22 @@ describe('sendDigits()', () => {
 });
 
 describe('sendMessage()', () => {
+  it('defaults the media type for both the transport and the sent event', async () => {
+    const { call, media, args } = open();
+    await call.sendMessage({ content: {}, messageType: 'user-defined-message' });
+    expect(media.messages[0].contentType).toBe('application/json');
+    expect(args('messageSent')[0]).toEqual(media.messages[0]);
+  });
+
+  it.each(['', 'plain', 'text/', 'text/plain\r\nX-Test: yes', 'text/plain; charset=', 'text/plain; x="a\tb"'])(
+    'rejects invalid content type %j before sending',
+    (contentType) => {
+      const { call, media } = open();
+      expect(() => call.sendMessage({ ...message(), contentType })).toThrow(InvalidArgumentError);
+      expect(media.messages).toHaveLength(0);
+    },
+  );
+
   it('sends the message with an identifier of its own, and raises messageSent with it', async () => {
     const { call, media, events, args } = open();
     events.length = 0;

@@ -722,7 +722,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           requestOptions: {
             body: {
               contentDisposition: 'render',
-              contentType: message.contentType || 'application/json',
+              // The SIP body is the envelope, regardless of the enclosed content.
+              contentType: 'application/json',
               content: payload,
             },
           },
