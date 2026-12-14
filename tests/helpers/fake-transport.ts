@@ -131,6 +131,7 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
   token = '';
   calls: FakeTransportCall[] = [];
   registered = false;
+  suspended = false;
   destroyed = false;
   registerError: unknown;
   unregisterError: unknown;
@@ -158,6 +159,18 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
     if (!this.silentRegistration) {
       this.emit('registered');
     }
+  }
+
+  suspend(): void {
+    this.suspended = true;
+    if (this.registered) {
+      this.emit('unregistered');
+    }
+  }
+
+  resume(): boolean {
+    this.suspended = false;
+    return this.registered;
   }
 
   async unregister(): Promise<void> {

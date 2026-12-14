@@ -11,6 +11,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `Device`, `Call` and `device.audio` treat exceptions as 's emitters do. One that a listener throws stops the listeners after it and reaches the method that raised the event, such as `mute()` or `disconnect()`; one that the network led to is uncaught. **An `error` of a `Device` that nobody listens for is thrown.** The SDK still completes its change of state: a call is released and a device is destroyed whatever a listener throws.
 - An error of a call is raised on the `Call` alone, and no longer on the `Device` as well. The exception is a refused token, which the `Device` raises with the call.
 - A call whose media failed raises `disconnect` before `error`, for every failure of `accept()` and for a connection that is lost for good (53405). One that the far side ended with an error still raises `error` first.
+- A page that goes into the browser's back/forward cache with no call closes its connection and is `unregistered`, and registers again when it is shown, as 's SDK does. Before, the connection was left to fail, with an `error` (31005) when the page came back. A page with a call that rings is now ended like one with a call in progress.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Fixed
