@@ -347,9 +347,8 @@ export class Device extends Emitter<DeviceEvents> {
   /**
    * Registers the device, so that it can take calls. `registering` is
    * raised at once and `registered` once the platform has it. A failure is
-   * reported with `error` and leaves the device unregistered; the promise
-   * resolves all the same, so that a caller that does not await it never
-   * sees a rejection.
+   * reported with `error`, leaves the device unregistered, and rejects the
+   * promise, as 's does.
    *
    * Throws unless the device is unregistered. Call it from a user gesture,
    * such as a click: browsers let only a gesture start the audio a call
@@ -377,9 +376,9 @@ export class Device extends Emitter<DeviceEvents> {
         this.setState('unregistered');
       }
 
-      this.emit('error', asVoiceMLError(error));
-
-      return;
+      const failure = asVoiceMLError(error);
+      this.emit('error', failure);
+      throw failure;
     }
 
     // A transport that resolves without having reported the registration
@@ -393,7 +392,8 @@ export class Device extends Emitter<DeviceEvents> {
   /**
    * Unregisters the device, so that it no longer takes calls. `unregistered`
    * is raised once the platform has let the registration go. A call in
-   * progress is not ended.
+   * progress is not ended. A failure is reported with `error` and rejects
+   * the promise, as 's does.
    *
    * Throws unless the device is registered.
    */
@@ -405,11 +405,12 @@ export class Device extends Emitter<DeviceEvents> {
     try {
       await this.transport.unregister();
     } catch (error) {
+      const failure = asVoiceMLError(error);
       if (!this.inState('destroyed')) {
-        this.emit('error', asVoiceMLError(error));
+        this.emit('error', failure);
       }
 
-      return;
+      throw failure;
     }
 
     this.onUnregistered();
