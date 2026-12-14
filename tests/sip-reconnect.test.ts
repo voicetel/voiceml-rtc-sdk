@@ -17,6 +17,7 @@ async function flush(turns = 64): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
+  await settled();
 }
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {
@@ -69,17 +70,15 @@ describe('placing a call after the socket dropped', () => {
     expect(device.state).toBe('unregistered');
   });
 
-  it('reconnects after a first connection that failed', async () => {
+  it('rejects a first connection that failed, then reconnects', async () => {
     const { device, registrar } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
-    const first = await device.connect();
-    await settled();
-    await settled();
-    expect(first.status()).toBe('closed');
+    await expect(device.connect()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    expect(device.calls).toEqual([]);
 
     registrar.script.connectError = undefined;
     const second = await device.connect();
-    await flush();
+    await settled();
 
     expect(second.status()).toBe('open');
   });
@@ -256,16 +255,19 @@ describe('requests that overlap', () => {
     expect(headerOf(registers(registrar).at(-1)!, 'contact')).toContain('expires=0');
   });
 
-  it('gives up a REGISTER whose socket dropped, and does not wait for its answer', async () => {
+  it('gives up a REGISTER whose socket dropped, rejects its caller, and does not wait for its answer', async () => {
     vi.useFakeTimers();
     const { device, registrar } = makeRig();
     holdRegisters(registrar);
-    void device.register();
+    const registering = device.register();
+    // Own the public rejection before the socket can fail the exchange.
+    const rejected = expect(registering).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
     await flush();
     expect(device.state).toBe('registering');
 
     vi.restoreAllMocks();
     registrar.dropConnection();
+    await rejected;
     await flush();
     expect(device.state).toBe('unregistered');
     await vi.advanceTimersByTimeAsync(100);

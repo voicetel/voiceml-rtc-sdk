@@ -424,6 +424,71 @@ describe('connect()', () => {
     expect(transport.calls[0].customParameters.get('To')).toBe('+15550001234');
   });
 
+  it('rejects an early transport setup failure without exposing a Call, and can retry', async () => {
+    const { device, transport, events } = await registered();
+    const failure = voiceMLError(53000, 'offline');
+    vi.spyOn(transport, 'connect').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(device.connect()).rejects.toBe(failure);
+
+    expect(device.calls).toEqual([]);
+    expect(device.isBusy).toBe(false);
+    expect(events).toEqual([]);
+
+    const call = await device.connect();
+    expect(device.calls).toEqual([call]);
+    expect(call.status()).toBe('connecting');
+  });
+
+  it('reserves the outgoing slot during early setup without exposing a busy Call', async () => {
+    const { device, transport } = await registered();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const connect = transport.connect.bind(transport);
+    vi.spyOn(transport, 'connect').mockImplementationOnce(async (params) => {
+      await gate;
+      return connect(params);
+    });
+
+    const placing = device.connect();
+    expect(device.calls).toEqual([]);
+    expect(device.isBusy).toBe(false);
+    await expect(device.connect()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(device.connect()).rejects.toThrow('A Call is already active');
+    expect(transport.calls).toEqual([]);
+
+    release();
+    const call = await placing;
+    expect(device.calls).toEqual([call]);
+    expect(device.isBusy).toBe(true);
+  });
+
+  it('cleans up a custom transport call that finishes after destroy()', async () => {
+    const { device, transport } = await registered();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const connect = transport.connect.bind(transport);
+    vi.spyOn(transport, 'connect').mockImplementationOnce(async (params) => {
+      await gate;
+      return connect(params);
+    });
+
+    const placing = device.connect();
+    device.destroy();
+    release();
+
+    await expect(placing).rejects.toBeInstanceOf(InvalidStateError);
+    expect(device.calls).toEqual([]);
+    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0].disconnected).toBe(1);
+  });
+
   it('places a call without parameters', async () => {
     const { device } = await registered();
 

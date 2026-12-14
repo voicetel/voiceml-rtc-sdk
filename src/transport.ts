@@ -76,10 +76,12 @@ export interface Transport extends Emitter<TransportEvents> {
 
   /**
    * Places a call that runs the application the token grants, passing
-   * params to it. The connection is opened if it is not open: a device
-   * need not be registered to place a call.
+   * params to it. The connection and initial input are opened if needed: a
+   * device need not be registered to place a call. Resolves once the initial
+   * INVITE is sent; rejects a setup failure before a Call can be exposed.
+   * Later call failures are reported by the TransportCall's events.
    */
-  connect(params: Record<string, string>): TransportCall;
+  connect(params: Record<string, string>): TransportCall | Promise<TransportCall>;
 
   /**
    * Captures with these constraints from now on: calls in progress change

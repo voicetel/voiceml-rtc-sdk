@@ -328,6 +328,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private ignored = false;
   private closedEmitted = false;
   private setupPending = false;
+  /** Events an early INVITE answer produced before Device could expose its Call. */
+  private heldEvents: Array<() => void> | undefined;
+  private eventFlush: ReturnType<typeof setTimeout> | undefined;
   private readonly clientTarget: boolean;
   private openEmitted = false;
   private pendingDisconnect = false;
@@ -376,6 +379,24 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
+   * Holds only the events of an outgoing initial INVITE. A fake or in-process
+   * registrar can answer in the same microtask sequence in which invite()
+   * resolves; releasing them on the next timer lets Device construct the Call
+   * and the application attach its listeners first. Events after that keep
+   * their ordinary synchronous delivery.
+   */
+  override emit<K extends keyof TransportCallEvents>(event: K, ...args: Parameters<TransportCallEvents[K]>): boolean {
+    if (this.heldEvents) {
+      this.heldEvents.push(() => {
+        super.emit(event, ...args);
+      });
+      return false;
+    }
+
+    return super.emit(event, ...args);
+  }
+
+  /**
    * Wraps an incoming sip.js Invitation.
    */
   static fromInvitation(invitation: Invitation, mediaConfig: SipCallMediaConfig): SipTransportCall {
@@ -417,26 +438,28 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * Binds an outgoing sip.js Inviter and sends the initial INVITE.
    * Called by SipTransport once the UserAgent is connected.
    */
-  startOutgoing(inviter: Inviter): void {
+  async startOutgoing(inviter: Inviter): Promise<void> {
     if (this.locallyEnded || this.pendingDisconnect) {
       this.locallyEnded = true;
-      void inviter.dispose().catch(() => undefined);
+      await inviter.dispose().catch(() => undefined);
       return;
     }
 
     this.sdhOptions = this.mediaConfig.sdhOptions();
+    this.heldEvents = [];
     this.attachSession(inviter);
     this.setupPending = true;
 
     let rang = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let heard = false;
+    let failed = false;
     const onHeard = (): void => {
       heard = true;
       clearTimeout(deadline);
     };
-    void inviter
-      .invite({
+    try {
+      await inviter.invite({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
         sessionDescriptionHandlerOptions: this.sdhOptions,
         requestDelegate: {
@@ -493,35 +516,39 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             this.emitClosed(this.pendingEnd);
           },
         },
-      })
-      .then(() => {
-        if (!heard && !this.hasEnded()) {
-          deadline = this.expectAnswer((error) => this.fail(error));
-        }
-      })
-      .catch((error: unknown) => {
-        if (!this.locallyEnded) {
-          this.failOutgoing(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
-        }
-      })
-      .finally(() => this.finishSetup());
+      });
+      if (!heard && !this.hasEnded()) {
+        deadline = this.expectAnswer((error) => this.fail(error));
+      }
+    } catch (error) {
+      failed = true;
+      if (!this.locallyEnded) {
+        throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
+      }
+    } finally {
+      this.finishSetup(failed);
+      this.eventFlush = setTimeout(() => this.flushEvents(), 0);
+    }
   }
 
-  private finishSetup(): void {
+  private flushEvents(): void {
+    this.eventFlush = undefined;
+    const held = this.heldEvents;
+    this.heldEvents = undefined;
+    for (const emit of held ?? []) emit();
+  }
+
+  private discardEvents(): void {
+    clearTimeout(this.eventFlush);
+    this.eventFlush = undefined;
+    this.heldEvents = undefined;
+  }
+
+  private finishSetup(failed = false): void {
     this.setupPending = false;
-    if (String(this.session?.state) === SIP_STATE.Terminated && !this.locallyEnded && !this.ignored) {
+    if (!failed && String(this.session?.state) === SIP_STATE.Terminated && !this.locallyEnded && !this.ignored) {
       this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
     }
-  }
-
-  /**
-   * Fails an outgoing call that could not even open a SIP session.
-   */
-  failOutgoing(error: VoiceMLError): void {
-    if (this.locallyEnded) {
-      return;
-    }
-    this.emitClosed({ cause: 'hangup', error });
   }
 
   async accept(): Promise<void> {
@@ -756,6 +783,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    */
   release(): void {
     this.onTerminated = undefined;
+    this.discardEvents();
     if (!this.hasEnded()) {
       this.disconnect();
     }

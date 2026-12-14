@@ -138,15 +138,17 @@ describe('early media', () => {
     expect(registrar.sdhs[0].remoteDescriptions).toHaveLength(1);
   });
 
-  it('is announced when it begins after a first ring, and a ring repeated is not', async () => {
+  it('announces every ring, including early media beginning after a first ring', async () => {
     const { events, respond } = await ring(false);
 
     respond('180 Ringing', '');
+    await tick();
     respond('183 Session Progress', SAMPLE_ANSWER_SDP);
+    await tick();
     respond('180 Ringing', '');
     await tick();
 
-    expect(events).toEqual(['ringing:false', 'ringing:true']);
+    expect(events).toEqual(['ringing:false', 'ringing:false', 'ringing:true', 'ringing:false']);
   });
 
   it('that loses its connection is restarted once the call is answered', async () => {
