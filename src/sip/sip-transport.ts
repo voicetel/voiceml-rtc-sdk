@@ -36,7 +36,7 @@ import {
 } from './auth.js';
 import type { CredentialsResolver, SipCredentials } from './auth.js';
 import { logCall } from './call-log.js';
-import { DEFAULT_CODEC_PREFERENCES, createCodecModifier } from './codecs.js';
+import { DEFAULT_CODEC_PREFERENCES, createCodecModifier, limitAverageBitrate } from './codecs.js';
 import { supportIceRestart } from './ice-restart.js';
 import { Liveness, WAKE_ANSWER_MS } from './liveness.js';
 import { PlaybackError } from './playback.js';
@@ -117,8 +117,24 @@ export interface SipTransportOptions {
    */
   iceGatheringTimeoutMs?: number | undefined;
 
-  /** Preferred audio codecs in priority order. Defaults to `['opus', 'pcmu', 'pcma', 'g729']`; CN and telephone-event follow. */
+  /**
+   * Preferred audio codecs in priority order. The others the browser has
+   * follow. Defaults to `['opus', 'pcmu', 'pcma', 'g729']`.
+   */
   codecPreferences?: readonly string[] | undefined;
+
+  /**
+   * The only audio codecs to offer and to answer with, in the order of
+   * `codecPreferences`. CN and telephone-event stay. Defaults to all the
+   * browser has.
+   */
+  codecs?: readonly string[] | undefined;
+
+  /**
+   * The average bitrate at which the far side is asked to send Opus at most,
+   * in bits a second, from 6000 to 510000. Any other value is ignored.
+   */
+  maxAverageBitrate?: number | undefined;
 
   /** SIP REGISTER expiration interval in seconds. Defaults to 600. */
   registerExpires?: number | undefined;
@@ -320,6 +336,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly iceServers: RTCIceServer[];
   private readonly iceGatheringTimeoutMs: number;
   private readonly codecModifier: SessionDescriptionHandlerModifier;
+  private readonly maxAverageBitrate: number | undefined;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
   /** Initial acquisition waits for this, then reads inputConstraints afresh. */
@@ -385,7 +402,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.server = secureServer(options.server === undefined ? defaultServer(this.defaultDomain) : options.server);
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
-    this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES);
+    this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES, options.codecs);
+    this.maxAverageBitrate = options.maxAverageBitrate;
     this.registerExpires = duration(options, 'registerExpires', DEFAULT_REGISTER_EXPIRES);
     this.reconnectMinMs = duration(options, 'reconnectMinMs', DEFAULT_RECONNECT_MIN_MS);
     this.reconnectMaxMs = duration(options, 'reconnectMaxMs', DEFAULT_RECONNECT_MAX_MS);
@@ -1193,16 +1211,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       uaOptions.transportConstructor = this.transportConstructor;
     }
 
-    if (this.sessionDescriptionHandlerFactory) {
-      uaOptions.sessionDescriptionHandlerFactory = this.sessionDescriptionHandlerFactory;
-    } else {
-      uaOptions.sessionDescriptionHandlerFactory = (session, options) => {
+    const makeHandler: SessionDescriptionHandlerFactory =
+      this.sessionDescriptionHandlerFactory ??
+      ((session, options) => {
         const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory((constraints, handler) =>
           this.acquireInitialMedia(session, constraints, handler),
         );
         return supportIceRestart(browserHandler(session, options));
-      };
-    }
+      });
+    uaOptions.sessionDescriptionHandlerFactory = (session, options) =>
+      limitAverageBitrate(makeHandler(session, options), this.maxAverageBitrate);
 
     const ua = new sip.UserAgent(uaOptions);
     installTokenAuthentication(ua, () => this.retired.get(ua) ?? this.requireCredentials());

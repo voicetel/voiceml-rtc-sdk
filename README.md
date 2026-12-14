@@ -174,7 +174,9 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
-| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists in its SDP, in order; CN and `telephone-event` follow. The answering side selects the codec. G.729 is retained when offered by WebRTC, never injected |
+| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. G.729 is listed where WebRTC offers it, never injected |
+| `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |
+| `maxAverageBitrate` | none | The average bitrate of Opus to ask the other side for at most, in bits a second: `6000` to `510000`, and any other value is ignored |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `1000` / `30000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Randomizes each reconnect delay across `[delay/2, delay]` |
@@ -309,7 +311,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `maxCallSignalingTimeoutMs`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
 | `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
 | `Device` members | `edge`, `home` | |
@@ -332,11 +334,15 @@ const device = new Device(token, {
 });
 ```
 
-This is the order in which this device lists its codecs, and it removes the
-ones not named. It does not decide the codec of the call: the side that
+Both `codecPreferences` and `maxAverageBitrate` are also options of the
+`Device` itself, as in 's SDK.
+
+This is the order in which this device lists its codecs, and the others the
+browser has follow. It does not decide the codec of the call: the side that
 answers selects it, and a call that offers PCMU first can still use Opus. To
-rule Opus out, leave it out of the list; the other side must then support
-PCMU. Check `call.codec` after `accept` to see what was negotiated.
+rule Opus out, name the codecs there may be with `sip: { codecs: ['pcmu'] }`;
+the other side must then support one of them. Check `call.codec` after
+`accept` to see what was negotiated.
 
 ### A rejected `client:` call
 
