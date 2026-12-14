@@ -85,15 +85,27 @@ export class PushContact {
     return [...this.replaced];
   }
 
-  /** The registrar has let a contact go. */
-  release(contact = this.bound): void {
-    if (contact === undefined) {
-      return;
+  /**
+   * The registrar has none of the contact last offered any more. Answers the
+   * others it has from before and is to let go.
+   */
+  unbind(): string[] {
+    if (this.bound !== undefined && this.bound !== this.offered) {
+      this.replaced.add(this.bound);
     }
+    this.bound = undefined;
+    return [...this.replaced];
+  }
+
+  /**
+   * The registrar has let a replaced contact go. Reports whether it is the
+   * one in use again, which happens when a push token comes back before the
+   * answer does. Which of the two requests the registrar took last is not
+   * known then, so the contact may have to be registered once more.
+   */
+  removed(contact: string): boolean {
     this.replaced.delete(contact);
-    if (contact === this.bound) {
-      this.bound = undefined;
-    }
+    return contact === this.offered;
   }
 
   private stable({ provider, token, param = '' }: PushRegistration): { user: string; host: string } {

@@ -1,0 +1,216 @@
+// A page that goes into the browser's back/forward cache and comes back, with
+// the real SIP transport. Nothing of the page runs in between, so what is to
+// happen has to happen inside `pagehide`.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device.js';
+import { ErrorCode } from '../src/errors.js';
+import type { SipTransportOptions } from '../src/index.js';
+import { FakeRegistrar } from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+const DOMAIN = 'client.vml.voice.tel';
+const devices: Device[] = [];
+const pageListeners = new Map<string, (event: { persisted: boolean }) => void>();
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  pageListeners.clear();
+  vi.stubGlobal('window', {
+    addEventListener: (name: string, listener: (event: { persisted: boolean }) => void) => pageListeners.set(name, listener),
+    removeEventListener: () => undefined,
+  });
+});
+
+afterEach(() => {
+  for (const device of devices.splice(0)) {
+    device.destroy();
+  }
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+const hide = (): void => pageListeners.get('pagehide')!({ persisted: true });
+const show = (): void => pageListeners.get('pageshow')!({ persisted: true });
+
+function open(registrar: FakeRegistrar, sip: Partial<SipTransportOptions> = {}) {
+  const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'), {
+    logLevel: 'silent',
+    sip: {
+      domain: DOMAIN,
+      reconnectMinMs: 1_000,
+      reconnectJitter: false,
+      transportConstructor: registrar.transportConstructor(),
+      sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      ...sip,
+    },
+  });
+  devices.push(device);
+  const events: string[] = [];
+  for (const name of ['registering', 'registered', 'unregistered', 'destroyed'] as const) {
+    device.on(name, () => events.push(name));
+  }
+  device.on('error', (error) => events.push(`error ${error.code}`));
+  return { device, events };
+}
+
+const bindings = (registrar: FakeRegistrar): string[] => [...(registrar.bindings.get(`alice@${DOMAIN}`) ?? [])];
+
+describe('a page that goes into the back/forward cache', () => {
+  it('closes the connection at once and opens none while it is there', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    events.length = 0;
+
+    hide();
+
+    expect(registrar.activeTransport!.isConnected()).toBe(false);
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual(['unregistered']);
+
+    pageListeners.get('online')?.({ persisted: false });
+    await tick(120_000);
+    expect(registrar.connectCount).toBe(1);
+    expect(events).toEqual(['unregistered']);
+  });
+
+  it('registers the same contact when it is back', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    const before = bindings(registrar);
+    events.length = 0;
+
+    hide();
+    await tick();
+    show();
+    await tick();
+
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['unregistered', 'registering', 'registered']);
+    expect(bindings(registrar)).toEqual(before);
+    expect(before).toHaveLength(1);
+  });
+
+  it('does so each time, and takes calls again', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device } = open(registrar);
+    await device.register();
+    for (let i = 0; i < 3; i += 1) {
+      hide();
+      await tick();
+      show();
+      await tick();
+    }
+    const incoming = vi.fn();
+    device.on('incoming', incoming);
+
+    registrar.sendIncomingInvite();
+    await tick();
+
+    expect(registrar.connectCount).toBe(4);
+    expect(incoming).toHaveBeenCalledOnce();
+  });
+
+  it('goes on trying when the network is not there yet', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    events.length = 0;
+    hide();
+    await tick();
+
+    registrar.script.connectError = new Error('offline');
+    show();
+    await tick();
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual(['unregistered', 'registering', 'unregistered', `error ${ErrorCode.SignalingConnectionError}`]);
+
+    registrar.script.connectError = undefined;
+    await tick(1_000);
+    expect(device.state).toBe('registered');
+  });
+
+  it('remembers a registration that was being restored as it went', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device } = open(registrar);
+    await device.register();
+    registrar.dropConnection();
+    await tick();
+    expect(device.state).toBe('unregistered');
+
+    hide();
+    await tick(60_000);
+    expect(registrar.connectCount).toBe(1);
+    show();
+    await tick();
+
+    expect(device.state).toBe('registered');
+  });
+
+  it('leaves a device that unregistered as it is, and still able to call', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    await device.unregister();
+    events.length = 0;
+
+    hide();
+    await tick();
+    show();
+    await tick(60_000);
+
+    expect(events).toEqual([]);
+    expect(registrar.connectCount).toBe(1);
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await tick();
+    expect(call.status()).toBe('open');
+  });
+
+  it('gives up a register() under way without an error event, and registers when it is back', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    const pass = registrar.handleClientMessage.bind(registrar);
+    const spy = vi.spyOn(registrar, 'handleClientMessage').mockImplementation(() => undefined);
+    const registering = expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
+    await tick();
+    expect(device.state).toBe('registering');
+
+    hide();
+    await registering;
+    expect(events).toEqual(['registering', 'unregistered']);
+
+    spy.mockImplementation(pass);
+    show();
+    await tick();
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['registering', 'unregistered', 'registering', 'registered']);
+  });
+
+  it('gives up a WebSocket that is still opening', async () => {
+    const sockets: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('WebSocket', class {
+      readonly close = vi.fn();
+      constructor() {
+        sockets.push(this);
+      }
+      addEventListener(): void {}
+    });
+    const { device, events } = open(new FakeRegistrar(DOMAIN), { transportConstructor: undefined });
+    const registering = expect(device.register()).rejects.toThrow();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    hide();
+    await registering;
+
+    expect(sockets[0].close).toHaveBeenCalledOnce();
+    expect(events).toEqual(['registering', 'unregistered']);
+
+    show();
+    await tick();
+    expect(sockets).toHaveLength(2);
+    expect(device.state).toBe('registering');
+  });
+});
