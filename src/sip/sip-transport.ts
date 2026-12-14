@@ -124,6 +124,18 @@ function defaultServer(domain: string): string | undefined {
   return /^[a-z0-9-]+\.vml\.voice\.tel$/i.test(domain) ? `wss://${domain}:8443` : undefined;
 }
 
+function secureServer(server: string | undefined): string {
+  if (typeof server !== 'string' || !server.trim()) {
+    throw new InvalidArgumentError('SipTransport requires a non-empty `server` WebSocket URL for a domain outside vml.voice.tel.');
+  }
+  try {
+    if (/^wss:\/\//i.test(server) && new URL(server).protocol === 'wss:') return server;
+  } catch {
+    // Report malformed URLs through the SDK's argument error.
+  }
+  throw new InvalidArgumentError('SipTransport requires a secure wss:// server URL.');
+}
+
 function makeTargetUri(
   sip: SipModule,
   target: string,
@@ -252,12 +264,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw new InvalidArgumentError('SipTransport requires a non-empty `domain`.');
     }
 
-    const server = options.server === undefined ? defaultServer(options.domain.trim()) : options.server;
-    if (typeof server !== 'string' || server.trim().length === 0) {
-      throw new InvalidArgumentError('SipTransport requires a non-empty `server` WebSocket URL for a domain outside vml.voice.tel.');
-    }
-
-    this.server = server;
+    this.server = secureServer(options.server === undefined ? defaultServer(options.domain.trim()) : options.server);
     this.defaultDomain = options.domain;
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
@@ -710,9 +717,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         }
       },
       transportOptions: {
-        server: this.server,
         traceSip: true,
         ...(this.extraTransportOptions ?? {}),
+        server: this.server,
       },
       sessionDescriptionHandlerFactoryOptions: {
         peerConnectionConfiguration: {
