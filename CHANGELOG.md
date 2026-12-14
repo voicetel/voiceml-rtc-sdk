@@ -26,6 +26,7 @@ The first version that places and takes calls.
 - Early media: the ringback or the announcement that a carrier sends before the answer is played, and `ringing(true)` announces it.
 - A call is kept through a dropped signalling connection, and its media is restored with an ICE restart. One that was ended meanwhile is ended on the platform too, once signalling is back.
 - Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
+- The `Call` statics of 's SDK: `Codec`, `MediaFailure`, `IceGatheringFailureReason`, `FeedbackIssue` and `FeedbackScore`.
 - `device.audio`: the microphones and speakers there are, and which is used, during a call too. A change applies to every call in progress or to none.
 - Remote audio that the browser refuses to play raises a `PlaybackError`, which does not end the call, and is tried again on the next click or key.
 - `sip.codecPreferences`, `sip.iceServers` and `sip.iceGatheringTimeoutMs`.
@@ -51,6 +52,7 @@ The first version that places and takes calls.
 - `ringing` is raised once for a call, and once more if early media begins after that.
 - A microphone that was refused (31401) or could not be opened (31402) is reported with `error` on the call, after `disconnect`, as in 's SDK.
 - `contentType` of a message is optional, and defaults to `application/json`.
+- `call.codec` is the empty string until the codec is known, as in 's SDK.
 
 ### For those who installed from `main` before this version
 
