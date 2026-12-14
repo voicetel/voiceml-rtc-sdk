@@ -138,6 +138,8 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
   // Set by the tests: the registration completes without the transport
   // announcing it, which the transport is not to do.
   silentRegistration = false;
+  // Set by the tests: a transport that does not raise `connected`.
+  reportsConnection = true;
 
   private gate: Promise<void> | undefined;
 
@@ -156,6 +158,9 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
 
     this.registered = true;
 
+    if (this.reportsConnection) {
+      this.emit('connected');
+    }
     if (!this.silentRegistration) {
       this.emit('registered');
     }
@@ -186,6 +191,9 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
     const call = new FakeTransportCall({}, params);
 
     this.calls.push(call);
+    if (!this.registered && this.reportsConnection) {
+      this.emit('connected');
+    }
 
     return call;
   }

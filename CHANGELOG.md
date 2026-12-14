@@ -12,6 +12,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - An error of a call is raised on the `Call` alone, and no longer on the `Device` as well. The exception is a refused token, which the `Device` raises with the call.
 - A call whose media failed raises `disconnect` before `error`, for every failure of `accept()` and for a connection that is lost for good (53405). One that the far side ended with an error still raises `error` first.
 - A page that goes into the browser's back/forward cache with no call closes its connection and is `unregistered`, and registers again when it is shown, as 's SDK does. Before, the connection was left to fail, with an `error` (31005) when the page came back. A page with a call that rings is now ended like one with a call in progress.
+- `tokenWillExpire` is counted as in 's SDK: from the first connection, which `register()` or `connect()` opens, and no longer from `new Device()`. It is given again when the connection is restored in the last seconds of a token, or when the same token is given once more. A new `tokenRefreshMs` from `updateOptions()` counts from the next connection or token.
+- `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Fixed
