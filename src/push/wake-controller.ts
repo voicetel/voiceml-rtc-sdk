@@ -102,9 +102,9 @@ export function parsePushNotification(raw: unknown): PushNotification | null {
   const callerName = readStringField(record, 'callerName', 'caller_name');
   const verStat = readStringField(record, 'verStat', 'verstat');
 
-  // An APNs VoIP payload has no `type` key, so require at least one call field
-  // when `type` is omitted.
-  if (rawType === undefined && !callId && !callerNumber && !callerName) {
+  // Both typed FCM payloads and type-less APNs VoIP payloads must identify a
+  // call. Verification metadata alone is not enough to wake for an INVITE.
+  if (!callId && !callerNumber && !callerName) {
     return null;
   }
 
@@ -132,12 +132,14 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly wakeTimeoutMs: number;
 
   private registration: PushRegistration | null = null;
+  private registrationUpdateReceived = false;
   private started = false;
   private destroyed = false;
   private startPromise: Promise<PushRegistration | null> | undefined;
   private unsubscribers: PushUnsubscribe[] = [];
   private readonly pendingByCallId = new Map<string, PendingWakeEntry>();
   private readonly anonymousWakes = new Set<PendingWakeEntry>();
+  private readonly expiredAnonymousWakes = new Set<PendingWakeEntry>();
   private readonly endedCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: PushWakeControllerOptions) {
@@ -182,17 +184,24 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
 
     this.started = true;
-    this.subscribeAdapter();
+    let initialRegistration: Promise<PushRegistration | null>;
+    try {
+      // Keep subscriptions synchronous so callers can forward adapter events
+      // immediately after start(), but turn host throws into promise rejections.
+      this.subscribeAdapter();
+      initialRegistration = Promise.resolve().then(() => this.adapter.getRegistration());
+    } catch (error) {
+      initialRegistration = Promise.reject(error);
+    }
 
-    this.startPromise = Promise.resolve()
-      .then(() => this.adapter.getRegistration())
+    this.startPromise = initialRegistration
       .then((raw) => {
         if (this.destroyed) {
           return null;
         }
-        // Only apply the initial registration if a live onTokenChange update
-        // did not already arrive while getRegistration() was in flight.
-        if (this.registration === null && raw !== null && raw !== undefined) {
+        // Any valid live update, including an explicit null opt-out, is newer
+        // than the initial read and must not be overwritten by its stale result.
+        if (!this.registrationUpdateReceived && raw !== null && raw !== undefined) {
           this.registration = normalizePushRegistration(raw);
         }
         return this.registration;
@@ -253,7 +262,9 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
    * Called when an incoming SIP INVITE arrives with `callId`. Clears any
    * pending wake timeout for that Call-ID and reports whether the call should
    * be accepted normally (`'accept'`) or rejected immediately (`'reject'`)
-   * because a `call_ended` push or pre-INVITE decline already closed it.
+   * because a `call_ended` push, pre-INVITE decline, or wake timeout already
+   * closed it. Anonymous late INVITEs are rejected while any anonymous timeout
+   * tombstone remains, since they cannot be correlated with a specific wake.
    */
   noteInviteArrived(callId: string | undefined): 'accept' | 'reject' {
     if (this.destroyed) {
@@ -265,7 +276,14 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       if (this.endedCallTimers.has(callId)) {
         return 'reject';
       }
-    } else if (this.anonymousWakes.size > 0) {
+    } else {
+      // Without a Call-ID, a late INVITE for an expired wake cannot be told
+      // apart from one for a newer wake. Fail closed until the tombstones age
+      // out rather than recreating UI that wakeTimeout already tore down.
+      if (this.expiredAnonymousWakes.size > 0) {
+        return 'reject';
+      }
+
       // Match the oldest wake that carried no Call-ID.
       const first = this.anonymousWakes.values().next().value;
       if (first) {
@@ -304,6 +322,11 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       clearTimeout(entry.timer);
     }
     this.anonymousWakes.clear();
+
+    for (const entry of this.expiredAnonymousWakes) {
+      clearTimeout(entry.timer);
+    }
+    this.expiredAnonymousWakes.clear();
 
     for (const timer of this.endedCallTimers.values()) {
       clearTimeout(timer);
@@ -346,6 +369,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       return;
     }
 
+    // Record even an equal value: null is otherwise indistinguishable from no
+    // live update when the initial getRegistration() read completes later.
+    this.registrationUpdateReceived = true;
+
     if (pushRegistrationsEqual(this.registration, normalized)) {
       return;
     }
@@ -380,6 +407,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
           return;
         }
         this.pendingByCallId.delete(callId);
+        this.markCallEnded(callId);
         this.emit('wakeTimeout', entry.notification);
       }, this.wakeTimeoutMs);
 
@@ -392,6 +420,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
             return;
           }
           this.anonymousWakes.delete(entry);
+          entry.timer = setTimeout(() => {
+            this.expiredAnonymousWakes.delete(entry);
+          }, ENDED_CALL_RETENTION_MS);
+          this.expiredAnonymousWakes.add(entry);
           this.emit('wakeTimeout', entry.notification);
         }, this.wakeTimeoutMs),
       };
