@@ -36,7 +36,7 @@
     "test": "vitest run",
     "posttest": "node scripts/voice-parity.mjs --if-configured",
     "test:voice": "node scripts/voice-parity.mjs",
-    "test:rtc": "npm run build:esm && node --test scripts/rtc-parity/compare.test.mjs && node scripts/rtc-parity/run.mjs",
+    "test:rtc": "npm run build:esm && node --test scripts/rtc-parity/compare.test.mjs scripts/rtc-parity/offline.test.mjs && node scripts/rtc-parity/run.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
