@@ -224,14 +224,46 @@ describe('Emitter', () => {
     expect(order).toEqual(['one']);
   });
 
-  it('lets a listener throw, and the exception reaches the caller of emit', () => {
-    const emitter = create();
+  it('runs the other listeners when one throws, and reports the exception as uncaught', () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
 
-    emitter.on('ping', () => {
-      throw new Error('a listener failed');
-    });
+    try {
+      const emitter = create();
+      const order: string[] = [];
+      const failure = new Error('a listener failed');
 
-    expect(() => emitter.emit('ping', 1)).toThrow('a listener failed');
+      emitter.once('ping', () => {
+        throw failure;
+      });
+      emitter.on('ping', () => order.push('after'));
+
+      expect(emitter.emit('ping', 1)).toBe(true);
+      expect(order).toEqual(['after']);
+      expect(reported.mock.calls).toEqual([[failure]]);
+      expect(emitter.listenerCount('ping')).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('throws the exception of a listener in a microtask of its own where there is no reportError', () => {
+    vi.stubGlobal('reportError', undefined);
+    const queued: Array<() => void> = [];
+    vi.stubGlobal('queueMicrotask', (task: () => void) => queued.push(task));
+
+    try {
+      const emitter = create();
+      emitter.on('ping', () => {
+        throw new Error('a listener failed');
+      });
+
+      expect(() => emitter.emit('ping', 1)).not.toThrow();
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toThrow('a listener failed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('still runs the listeners after one that removed itself', () => {

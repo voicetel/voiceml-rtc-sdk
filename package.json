@@ -1,6 +1,6 @@
 {
   "name": "@voicetel/voiceml-rtc-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "VoiceML RTC SDK: browser and app voice calling over WebRTC on the VoiceML platform",
   "type": "module",
   "main": "./dist/cjs/index.cjs",
@@ -8,9 +8,15 @@
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/esm/index.js",
-      "require": "./dist/cjs/index.cjs"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.cts",
+        "default": "./dist/cjs/index.cjs"
+      },
+      "default": "./dist/esm/index.js"
     },
     "./package.json": "./package.json"
   },
@@ -35,6 +41,7 @@
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src tests scripts demo",
+    "check:exports": "attw --pack .",
     "demo": "npm run build && node demo/serve.mjs"
   },
   "engines": {
@@ -44,6 +51,7 @@
     "sip.js": "^0.21.2"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.6",
     "@eslint/js": "^10.0.0",
     "the reference SDK": "2.19.1",
     "@types/node": "^26.1.1",

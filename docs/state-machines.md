@@ -7,6 +7,11 @@ against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`),
 and every row a wire can carry is driven the same way through the real SIP
 transport against the fake registrar (`tests/sip-state-machine.test.ts`).
 
+An event listener that throws changes none of this. The other listeners run, the
+transition completes, and the exception is reported as an uncaught one (the
+console and `window.onerror`), not to the method or transport that raised the
+event (`tests/listener-isolation.test.ts`).
+
 ## Device
 
 States (`Device.State` / `DeviceState`): `unregistered`, `registering`, `registered`, `destroyed`.
