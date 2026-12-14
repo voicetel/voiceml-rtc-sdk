@@ -131,7 +131,7 @@ outgoing.on('disconnect', () => console.log('Outgoing call closed'));
 The browser never holds a SIP password. Your server mints a short-lived VoiceML access token (JWT carrying `grants.identity` — 1 to 121 ASCII letters, digits, or underscores) and hands it to the client:
 
 - `SipTransport` authenticates SIP digest challenges (`401` / `407`) using `grants.identity` as the digest username, the raw access token as the digest password, and an extra `token="<JWT>"` digest parameter.
-- `Device` emits `tokenWillExpire` `tokenRefreshMs` milliseconds before `exp` (default `10000` ms), whether registered or outgoing-only.
+- `Device` emits `tokenWillExpire` `tokenRefreshMs` milliseconds before `exp` (default `10000` ms). It counts from the first `register()` or `connect()`: until then, check the age of the token yourself. See [The expiry notice](docs/state-machines.md#the-expiry-notice).
 - A token that expired all the same, for example during sleep, is reported with [error `20104`](#-error-handling).
 - Call `device.updateToken(freshToken)` to rotate the credential without tearing down an active call.
 - Pass a custom `credentials(token, domain)` resolver in `SipTransportOptions` if your deployment uses a custom token layout.

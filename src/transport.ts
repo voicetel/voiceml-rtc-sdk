@@ -22,6 +22,12 @@ import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './
  * The events of a transport.
  */
 export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | 'callEndedPush' | 'wakeTimeout'> {
+  /**
+   * The connection to the platform is open, for the first time or again. The
+   * notice that the token will expire is counted from here. For a transport
+   * that does not raise it, it is counted from the first registration or call.
+   */
+  connected: () => void;
   /** The identity is registered: the device can be reached for calls. */
   registered: () => void;
   /** The registration is gone: the connection dropped, or the platform ended it. */
