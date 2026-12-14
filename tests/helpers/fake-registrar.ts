@@ -411,6 +411,9 @@ export class FakeRegistrar {
   activeTransport: InMemorySipTransport | undefined;
   connectCount = 0;
 
+  /** The connection the last request with a Call-ID came by. */
+  readonly origins = new Map<string, InMemorySipTransport>();
+
   // Tracks the most recent established/pending dialog so tests can inject
   // remote BYE, CANCEL, MESSAGE, or re-INVITE cleanly.
   private lastContact = 'sip:alice@client.invalid;transport=ws';
@@ -905,12 +908,17 @@ export class FakeRegistrar {
     lines.push(`Content-Length: ${Buffer.byteLength(body)}`, '', body);
 
     const serialized = lines.join('\r\n');
-    queueMicrotask(() => this.deliverToClient(serialized));
+    const origin = this.origins.get(callId);
+    queueMicrotask(() => this.deliverToClient(serialized, origin));
   }
 
-  private deliverToClient(raw: string): void {
-    if (this.activeTransport?.isConnected()) {
-      this.activeTransport.onMessage?.(raw);
+  // An answer goes back over the connection its request came by: a client
+  // that changes its identity has two for a moment. One whose connection is
+  // gone goes to the client's present one.
+  private deliverToClient(raw: string, origin?: InMemorySipTransport): void {
+    const transport = origin?.isConnected() ? origin : this.activeTransport;
+    if (transport?.isConnected()) {
+      transport.onMessage?.(raw);
     }
   }
 }
@@ -991,6 +999,7 @@ export class InMemorySipTransport implements SipTransportInterface {
     if (this.stateValue !== TransportState.Connected) {
       throw new Error('Transport not connected');
     }
+    this.registrar.origins.set(headerOf(parseSipMessage(message), 'call-id') ?? '', this);
     this.registrar.handleClientMessage(message);
   }
 

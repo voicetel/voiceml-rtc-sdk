@@ -1125,7 +1125,7 @@ describe('closeProtection', () => {
     const { device } = await registered();
     await device.connect();
 
-    expect(window.added.map(([name]) => name)).toEqual(['pagehide']);
+    expect(window.added.map(([name]) => name)).toEqual(['pagehide', 'pageshow']);
   });
 
   it('with true, asks to confirm leaving while on a call, in the SDK\'s words', async () => {
@@ -1135,7 +1135,7 @@ describe('closeProtection', () => {
 
     const event = window.leave();
 
-    expect(window.added.map(([name]) => name)).toEqual(['beforeunload', 'pagehide']);
+    expect(window.added.map(([name]) => name)).toEqual(['beforeunload', 'pagehide', 'pageshow']);
     expect(event.preventDefault).toHaveBeenCalledOnce();
     expect(event.returnValue).toBe(DEFAULT_CLOSE_PROTECTION);
   });
@@ -1174,7 +1174,7 @@ describe('closeProtection', () => {
 
     device.destroy();
 
-    expect(window.removed.map(([name]) => name)).toEqual(['beforeunload', 'pagehide']);
+    expect(window.removed.map(([name]) => name)).toEqual(['beforeunload', 'pagehide', 'pageshow']);
   });
 });
 
@@ -1183,6 +1183,7 @@ describe('the page being hidden', () => {
     added: Array<[string, (event: { persisted: boolean }) => void]>;
     removed: Array<[string, (event: { persisted: boolean }) => void]>;
     hide: (persisted: boolean) => void;
+    show: (persisted: boolean) => void;
   } {
     const added: Array<[string, (event: { persisted: boolean }) => void]> = [];
     const removed: Array<[string, (event: { persisted: boolean }) => void]> = [];
@@ -1198,7 +1199,12 @@ describe('the page being hidden', () => {
       },
     });
 
-    return { added, removed, hide: (persisted) => listeners.get('pagehide')?.({ persisted }) };
+    return {
+      added,
+      removed,
+      hide: (persisted) => listeners.get('pagehide')?.({ persisted }),
+      show: (persisted) => listeners.get('pageshow')?.({ persisted }),
+    };
   }
 
   it('ends the device, its call and its registration when the page is hidden', async () => {
@@ -1208,21 +1214,111 @@ describe('the page being hidden', () => {
 
     window.hide(false);
 
-    expect(window.added.map(([name]) => name)).toEqual(['pagehide']);
+    expect(window.added.map(([name]) => name)).toEqual(['pagehide', 'pageshow']);
     expect(device.state).toBe('destroyed');
     expect(call.status()).toBe('closed');
     expect(transport.calls[0].disconnected).toBeGreaterThan(0);
     expect(transport.destroyed).toBe(true);
   });
 
-  it('leaves a device without a call alone when the page is kept for restoration', async () => {
+  it('unregisters a device without a call when the page is kept, and registers it when it is back', async () => {
+    const window = stubWindow();
+    const { device, transport, events } = await registered();
+
+    window.hide(true);
+    expect(device.state).toBe('unregistered');
+    expect(transport.suspended).toBe(true);
+    expect(transport.destroyed).toBe(false);
+    expect(events).toEqual(['unregistered']);
+
+    window.show(true);
+    expect(transport.suspended).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['unregistered', 'registering', 'registered']);
+  });
+
+  it('brings a device that was not registered back as it was', async () => {
+    const window = stubWindow();
+    const { device, transport, events } = makeDevice();
+
+    window.hide(true);
+    expect(transport.suspended).toBe(true);
+    window.show(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(transport.suspended).toBe(false);
+    expect(device.state).toBe('unregistered');
+    expect(events).toEqual([]);
+  });
+
+  it('does nothing when a page is shown that was not in the cache', async () => {
+    const window = stubWindow();
+    const { device, events } = await registered();
+
+    window.show(false);
+    window.show(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(device.state).toBe('registered');
+    expect(events).toEqual([]);
+  });
+
+  it('keeps the expiry notice for when the page is back', async () => {
+    const window = stubWindow();
+    const made = makeDevice({}, tokenExpiringAt(Math.floor(Date.now() / 1000) + 60));
+
+    window.hide(true);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(made.events).not.toContain('tokenWillExpire');
+
+    window.show(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made.events.filter((name) => name === 'tokenWillExpire')).toHaveLength(1);
+
+    // It was given: another visit to the cache does not repeat it.
+    window.hide(true);
+    window.show(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made.events.filter((name) => name === 'tokenWillExpire')).toHaveLength(1);
+  });
+
+  it('reports a registration that fails when the page is back', async () => {
+    const window = stubWindow();
+    const made = await registered();
+
+    window.hide(true);
+    made.transport.registerError = voiceMLError(31005);
+    window.show(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(made.device.state).toBe('unregistered');
+    expect(made.args('error')).toEqual([expect.objectContaining({ code: 31005 })]);
+  });
+
+  it('leaves a device alone whose transport cannot close for the cache', async () => {
     const window = stubWindow();
     const { device, transport } = await registered();
+    Object.assign(transport, { suspend: undefined });
 
     window.hide(true);
 
     expect(device.state).toBe('registered');
     expect(transport.destroyed).toBe(false);
+  });
+
+  it('ends a device that is rung, or that is placing a call, even when the page is kept', async () => {
+    const window = stubWindow();
+    const rung = await registered();
+    arrive(rung);
+    window.hide(true);
+    expect(rung.device.state).toBe('destroyed');
+
+    const calling = await registered();
+    const connecting = calling.device.connect();
+    window.hide(true);
+    expect(calling.device.state).toBe('destroyed');
+    await expect(connecting).rejects.toThrow();
   });
 
   it('does not spare a device on a call, even when the page is kept for restoration', async () => {
@@ -1241,7 +1337,7 @@ describe('the page being hidden', () => {
 
     device.destroy();
 
-    expect(window.removed.map(([name]) => name)).toEqual(['pagehide']);
+    expect(window.removed.map(([name]) => name)).toEqual(['pagehide', 'pageshow']);
   });
 });
 
