@@ -10,18 +10,12 @@ import {
   parseDigestHeader,
   verifyDigest,
 } from './helpers/fake-registrar.js';
-import { tokenExpiringAt } from './helpers/fake-transport.js';
+import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
 
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
 const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
-
-async function flushMicrotasks(turns = 32): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
-  }
-}
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -97,8 +91,7 @@ describe('SipTransport construction and configuration', () => {
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
     const rigDefault = track(makeRig());
     const call1 = await rigDefault.device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
-    expect(call1.status()).toBe('open');
+    await waitForOpen(call1);
     expect(rigDefault.registrar.sdhFactoryOptionsSeen[0]).toMatchObject({
       peerConnectionConfiguration: { iceServers: DEFAULT_ICE_SERVERS },
     });
@@ -106,8 +99,7 @@ describe('SipTransport construction and configuration', () => {
     const customIce: RTCIceServer[] = [{ urls: 'turn:turn.voiceml.voicetel.com:3478', username: 'u', credential: 'p' }];
     const rigCustom = track(makeRig({ iceServers: customIce }));
     const call2 = await rigCustom.device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
-    expect(call2.status()).toBe('open');
+    await waitForOpen(call2);
     expect(rigCustom.registrar.sdhFactoryOptionsSeen[0]).toMatchObject({
       peerConnectionConfiguration: { iceServers: customIce },
     });
@@ -264,7 +256,7 @@ describe('SipTransport outgoing calls', () => {
     expect(call.customParameters.get('LeadId')).toBe('42');
     expect(call.customParameters.get('__proto__')).toBe('custom');
 
-    await flushMicrotasks();
+    await waitForOpen(call);
 
     expect(device.state).toBe('unregistered');
     expect(events).toEqual(['ringing', 'accept']);
@@ -408,8 +400,7 @@ describe('SipTransport outgoing calls', () => {
       disconnected = true;
     });
 
-    await flushMicrotasks();
-    expect(call.status()).toBe('open');
+    await waitForOpen(call);
 
     registrar.sendRemoteBye('outgoing');
     await flushMicrotasks();
@@ -498,8 +489,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
     call.on('accept', () => {
       acceptCount += 1;
     });
-    await flushMicrotasks();
-    expect(call.status()).toBe('open');
+    await waitForOpen(call);
     expect(acceptCount).toBe(1);
 
     registrar.sendRemoteReInvite();
@@ -635,7 +625,7 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
   it('exchanges CallMessages over in-dialog SIP MESSAGE in both directions', async () => {
     const { device, registrar } = track(makeRig());
     const call = await device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
+    await waitForOpen(call);
 
     const sentEvents: unknown[] = [];
     const receivedEvents: unknown[] = [];
@@ -643,8 +633,8 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     call.on('messageReceived', (m) => receivedEvents.push(m));
 
     await call.sendMessage({
-      content: { step: 'confirm' },
-      contentType: 'application/json',
+      content: 'confirm',
+      contentType: 'text/plain; charset="utf-8"',
       messageType: 'user-defined-message',
     });
 
@@ -652,7 +642,9 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     const outMsg = registrar.received.find((m) => !m.isResponse && m.method === 'MESSAGE');
     expect(outMsg).toBeDefined();
     const outPayload = JSON.parse(outMsg!.body) as Record<string, unknown>;
-    expect(outPayload.content).toEqual({ step: 'confirm' });
+    expect(outMsg!.headers['content-type']).toEqual(['application/json']);
+    expect(outPayload.contentType).toBe('text/plain; charset="utf-8"');
+    expect(outPayload.content).toBe('confirm');
     expect(typeof outPayload.voiceEventSid).toBe('string');
 
     registrar.sendRemoteMessage({
@@ -676,7 +668,7 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
   it('emits reconnecting and reconnected when ICE drops and recovers', async () => {
     const { device, registrar } = track(makeRig());
     const call = await device.connect({ params: { To: '+18029886911' } });
-    await flushMicrotasks();
+    await waitForOpen(call);
 
     const states: string[] = [];
     call.on('reconnecting', (err) => states.push(`reconnecting:${err.code}`));
