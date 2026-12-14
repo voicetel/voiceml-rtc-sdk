@@ -12,7 +12,7 @@ permissions:
 jobs:
   check:
     name: Lint, typecheck, test, build (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -20,8 +20,10 @@ jobs:
         # The lowest version `engines` allows, and the LTS lines since.
         node: ['20.19', '22', '24']
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -71,3 +73,54 @@ jobs:
           "
       - name: The package resolves for every kind of TypeScript consumer
         run: npm run check:exports
+
+  security:
+    name: Dependencies, secrets and static analysis
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The secret scan reads every commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # High and critical findings fail. Lower ones are listed: see CONTRIBUTING.md.
+      - name: Audit the dependencies
+        run: npm audit --audit-level=high
+      - name: Scan the history for secrets
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$(mktemp -d)"
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner --config "$GITHUB_WORKSPACE/.gitleaks.toml" "$GITHUB_WORKSPACE"
+      # The scanner and its rules are pinned, so that a new rule does not fail
+      # an unrelated change. Findings fail, except those of three rules that
+      # cannot tell a constant from input: theirs are printed for the review.
+      - name: Analyse the sources
+        env:
+          IMAGE: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 # 1.189.0
+          RULES: 5f7cf67b58fc9214d48c12e7b0e6eab685caa033
+        run: |
+          rules=$(mktemp -d)
+          git -C "$rules" init -q
+          git -C "$rules" sparse-checkout set javascript typescript
+          git -C "$rules" fetch -q --depth 1 --filter=blob:none https://github.com/semgrep/semgrep-rules "$RULES"
+          git -C "$rules" checkout -q FETCH_HEAD
+          scan() {
+            docker run --rm --network none -v "$PWD:/src:ro" -v "$rules:/rules:ro" "$IMAGE" \
+              semgrep scan --metrics off --disable-version-check \
+              --config /rules/javascript --config /rules/typescript "$@" src scripts demo
+          }
+          audit=rules.javascript.lang.security.audit
+          scan --error --severity WARNING --severity ERROR \
+            --exclude-rule "$audit.detect-non-literal-regexp" \
+            --exclude-rule "$audit.unsafe-dynamic-method" \
+            --exclude-rule rules.javascript.lang.security.html-in-template-string
+          scan --severity WARNING

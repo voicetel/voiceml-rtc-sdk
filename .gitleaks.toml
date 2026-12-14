@@ -1,0 +1,10 @@
+# The default rules, with one exception: an unsigned token. Its header says
+# "alg": "none" and its signature is empty, so it authenticates nobody. The
+# tests of the SIP digest use such tokens.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Unsigned synthetic tokens"
+regexes = ['''^eyJhbGciOiJub25lIn0\.[\w-]+\.$''']
