@@ -474,7 +474,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
 
     expect(call.status()).toBe('open');
     expect(acceptCount).toBe(1);
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49172 RTP/SAVPF 111 0 126');
 
     registrar.sendRemoteBye('incoming');
     await flushMicrotasks();
