@@ -27,14 +27,21 @@ jobs:
           cache: npm
       - name: Install
         run: npm ci
+      - name: Verify a clean Git install
+        run: |
+          source="git+file://$PWD#$(git rev-parse HEAD)"
+          cd "$(mktemp -d)"
+          npm init -y
+          npm install "$source" sip.js@0.21.2
+          node --input-type=module -e "import { Device } from '@voicetel/voiceml-rtc-sdk'; if (!Device.version) process.exit(1)"
+          node -e "if (!require('@voicetel/voiceml-rtc-sdk').Device.version) process.exit(1)"
+          test -s node_modules/@voicetel/voiceml-rtc-sdk/dist/types/index.d.ts
       - name: Lint
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
       - name: Test
         run: npm test
-      - name: Build
-        run: npm run build
       - name: Test the built package
         run: npx vitest run tests/package.test.ts
       - name: The package packs only what a consumer needs
