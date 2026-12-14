@@ -793,7 +793,7 @@ describe('updateToken()', () => {
     expect(errors).toEqual([]);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(errors).toEqual([31204]);
+    expect(errors).toEqual([20101]);
     expect(device.token).toBe(TOKEN);
     expect(device.identity).toBe('alice');
     expect(device.state).toBe('registered');

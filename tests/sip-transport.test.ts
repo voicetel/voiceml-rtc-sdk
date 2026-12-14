@@ -158,10 +158,10 @@ describe('SipTransport registration and token digest auth', () => {
     const errors: VoiceMLError[] = [];
     device.on('error', (err) => errors.push(err));
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpiredVoice });
     expect(device.state).toBe('unregistered');
     expect(errors).toHaveLength(1);
-    expect(errors[0].code).toBe(ErrorCode.AccessTokenExpired);
+    expect(errors[0].code).toBe(ErrorCode.AccessTokenExpiredVoice);
 
     // Advancing timers must not trigger any further REGISTER attempts while token is expired.
     const countAfterFail = registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length;
