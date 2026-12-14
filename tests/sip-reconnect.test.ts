@@ -256,16 +256,19 @@ describe('requests that overlap', () => {
     expect(headerOf(registers(registrar).at(-1)!, 'contact')).toContain('expires=0');
   });
 
-  it('gives up a REGISTER whose socket dropped, and does not wait for its answer', async () => {
+  it('gives up a REGISTER whose socket dropped, rejects its caller, and does not wait for its answer', async () => {
     vi.useFakeTimers();
     const { device, registrar } = makeRig();
     holdRegisters(registrar);
-    void device.register();
+    const registering = device.register();
+    // Own the public rejection before the socket can fail the exchange.
+    const rejected = expect(registering).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
     await flush();
     expect(device.state).toBe('registering');
 
     vi.restoreAllMocks();
     registrar.dropConnection();
+    await rejected;
     await flush();
     expect(device.state).toBe('unregistered');
     await vi.advanceTimersByTimeAsync(100);
