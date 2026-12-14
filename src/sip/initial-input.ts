@@ -1,0 +1,151 @@
+// Ownership of the microphone sip.js opens while it creates a call's first
+// offer or answer. A selection made meanwhile supersedes that acquisition;
+// closing the call releases a result that arrives too late.
+
+import type { SessionDescriptionHandler } from 'sip.js' with { 'resolution-mode': 'import' };
+
+interface MediaHandler extends SessionDescriptionHandler {
+  setLocalMediaStream?(stream: MediaStream): Promise<void>;
+}
+
+interface InitialInputOptions {
+  readonly ended: () => boolean;
+  readonly constraints: () => MediaStreamConstraints | undefined;
+  readonly pendingSelection: () => Promise<void>;
+}
+
+function stop(stream: MediaStream): void {
+  stream.getTracks().forEach((track) => track.stop());
+}
+
+export class InitialInput {
+  private generation = 0;
+  private closed = false;
+  private replaced = false;
+  private guarded: MediaHandler | undefined;
+  private readonly tickets = new WeakMap<MediaStream, number>();
+
+  constructor(private readonly options: InitialInputOptions) {}
+
+  private isClosed(): boolean {
+    return this.closed || this.options.ended();
+  }
+
+  private obsolete(): boolean {
+    return this.isClosed() || this.replaced;
+  }
+
+  /** A selection started for this call: an initial result from before it is stale. */
+  supersede(): void {
+    if (!this.isClosed()) {
+      this.generation += 1;
+    }
+  }
+
+  /** The selected stream is in place, so no initial stream is needed. */
+  markReplaced(): void {
+    if (!this.isClosed()) {
+      this.replaced = true;
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  /**
+   * Acquires the initial input. A pending selection supplies the constraints;
+   * a failed one leaves the previous choice available to try here.
+   */
+  async acquire(fallback: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
+    this.guard(handler);
+    for (;;) {
+      await this.options.pendingSelection().catch(() => undefined);
+      if (this.obsolete()) {
+        return new MediaStream();
+      }
+
+      const generation = this.generation;
+      const stream = await this.open(this.options.constraints() ?? fallback, generation);
+      if (!stream) {
+        continue;
+      }
+      if (generation === this.generation && !this.obsolete()) {
+        this.tickets.set(stream, generation);
+        return stream;
+      }
+
+      stop(stream);
+      if (this.obsolete()) {
+        return new MediaStream();
+      }
+    }
+  }
+
+  private async open(constraints: MediaStreamConstraints, generation: number): Promise<MediaStream | undefined> {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (error) {
+      if (generation === this.generation && !this.obsolete()) {
+        throw error;
+      }
+      return this.obsolete() ? new MediaStream() : undefined;
+    }
+  }
+
+  /** Stop a result a selection superseded, and reopen the old choice only if that selection failed. */
+  private async refresh(stream: MediaStream, handler: MediaHandler): Promise<MediaStream | undefined> {
+    const ticket = this.tickets.get(stream);
+    if (ticket === undefined || ticket === this.generation) {
+      return stream;
+    }
+
+    stop(stream);
+    await this.options.pendingSelection().catch(() => undefined);
+    if (this.obsolete()) {
+      return undefined;
+    }
+    return this.acquire(this.options.constraints() ?? { audio: true, video: false }, handler);
+  }
+
+  /**
+   * Guards the hand-off into sip.js too, closing the gap between acquisition
+   * and its `setLocalMediaStream` continuation.
+   */
+  guard(handler: SessionDescriptionHandler): void {
+    const media = handler as MediaHandler;
+    if (this.guarded === media || typeof media.setLocalMediaStream !== 'function') {
+      return;
+    }
+
+    const apply = media.setLocalMediaStream.bind(media);
+    this.guarded = media;
+    media.setLocalMediaStream = async (stream): Promise<void> => {
+      let next = stream;
+      for (;;) {
+        if (this.isClosed()) {
+          stop(next);
+          return;
+        }
+
+        const current = await this.refresh(next, media);
+        if (!current) {
+          return;
+        }
+        next = current;
+        try {
+          await apply(next);
+        } catch (error) {
+          stop(next);
+          if (!this.isClosed()) {
+            throw error;
+          }
+        }
+        if (this.isClosed()) {
+          stop(next);
+        }
+        return;
+      }
+    };
+  }
+}
