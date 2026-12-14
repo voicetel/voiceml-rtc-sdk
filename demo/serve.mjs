@@ -8,9 +8,10 @@ import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { integerSetting } from '../scripts/live-support.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const port = Number(process.env.PORT ?? 8080);
+const port = integerSetting(process.env.PORT, 'PORT', { min: 1, max: 65_535, fallback: 8080 });
 const served = ['demo', 'dist', join('node_modules', 'sip.js', 'lib')];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.map': 'application/json' };
 
