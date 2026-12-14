@@ -62,6 +62,7 @@ function makeRig(isMuted?: () => boolean, streams = false) {
   const events: string[] = [];
   const data: WarningData[] = [];
   const volumes: number[][] = [];
+  const errors: unknown[] = [];
   monitor.on('sample', (sample) => samples.push(sample));
   monitor.on('warning', (name, given) => {
     events.push(`+${name}`);
@@ -69,6 +70,7 @@ function makeRig(isMuted?: () => boolean, streams = false) {
   });
   monitor.on('warningCleared', (name) => events.push(`-${name}`));
   monitor.on('volume', (...pair) => volumes.push(pair));
+  monitor.on('error', (error) => errors.push(error));
   const stream = {} as MediaStream;
   monitor.start({
     connection: asConnection(connection),
@@ -78,7 +80,7 @@ function makeRig(isMuted?: () => boolean, streams = false) {
   monitors.push(monitor);
 
   const seconds = (count: number): Promise<unknown> => vi.advanceTimersByTimeAsync(count * 1_000);
-  return { connection, monitor, samples, events, data, volumes, seconds };
+  return { connection, monitor, samples, events, data, volumes, errors, seconds };
 }
 
 const monitors: MediaMonitor[] = [];
@@ -106,6 +108,15 @@ describe('a sample', () => {
       bytesReceived: 7_000, bytesSent: 8_000, jitter: 10, rtt: 100, codecName: 'pcmu',
       totals: { packetsReceived: 95, packetsLost: 5, packetsLostFraction: 5, packetsSent: 100, bytesReceived: 15_000, bytesSent: 16_000 },
     });
+  });
+
+  it('reports the total loss as 100 before anything has arrived', async () => {
+    const { connection, samples, seconds } = makeRig();
+    connection.next = { received: 0, lost: 0 };
+    await seconds(1);
+
+    expect(samples[0].packetsLostFraction).toBe(0);
+    expect(samples[0].totals.packetsLostFraction).toBe(100);
   });
 
   it('has no score until there is a second to compare with, and one after', async () => {
@@ -138,13 +149,23 @@ describe('a sample', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('is given up, quietly, when the connection has no statistics', async () => {
-    const { connection, samples, seconds } = makeRig();
+  it('keeps measuring when the connection refuses its statistics, and says so once', async () => {
+    const { connection, samples, errors, seconds } = makeRig();
     connection.fails = true;
     await seconds(3);
 
     expect(samples).toEqual([]);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(errors).toHaveLength(1);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    connection.fails = false;
+    await seconds(2);
+    expect(samples).toHaveLength(2);
+    expect(errors).toHaveLength(1);
+
+    connection.fails = true;
+    await seconds(2);
+    expect(errors).toHaveLength(2);
   });
 });
 
@@ -344,6 +365,22 @@ describe('readStats()', () => {
     ]);
 
     expect(stats.rtt).toBe(30);
+  });
+
+  it('reads the newest entry of a kind, after a renegotiation left an old one behind', async () => {
+    const stats = await read([
+      { id: 'O', type: 'outbound-rtp', kind: 'audio', timestamp: 9, packetsSent: 50, bytesSent: 100 },
+      { id: 'I-old', type: 'inbound-rtp', kind: 'audio', timestamp: 1, packetsReceived: 9_999, packetsLost: 1, bytesReceived: 2, jitter: 0.5 },
+      { id: 'I-new', type: 'inbound-rtp', kind: 'audio', timestamp: 9, packetsReceived: 5, packetsLost: 0, bytesReceived: 3, jitter: 0.01 },
+    ]);
+
+    expect(stats).toMatchObject({
+      packetsReceived: 5,
+      packetsLost: 0,
+      bytesReceived: 3,
+      jitter: 10,
+      packetsSent: 50,
+    });
   });
 });
 
