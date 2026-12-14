@@ -73,11 +73,36 @@ export interface DeviceOptions {
   allowIncomingWhileBusy?: boolean;
 
   /**
+   * The name of the application, for the records. Accepted as  takes
+   * it; the SDK sends no telemetry, so it is only logged at debug.
+   */
+  appName?: string;
+
+  /**
+   * The version of the application, likewise for the records.
+   */
+  appVersion?: string;
+
+  /**
+   * The preferred audio codecs, as 's Device option: the same list
+   * `sip.codecPreferences` takes, and overridden by it. Used when the
+   * device builds its own SipTransport; a custom `transport` ignores it.
+   */
+  codecPreferences?: readonly string[];
+
+  /**
    * Asks the user to confirm leaving or reloading the page while on a
    * call. `true` uses the SDK's message; a string is the message. Default
    * false.
    */
   closeProtection?: boolean | string;
+
+  /**
+   * Whether the browser's audio is not to be used for the SDK's sounds.
+   * Accepted as  takes it: the SDK plays no sounds, so there is
+   * nothing to disable.
+   */
+  disableAudioContextSounds?: boolean;
 
   /**
    * How much the SDK logs: a level by name or by number, 0 (trace) to 5
@@ -125,7 +150,11 @@ function refreshLead(given: number | undefined): number {
 
 /** The transport that was given, or the built-in one. */
 function transportOf(options: DeviceOptions | undefined): Transport {
-  const transport = options?.transport ?? (options?.sip ? new SipTransport(options.sip) : undefined);
+  const transport =
+    options?.transport ??
+    (options?.sip
+      ? new SipTransport({ ...options.sip, codecPreferences: options.sip.codecPreferences ?? options.codecPreferences })
+      : undefined);
   if (!transport) {
     throw new InvalidArgumentError('A client domain or a `transport` is required: new Device(token, { sip: { domain } })');
   }
@@ -185,6 +214,9 @@ export class Device extends Emitter<DeviceEvents> {
       tokenRefreshMs: refreshLead(options.tokenRefreshMs),
     };
     this.log = new Logger('Device', parseLogLevel(options.logLevel));
+    if (options.appName !== undefined || options.appVersion !== undefined) {
+      this.log.debug(`Application: ${options.appName ?? ''} ${options.appVersion ?? ''}`.trim());
+    }
 
     this.transport.setLogger?.(this.log);
     this.audio = this.createAudio();
