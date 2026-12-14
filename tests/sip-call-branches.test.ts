@@ -52,7 +52,7 @@ describe('SipTransportCall uncovered branches', () => {
       errorCode: ErrorCode.ConnectionDeclined,
     };
 
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     const events: string[] = [];
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => {
@@ -77,7 +77,7 @@ describe('SipTransportCall uncovered branches', () => {
     registrar.allowRtpDtmf = false;
     registrar.script.infoStatus = 500;
 
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call);
 
     const errors: VoiceMLError[] = [];
@@ -94,7 +94,7 @@ describe('SipTransportCall uncovered branches', () => {
     const { device, registrar } = makeRig();
     registrar.script.messageStatus = 403;
 
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call);
 
     const errors: VoiceMLError[] = [];
@@ -146,7 +146,7 @@ describe('SipTransportCall uncovered branches', () => {
     const { device, registrar } = makeRig();
 
     // Unregistered device: connect() starts async UA connection before startOutgoing().
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     const errors: VoiceMLError[] = [];
     call.on('error', (err) => errors.push(err));
 
@@ -197,7 +197,7 @@ describe('SipTransportCall uncovered branches', () => {
       callSid: 'CA66666666666666666666666666666666',
     };
 
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('ringing');
     expect(call.parameters.CallSid).toBe('CA66666666666666666666666666666666');
@@ -271,7 +271,7 @@ describe('SipTransportCall uncovered branches', () => {
     });
 
     const { device, registrar } = makeRig();
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     const audioEvents: unknown[] = [];
     call.on('audio', (el) => audioEvents.push(el));
 
@@ -311,7 +311,7 @@ describe('SipTransportCall uncovered branches', () => {
     expect(cancelled).toBe(false);
 
     // Now test late BYE and late MESSAGE after local disconnect on an open call.
-    const outgoing = await device.connect({ params: { To: '+18029886911' } });
+    const outgoing = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(outgoing.status()).toBe('open');
 
@@ -336,7 +336,7 @@ describe('SipTransportCall uncovered branches', () => {
 
   it('wraps non-envelope JSON and plain-text incoming SIP MESSAGE bodies cleanly', async () => {
     const { device, registrar } = makeRig();
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call);
 
     const received: CallMessage[] = [];

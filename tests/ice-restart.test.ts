@@ -53,7 +53,7 @@ describe('ICE restart', () => {
   it('sends a re-INVITE with iceRestart after ICE fails and reports recovery', async () => {
     vi.useFakeTimers();
     const { registrar, device, descriptionOptions } = makeRig();
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('open');
 
@@ -107,7 +107,7 @@ describe('ICE restart', () => {
       handleClientMessage(raw);
     };
 
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('open');
 
@@ -135,7 +135,7 @@ describe('ICE restart', () => {
   it('restarts an established call after the signalling socket reconnects', async () => {
     const { registrar, transport, device, descriptionOptions } = makeRig();
     await device.register();
-    const call = await device.connect({ params: { To: '+18029886911' } });
+    const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('open');
 
@@ -189,7 +189,7 @@ describe('ICE restart', () => {
     const rig = makeRig();
     const sent = scriptReInvites(rig.registrar, statuses);
     await rig.device.register();
-    const call = await rig.device.connect({ params: { To: '+18029886911' } });
+    const call = await rig.device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('open');
     const ice = rig.registrar.sdhs[0].fakePeerConnection;

@@ -27,7 +27,7 @@ import { tokenExpiringAt } from './helpers/fake-transport.js';
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
 const SERVER = 'wss://edge.example.com/ws';
-const TO = '+18029886911';
+const TO = '+18005550123';
 
 // A fixed instant the time-driven tests run at, as in tests/device.test.ts.
 const NOW = 1_800_000_000_000;
