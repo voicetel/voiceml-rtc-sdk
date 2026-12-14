@@ -626,7 +626,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     try {
       this.updateToken(token);
     } catch (error) {
-      this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid));
+      this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalidVoice));
     }
   }
 

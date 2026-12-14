@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe('a token that cannot be read', () => {
-  it('raises 31204 and changes nothing', async () => {
+  it('raises 20101 and changes nothing', async () => {
     const alice = tokenFor('alice');
     const { device, registrar, events } = makeRig(alice);
     await device.register();
@@ -95,7 +95,7 @@ describe('a token that cannot be read', () => {
     device.updateToken('not-a-token');
     await tick();
 
-    expect(events).toEqual([`error:${ErrorCode.AccessTokenInvalid}`]);
+    expect(events).toEqual([`error:${ErrorCode.AccessTokenInvalidVoice}`]);
     expect(device.state).toBe('registered');
     expect(device.identity).toBe('alice');
     expect(device.token).toBe(alice);

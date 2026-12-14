@@ -93,8 +93,8 @@ describe('SIP token credentials and digest authentication', () => {
     expect(() => resolveTokenCredentials(`header.${payload}.sig`, 'example.org')).toThrowError(/31105/);
   });
 
-  it('throws AccessTokenInvalid when token cannot be decoded', () => {
-    expect(() => resolveTokenCredentials('not-a-jwt', 'example.vml.voice.tel')).toThrowError(/31204/);
+  it('throws AccessTokenInvalid (20101) when the token cannot be decoded', () => {
+    expect(() => resolveTokenCredentials('not-a-jwt', 'example.vml.voice.tel')).toThrowError(/^AccessTokenInvalid \(20101\)/);
   });
 
   it('serializes a valid MD5 digest with token as password AND appended token="<JWT>" parameter', () => {
@@ -152,8 +152,9 @@ describe('SIP token credentials and digest authentication', () => {
   });
 
   it('maps SIP response status codes and X-Twilio-Error headers to VoiceMLError codes', () => {
-    expect(mapSipResponseError(403, 'Forbidden', '31205').code).toBe(ErrorCode.AccessTokenExpired);
-    expect(mapSipResponseError(403, 'Token Expired').code).toBe(ErrorCode.AccessTokenExpired);
+    expect(mapSipResponseError(403, 'Forbidden', '31204').code).toBe(20101);
+    expect(mapSipResponseError(403, 'Forbidden', '31205').code).toBe(20104);
+    expect(mapSipResponseError(403, 'Token Expired').code).toBe(20104);
     expect(mapSipResponseError(403, 'Forbidden').code).toBe(ErrorCode.Authorization);
     expect(mapSipResponseError(401, 'Unauthorized').code).toBe(ErrorCode.Authorization);
     expect(mapSipResponseError(486, 'Busy Here').code).toBe(ErrorCode.ConnectionDeclined);

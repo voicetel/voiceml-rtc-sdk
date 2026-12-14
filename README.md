@@ -190,7 +190,8 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
-| `20104` | `AccessTokenExpiredVoice` | Access token expired, as the platform reports it. Registration stops until `updateToken()` |
+| `20101` | `AccessTokenInvalidVoice` | The access token cannot be read, or the platform could not validate it |
+| `20104` | `AccessTokenExpiredVoice` | The access token has expired. Registration stops until `updateToken()` |
 | `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`) |
@@ -200,8 +201,6 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31103` | `MaxParameterLengthExceeded` | `connect({ params })` exceeds 800 UTF-8 bytes |
 | `31105` | `InvalidClientName` | Token `grants.identity` fails identity grammar |
 | `31201` | `Authorization` | Authorization refused with no more precise reason (`401` / `403` / `407`). Registration stops after three refusals in a row, until `updateToken()` |
-| `31204` | `AccessTokenInvalid` | Access token cannot be decoded |
-| `31205` | `AccessTokenExpired` | Refused with a SIP reason that says the token expired, and no code. Registration stops until `updateToken()` |
 | `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
@@ -212,7 +211,6 @@ These come only from the platform, which names the code in its answer:
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
-| `20101` | `AccessTokenInvalidVoice` | The platform could not validate the access token |
 | `31001` | `ApplicationNotFound` | The application the token names does not exist |
 | `31101` | `MissingParameterArray` | The request is missing its parameters |
 | `31102` | `AuthorizationTokenMissing` | The request has no access token |
@@ -221,13 +219,20 @@ These come only from the platform, which names the code in its answer:
 | `31203` | `NoValidAccount` | The token's account does not exist or is disabled |
 | `31207` | `AccessTokenExpirationTooLong` | The token lives longer than 24 hours |
 
-An expired token has two codes. Check both:
+The signalling has numbers of its own for two faults of a token. As in 's SDK, the errors you get carry the general code instead, so do not check for these:
+
+| Code | `ErrorCode` constant | Raised as |
+| --- | --- | --- |
+| `31204` | `AccessTokenInvalid` | `20101`, `AccessTokenInvalidVoice` |
+| `31205` | `AccessTokenExpired` | `20104`, `AccessTokenExpiredVoice` |
+
+Renew a token that has expired:
 
 ```ts
 import { ErrorCode, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
 
 device.on('error', (err: VoiceMLError) => {
-  if (err.code === ErrorCode.AccessTokenExpiredVoice || err.code === ErrorCode.AccessTokenExpired) {
+  if (err.code === ErrorCode.AccessTokenExpiredVoice) {
     // Mint a new token on your backend. A device that was registered, or was
     // registering, registers again with it.
     void refreshToken().then((fresh) => device.updateToken(fresh));

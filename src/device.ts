@@ -606,7 +606,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
         // finds the fault, and its answer comes later.
         queueMicrotask(() => {
           if (!this.inState('destroyed')) {
-            detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalid)));
+            detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalidVoice)));
           }
         });
         return;

@@ -69,7 +69,7 @@ describe('a call that cannot be placed', () => {
     });
     devices.push(device);
 
-    await refused(device, { To: '+15550001111' }, ErrorCode.AccessTokenInvalid);
+    await refused(device, { To: '+15550001111' }, ErrorCode.AccessTokenInvalidVoice);
     expect(registrar.connectCount).toBe(0);
   });
 
