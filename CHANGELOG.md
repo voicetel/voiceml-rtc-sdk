@@ -8,6 +8,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
 - `connect()` awaits initial input, signalling and INVITE setup. An early failure rejects without exposing a Call; a second connect cannot start meanwhile. Once the Call is returned, later progress and failures still use its events, including responses that arrive immediately after the INVITE.
+- `Device`, `Call` and `device.audio` treat exceptions as 's emitters do. One that a listener throws stops the listeners after it and reaches the method that raised the event, such as `mute()` or `disconnect()`; one that the network led to is uncaught. **An `error` of a `Device` that nobody listens for is thrown.** The SDK still completes its change of state: a call is released and a device is destroyed whatever a listener throws.
+- An error of a call is raised on the `Call` alone, and no longer on the `Device` as well. The exception is a refused token, which the `Device` raises with the call.
+- A call whose media failed raises `disconnect` before `error`, for every failure of `accept()` and for a connection that is lost for good (53405). One that the far side ended with an error still raises `error` first.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ## [0.2.0] - 2026-12-14

@@ -189,7 +189,7 @@ describe('SipTransportCall uncovered branches', () => {
     incoming!.accept();
     await flushMicrotasks();
 
-    expect(events).toEqual(['error', 'disconnect']);
+    expect(events).toEqual(['disconnect', 'error']);
     expect(errors).toHaveLength(1);
     expect(errors[0].code).toBe(ErrorCode.MediaConnectionFailed);
   });
