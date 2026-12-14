@@ -49,6 +49,13 @@ function loadSipModule(): Promise<SipModule> {
   return cachedSipModule;
 }
 
+/**
+ * A call is set up without any: the media server has a public address and
+ * learns the client's from its checks. An ICE restart is another matter. When
+ * the called side restarts in Firefox, the media server has to be told an
+ * address it can reach, or the audio is lost about half of the time. See
+ * ice-restart.ts.
+ */
 export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 const DEFAULT_REGISTER_EXPIRES = 600;
 const DEFAULT_RECONNECT_MIN_MS = 1_000;
