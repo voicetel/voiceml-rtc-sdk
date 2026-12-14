@@ -12,5 +12,5 @@ coverage/
 
 # Operating system and editor
 .DS_Store
-.vscode/
+.vscode/*
 .idea/
