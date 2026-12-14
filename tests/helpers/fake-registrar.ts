@@ -224,6 +224,12 @@ export class FakePeerConnection {
       listener();
     }
   }
+
+  addRemoteTrack(): void {
+    for (const listener of [...(this.listeners.get('track') ?? [])]) {
+      listener();
+    }
+  }
 }
 
 export class FakeSessionDescriptionHandler implements SessionDescriptionHandler {
@@ -231,6 +237,7 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
   readonly remoteDescriptions: string[] = [];
   readonly localDescriptions: string[] = [];
   readonly audioTrack: FakeMediaTrack = { kind: 'audio', enabled: true };
+  private readonly remoteTracks: FakeMediaTrack[] = [];
   readonly localMediaStream: MediaStream;
   readonly remoteMediaStream: MediaStream;
   readonly peerConnection: RTCPeerConnection;
@@ -256,7 +263,7 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
       getAudioTracks: () => [this.audioTrack],
     } as unknown as MediaStream;
     this.remoteMediaStream = {
-      getAudioTracks: () => [{ kind: 'audio', enabled: true }],
+      getAudioTracks: () => this.remoteTracks,
     } as unknown as MediaStream;
   }
 
@@ -310,6 +317,10 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
       desc = await mod(desc);
     }
     this.remoteDescriptions.push(desc.sdp ?? sdp);
+    if (this.remoteTracks.length === 0) {
+      this.remoteTracks.push({ kind: 'audio', enabled: true });
+      this.fakePeerConnection.addRemoteTrack();
+    }
   }
 
   private pendingTones: ReturnType<typeof setTimeout>[] = [];
