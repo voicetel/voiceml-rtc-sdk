@@ -254,6 +254,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Internal transport bookkeeping; invoked when the SIP session is over. */
   onTerminated: (() => void) | undefined;
 
+  /**
+   * Set by the transport. Runs a send at once when signalling is up, and
+   * reports that it did. Otherwise keeps it for when signalling is back, if
+   * that is soon enough for the send to mean anything.
+   */
+  whenConnected = (send: () => void): boolean => {
+    send();
+    return true;
+  };
+
   private readonly outgoing: boolean;
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
@@ -496,7 +506,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
     }, ICE_RESTART_TIMEOUT_MS);
 
-    return this.offerIceRestart(this.session);
+    // Signalling that is down cannot carry the offer. It is kept: lost media
+    // often means a change of network, which takes the socket first.
+    const { session } = this;
+    let offer = Promise.resolve();
+    this.whenConnected(() => {
+      if (this.iceRestartPending && String(session.state) === SIP_STATE.Established) {
+        offer = this.offerIceRestart(session);
+      }
+    });
+    return offer;
   }
 
   private async offerIceRestart(session: Session): Promise<void> {
@@ -619,9 +638,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!this.session || this.outgoing) {
       return;
     }
-    const invitation = this.session as Invitation;
-    if (String(invitation.state) === SIP_STATE.Initial) {
-      void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
+    if (String(this.session.state) === SIP_STATE.Initial) {
+      this.endSession(this.session);
     }
   }
 
@@ -642,22 +660,33 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    const state = String(this.session.state);
-    if (this.outgoing) {
-      const inviter = this.session as Inviter;
-      if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
-        void inviter.cancel().catch(() => undefined);
-      } else if (state === SIP_STATE.Established) {
-        void inviter.bye().catch(() => undefined);
-      }
-      return;
-    }
+    this.endSession(this.session);
+  }
 
-    const invitation = this.session as Invitation;
+  // Tells the far side that the call is over. With signalling down the
+  // request waits for it: sip.js would count one that cannot be sent as
+  // sent, and the far side would hold the call until its media timed out.
+  // Here the call ends at once either way, its microphone included.
+  private endSession(session: Session): void {
+    const sent = this.whenConnected(() => {
+      void this.sendEnd(session).catch(() => undefined);
+    });
+    if (!sent) {
+      session.sessionDescriptionHandler?.close();
+      this.onTerminated?.();
+    }
+  }
+
+  // Asynchronous for what sip.js throws, not for what it does: the request
+  // leaves before this returns.
+  private async sendEnd(session: Session): Promise<void> {
+    const state = String(session.state);
     if (state === SIP_STATE.Established) {
-      void invitation.bye().catch(() => undefined);
+      await session.bye();
     } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
-      void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
+      await (this.outgoing
+        ? (session as Inviter).cancel()
+        : (session as Invitation).reject({ statusCode: 486, reasonPhrase: 'Busy Here' }));
     }
   }
 
@@ -722,7 +751,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           requestOptions: {
             body: {
               contentDisposition: 'render',
-              contentType: message.contentType || 'application/json',
+              // The SIP body is the envelope, regardless of the enclosed content.
+              contentType: 'application/json',
               content: payload,
             },
           },

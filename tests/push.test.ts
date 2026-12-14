@@ -263,11 +263,70 @@ describe('parsePushNotification', () => {
     expect(parsePushNotification([])).toBeNull();
     expect(parsePushNotification({})).toBeNull();
     expect(parsePushNotification({ type: 'offline_message', sender: '+15551112222' })).toBeNull();
+    expect(parsePushNotification({ type: 'incoming_call' })).toBeNull();
+    expect(parsePushNotification({ type: 'incoming_call', callId: '  ', callerName: '' })).toBeNull();
+    expect(parsePushNotification({ type: 'incoming_call', verStat: 'TN-Validation-Passed-A' })).toBeNull();
     expect(parsePushNotification({ type: 'call_ended' })).toBeNull();
   });
 });
 
 describe('PushWakeController', () => {
+  it('does not let a stale startup registration overwrite an explicit opt-out', async () => {
+    const stale: PushRegistration = { provider: 'fcm', token: 'stale-token', param: 'project' };
+    let resolveInitial!: (registration: PushRegistration | null) => void;
+    const initial = new Promise<PushRegistration | null>((resolve) => {
+      resolveInitial = resolve;
+    });
+    const mock = makeMockAdapter();
+    mock.adapter.getRegistration = vi.fn(() => initial);
+
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: () => undefined,
+    });
+
+    const startup = controller.start();
+    await flushMicrotasks(1);
+    expect(mock.adapter.getRegistration).toHaveBeenCalledTimes(1);
+
+    // A live revocation must win even though it leaves currentRegistration null.
+    mock.emitToken(null);
+    resolveInitial(stale);
+
+    await expect(startup).resolves.toBeNull();
+    expect(controller.currentRegistration).toBeNull();
+
+    const uri = makeFakeContactUri();
+    applyPushContactParams(uri, stale);
+    expect(controller.applyToContact(uri)).toBe(false);
+    expect(uri.params.size).toBe(0);
+    controller.destroy();
+  });
+
+  it.each(['onTokenChange', 'onNotification'] as const)(
+    'reports a synchronous %s subscription throw through start()',
+    async (method) => {
+      const failure = new Error(`${method} unavailable`);
+      const errors: unknown[] = [];
+      const mock = makeMockAdapter();
+      mock.adapter[method] = vi.fn(() => {
+        throw failure;
+      });
+
+      const controller = new PushWakeController({
+        adapter: mock.adapter,
+        onWake: () => undefined,
+        onError: (error) => errors.push(error),
+      });
+
+      const startup = controller.start();
+      await expect(startup).resolves.toBeNull();
+      expect(errors).toEqual([failure]);
+      expect(mock.adapter.getRegistration).not.toHaveBeenCalled();
+      controller.destroy();
+    },
+  );
+
   it('loads the initial registration, deduplicates wakes, and clears timeout when INVITE arrives', async () => {
     vi.useFakeTimers();
     const initial: PushRegistration = {
@@ -343,6 +402,50 @@ describe('PushWakeController', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(timeouts).toHaveLength(2);
     expect(controller.pendingWakes).toHaveLength(0);
+    controller.destroy();
+  });
+
+  it('rejects late identified and anonymous INVITEs after wakeTimeout for the retention window', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    const wakes: PushIncomingCallNotification[] = [];
+    const timeouts: PushIncomingCallNotification[] = [];
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: (notification) => {
+        wakes.push(notification);
+      },
+      wakeTimeoutMs: 5_000,
+    });
+    controller.on('wakeTimeout', (notification) => timeouts.push(notification));
+    await controller.start();
+
+    mock.emitNotification({ type: 'incoming_call', callId: 'expired-call' });
+    mock.emitNotification({ type: 'incoming_call', callerNumber: '+15558880000' });
+    await flushMicrotasks();
+    expect(wakes).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(timeouts).toHaveLength(2);
+    expect(controller.pendingWakes).toHaveLength(0);
+
+    // Timeout is terminal for the wake, not an advisory event. Repeated late
+    // INVITEs must not recreate UI that the timeout already tore down.
+    expect(controller.noteInviteArrived('expired-call')).toBe('reject');
+    expect(controller.noteInviteArrived('expired-call')).toBe('reject');
+    expect(controller.noteInviteArrived(undefined)).toBe('reject');
+    expect(controller.noteInviteArrived(undefined)).toBe('reject');
+    expect(controller.noteInviteArrived('unrelated-call')).toBe('accept');
+
+    // A duplicate push for an expired Call-ID cannot reopen the wake either.
+    mock.emitNotification({ type: 'incoming_call', callId: 'expired-call' });
+    await flushMicrotasks();
+    expect(wakes).toHaveLength(2);
+    expect(controller.pendingWakes).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(controller.noteInviteArrived('expired-call')).toBe('accept');
+    expect(controller.noteInviteArrived(undefined)).toBe('accept');
     controller.destroy();
   });
 
