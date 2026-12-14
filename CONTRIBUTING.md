@@ -62,7 +62,7 @@ The requirements below are merge criteria. Check `.github/workflows/ci.yml` for 
 - Commit `package-lock.json` with dependency changes. CI uses `npm ci` so manifest and lockfile drift fails installation.
 - CI runs `npm audit` on every PR. High and critical findings fail it and block merge. Moderate findings are listed in its log and require a linked remediation task or explicit maintainer approval.
 - CI scans every commit for secrets with Gitleaks. Use synthetic fixtures; never check in real credentials. `.gitleaks.toml` allows one kind of token, the unsigned one. If a secret was exposed, notify the owner privately so it can be revoked.
-- CI runs Semgrep's JavaScript and TypeScript rules. Findings of severity WARNING and ERROR fail it. Three rules about expressions, method names and markup built from variables only print theirs: review those for unsafe evaluation, injection and prototype pollution before merge.
+- CI runs Semgrep's JavaScript and TypeScript rules. Findings of severity WARNING and ERROR fail it. Four rules about regular expressions, method names and markup built from variables only print theirs: review those for catastrophic backtracking, unsafe evaluation, injection and prototype pollution before merge.
 
 ## Tests and live verification
 
