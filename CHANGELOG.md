@@ -36,6 +36,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - A ringing call that has not been answered no longer stops another from being placed or taken.
 - Calls that are over are released by the device.
 - A call is kept through a dropped signalling connection, and its media is restored with an ICE restart.
+- An ICE restart brings the audio back. On the platform it was accepted and then left the call silent.
 - `destroy()` gives the registration up before the connection closes.
 - A registration whose refresh is refused is announced and asked for again.
 - A call that cannot be placed raises `error` and `disconnect`, and a target with any character can be dialled.
