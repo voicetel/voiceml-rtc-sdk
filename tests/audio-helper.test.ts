@@ -697,6 +697,25 @@ describe('AudioHelper with a sink that holds streams', () => {
     expect(helper.inputDevice).toBeNull();
     expect(helper.inputStream).toBeNull();
   });
+
+  it('rejects an unset or a constraint made after a chosen microphone was destroyed', async () => {
+    const { helper, useInput, useInputStream, clearInput } = await makeRig(true, true);
+    await helper.setInputDevice('headset');
+    helper.destroy();
+
+    // The choice went with the stream it held: no stale device is reported
+    // next to the null stream, a state the class otherwise never enters.
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+
+    const reached = (): number => useInput.mock.calls.length + useInputStream.mock.calls.length + clearInput.mock.calls.length;
+    const before = reached();
+    await expect(helper.unsetInputDevice()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(helper.setAudioConstraints({})).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(helper.unsetAudioConstraints()).rejects.toBeInstanceOf(InvalidStateError);
+    // The destroyed transport heard nothing of it.
+    expect(reached()).toBe(before);
+  });
 });
 
 describe('selection destroyed while a call is in progress', () => {
