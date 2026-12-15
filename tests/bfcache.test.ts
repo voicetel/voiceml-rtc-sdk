@@ -186,6 +186,79 @@ describe('a page that goes into the back/forward cache', () => {
     expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
   });
 
+  it('replaces an old connection whose close lags, instead of waiting it out', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    events.length = 0;
+    let release!: () => void;
+    registrar.script.disconnectBarrier = new Promise<void>((resolve) => { release = resolve; });
+
+    hide();
+    show();
+    await tick();
+
+    // Within the second, the restoration waits for the intentional close.
+    expect(registrar.connectCount).toBe(1);
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+
+    // The close lags: a network path that died while the page was cached
+    // reports it only after the browser's own TCP timeout, minutes on. The
+    // wait must run out and the replacement open — not fail every retry
+    // cycle with 31005 on a promise that can never resolve.
+    await tick(1_100);
+    await tick();
+
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+
+    // The late close of the old connection cannot kill the replacement:
+    // the connect aborted it, as sip.js's does, and its event is ignored.
+    registrar.script.disconnectBarrier = undefined;
+    release();
+    await tick();
+    await tick(1_000);
+
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+  });
+
+  it('does not strand the wait when the page is hidden again during it', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    events.length = 0;
+    let release!: () => void;
+    registrar.script.disconnectBarrier = new Promise<void>((resolve) => { release = resolve; });
+
+    hide();
+    show();
+    await tick();
+    expect(registrar.connectCount).toBe(1);
+
+    // A rapid second hide replaces the close while the first wait is
+    // pending; the wait on the replaced close must not strand the flag.
+    hide();
+    show();
+
+    await tick(1_100);
+    await tick(1_100);
+    await tick();
+
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+
+    registrar.script.disconnectBarrier = undefined;
+    release();
+    await tick();
+
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+  });
+
   it('goes on trying when the network is not there yet', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const { device, events } = open(registrar);
