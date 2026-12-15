@@ -51,5 +51,5 @@ export type {
   TransportEvents,
 } from './transport.js';
 export { CallDirection, CallStatus, DeviceState } from './types.js';
-export type { AcceptOptions, CallerInfo, CallMessage, CallSample, Codec, WarningData } from './types.js';
+export type { AcceptOptions, CallerInfo, CallMessage, CallSample, Codec, FeedbackIssue, FeedbackScore, WarningData } from './types.js';
 export { VERSION } from './version.js';

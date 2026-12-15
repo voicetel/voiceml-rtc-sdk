@@ -37,6 +37,8 @@ export interface SipCredentials {
   identity: string;
   /** The SIP domain (registrar realm and URI host). */
   domain: string;
+  /** The account SID claim, when the resolver knows it; used to isolate event buffers. */
+  account?: string | undefined;
   /** The raw access token (used as both digest password and `token=` param). */
   token: string;
 }
@@ -61,6 +63,7 @@ export function resolveTokenCredentials(token: string, defaultDomain: string): S
   return {
     identity,
     domain: defaultDomain,
+    account: claims?.sub,
     token,
   };
 }

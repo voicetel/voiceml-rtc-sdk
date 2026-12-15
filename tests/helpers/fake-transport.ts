@@ -14,7 +14,7 @@ import type {
   TransportCallEvents,
   TransportEvents,
 } from '../../src/transport';
-import type { AcceptOptions, CallMessage, CallerInfo, Codec } from '../../src/types';
+import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../../src/types';
 
 export class FakeTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
   parameters: Record<string, string> = {};
@@ -31,10 +31,12 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   muted = false;
   digits: string[] = [];
   messages: CallMessage[] = [];
+  feedback: Array<{ score: FeedbackScoreInput | null; issue: FeedbackIssue | null | undefined }> = [];
 
   // What the tests make go wrong.
   acceptError: unknown;
   sendError: unknown;
+  feedbackError: unknown;
 
   constructor(parameters: Record<string, string> = {}, custom: Record<string, string> = {}) {
     super();
@@ -84,6 +86,13 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
     }
 
     this.messages.push(message);
+  }
+
+  async postFeedback(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, _direction: CallDirection): Promise<void> {
+    this.feedback.push({ score, issue });
+    if (this.feedbackError !== undefined) {
+      throw this.feedbackError;
+    }
   }
 
   getLocalStream(): MediaStream | undefined {
@@ -243,11 +252,11 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
  * A token that expires at exp, for identity: the shape of a real one, with
  * no signature to check.
  */
-export function tokenExpiringAt(exp: number, identity = 'alice'): string {
+export function tokenExpiringAt(exp: number, identity = 'alice', account = 'AC11111111111111111111111111111111'): string {
   const header = { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' };
   const payload = {
     iss: 'SK22222222222222222222222222222222',
-    sub: 'AC11111111111111111111111111111111',
+    sub: account,
     exp,
     grants: { identity, voice: { incoming: { allow: true } } },
   };

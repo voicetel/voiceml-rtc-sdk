@@ -8,6 +8,16 @@ export function voiceEventSid(): string {
   return `KX${hex(16)}`;
 }
 
+// outboundConnectionId makes the client-minted temporary identifier 
+// uses before a call has its CA CallSid: TJS plus a dashed, version-4 UUID.
+export function outboundConnectionId(): string {
+  const uuid = hex(16).split('');
+  uuid[12] = '4';
+  uuid[16] = ((Number.parseInt(uuid[16]!, 16) & 0x3) | 0x8).toString(16);
+  const value = uuid.join('');
+  return `TJS${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
 function hex(bytes: number): string {
   const value = new Uint8Array(bytes);
 
