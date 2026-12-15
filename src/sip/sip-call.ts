@@ -508,13 +508,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /** Acquires the first microphone under this call's ownership. */
-  acquireInitialMedia(constraints: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
+  acquireInitialMedia(
+    constraints: MediaStreamConstraints,
+    handler: SessionDescriptionHandler,
+    held?: () => MediaStream | undefined,
+  ): Promise<MediaStream> {
     //  maps every failure of the initial acquisition itself, and
     // only of it: a permission name — or the legacy code 31208 — to
     // 31401, and anything else the microphone refused with to 31402,
     // keeping the browser's error as the original. A failure that arrives
     // after the call has closed never gets here: InitialInput swallows it.
-    return this.initialInput.acquire(constraints, handler).catch((error: unknown) => {
+    return this.initialInput.acquire(constraints, handler, held).catch((error: unknown) => {
       throw asCaptureError(error);
     });
   }
@@ -1392,15 +1396,34 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * is not up yet has nothing to change: it starts with what is chosen then.
    */
   async openInput(constraints: MediaTrackConstraints): Promise<OpenedInput> {
+    return this.openStream(() => {
+      this.initialInput.supersede();
+      return navigator.mediaDevices.getUserMedia({
+        audio: Object.keys(constraints).length > 0 ? constraints : true,
+      });
+    });
+  }
+
+  /**
+   * Changes over to the stream an application selection holds. The call
+   * takes a clone of it, the way it takes its own acquisition: closing the
+   * call stops what the call holds, and never the chosen microphone itself,
+   * which outlives its calls as 's does.
+   */
+  async openHeldInput(stream: MediaStream): Promise<OpenedInput> {
+    return this.openStream(() => {
+      this.initialInput.supersede();
+      return Promise.resolve(stream.clone());
+    });
+  }
+
+  private async openStream(open: () => Promise<MediaStream>): Promise<OpenedInput> {
     const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
     if (!sdh?.localMediaStream || typeof sdh.setLocalMediaStream !== 'function' || this.hasEnded()) {
       return { use: () => Promise.resolve(), discard: () => undefined };
     }
 
-    this.initialInput.supersede();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: Object.keys(constraints).length > 0 ? constraints : true,
-    });
+    const stream = await open();
     const discard = (): void => stream.getTracks().forEach((track) => track.stop());
 
     return {
