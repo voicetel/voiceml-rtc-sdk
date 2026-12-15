@@ -4,10 +4,12 @@
 // 1. Tracks the device's current PushRegistration (RFC 8599 pn-* params) and
 //    notifies the transport whenever the token changes or is revoked.
 // 2. Normalizes incoming FCM / APNs wake and call-ended payloads.
-// 3. Deduplicates concurrent wake pushes for the same SIP Call-ID, triggers
-//    re-registration to receive the parked INVITE, expires stale wakes if no
-//    INVITE arrives before `wakeTimeoutMs`, and flags calls declined or ended
-//    before the INVITE lands so the transport rejects them immediately.
+// 3. Deduplicates concurrent wake pushes for the same SIP Call-ID and
+//    redeliveries after the INVITE arrived, triggers re-registration to
+//    receive the parked INVITE, expires stale wakes if no INVITE arrives
+//    before `wakeTimeoutMs` (an anonymous wake is consumed by the INVITE that
+//    matches no identified wake), and flags calls declined or ended before the
+//    INVITE lands so the transport rejects them immediately.
 
 import { Emitter } from '../emitter.js';
 import {
@@ -152,6 +154,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly expiredAnonymousWakes = new Set<PendingWakeEntry>();
   private readonly endedCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly answeredCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly deliveredCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: PushWakeControllerOptions) {
     super();
@@ -276,6 +279,11 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
    * because a `call_ended` push, pre-INVITE decline, or wake timeout already
    * closed it. Anonymous late INVITEs are rejected while any anonymous timeout
    * tombstone remains, since they cannot be correlated with a specific wake.
+   *
+   * An INVITE always carries a SIP Call-ID, while a type-less APNs VoIP wake
+   * may carry none: an INVITE that matches no identified pending wake is the
+   * parked call of the oldest anonymous wake, and consumes it, so that wake's
+   * timeout cannot fire on a call that is ringing.
    */
   noteInviteArrived(callId: string | undefined): 'accept' | 'reject' {
     if (this.destroyed) {
@@ -283,9 +291,14 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
 
     if (callId) {
+      const hadPending = this.pendingByCallId.has(callId);
       this.clearPendingByCallId(callId);
       if (this.endedCallTimers.has(callId)) {
         return 'reject';
+      }
+      this.remember(this.deliveredCallTimers, callId);
+      if (!hadPending) {
+        this.consumeOldestAnonymousWake();
       }
     } else {
       // Without a Call-ID, a late INVITE for an expired wake cannot be told
@@ -296,11 +309,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       }
 
       // Match the oldest wake that carried no Call-ID.
-      const first = this.anonymousWakes.values().next().value;
-      if (first) {
-        clearTimeout(first.timer);
-        this.anonymousWakes.delete(first);
-      }
+      this.consumeOldestAnonymousWake();
     }
 
     return 'accept';
@@ -349,7 +358,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
     this.expiredAnonymousWakes.clear();
 
-    for (const timers of [this.endedCallTimers, this.answeredCallTimers]) {
+    for (const timers of [this.endedCallTimers, this.answeredCallTimers, this.deliveredCallTimers]) {
       timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
     }
@@ -412,6 +421,13 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     const callId = notification.callId;
     if (callId) {
       if (this.endedCallTimers.has(callId)) {
+        return;
+      }
+      if (this.deliveredCallTimers.has(callId) || this.answeredCallTimers.has(callId)) {
+        // The INVITE for this Call-ID was already delivered, or the call was
+        // answered here: a redelivery of a consumed wake. Re-arming it would
+        // repeat incomingPush and end in a wakeTimeout nothing can cancel,
+        // for a call that is live or already gone.
         return;
       }
       const existing = this.pendingByCallId.get(callId);
@@ -477,6 +493,15 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
 
   private markCallEnded(callId: string): void {
     this.remember(this.endedCallTimers, callId);
+  }
+
+  /** Takes the oldest pending wake that carried no Call-ID, stopping its timer. */
+  private consumeOldestAnonymousWake(): void {
+    const first = this.anonymousWakes.values().next().value;
+    if (first) {
+      clearTimeout(first.timer);
+      this.anonymousWakes.delete(first);
+    }
   }
 
   private remember(timers: Map<string, ReturnType<typeof setTimeout>>, callId: string): void {

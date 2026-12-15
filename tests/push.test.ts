@@ -405,6 +405,76 @@ describe('PushWakeController', () => {
     controller.destroy();
   });
 
+  it('consumes an anonymous wake with the INVITE that matches no identified wake', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    const timeouts: PushIncomingCallNotification[] = [];
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: () => undefined,
+      wakeTimeoutMs: 5_000,
+    });
+    controller.on('wakeTimeout', (n) => timeouts.push(n));
+    await controller.start();
+
+    // A type-less APNs VoIP payload arms an anonymous wake, and the parked
+    // INVITE — which always carries its own SIP Call-ID — arrives.
+    mock.emitNotification({ type: 'incoming_call', callerNumber: '+15550009999' });
+    await flushMicrotasks();
+    expect(controller.pendingWakes).toHaveLength(1);
+    expect(controller.noteInviteArrived('sip-callid-1')).toBe('accept');
+    expect(controller.pendingWakes).toHaveLength(0);
+
+    // The consumed wake's timeout must not fire on the call that is ringing.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(timeouts).toHaveLength(0);
+    controller.destroy();
+  });
+
+  it('drops a redelivered wake push once the INVITE arrived', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    const wakes: PushIncomingCallNotification[] = [];
+    const pushes: PushIncomingCallNotification[] = [];
+    const timeouts: PushIncomingCallNotification[] = [];
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: (n) => {
+        wakes.push(n);
+      },
+      wakeTimeoutMs: 5_000,
+    });
+    controller.on('incomingPush', (n) => pushes.push(n));
+    controller.on('wakeTimeout', (n) => timeouts.push(n));
+    await controller.start();
+
+    mock.emitNotification({ type: 'incoming_call', callId: 'parked-9', callerNumber: '+15550008888' });
+    await flushMicrotasks();
+    expect(controller.noteInviteArrived('parked-9')).toBe('accept');
+    controller.noteAnswered('parked-9');
+
+    // FCM and APNs are at-least-once: the same wake can arrive again after
+    // the INVITE was delivered, even for a call answered here. It must not
+    // re-arm a wake that nothing could cancel any more.
+    mock.emitNotification({ type: 'incoming_call', callId: 'parked-9', callerNumber: '+15550008888' });
+    await flushMicrotasks();
+    expect(pushes).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    expect(controller.pendingWakes).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(timeouts).toHaveLength(0);
+
+    // The delivered memory expires with the retention window, so a genuinely
+    // reused Call-ID can wake again afterwards.
+    await vi.advanceTimersByTimeAsync(120_000);
+    mock.emitNotification({ type: 'incoming_call', callId: 'parked-9' });
+    await flushMicrotasks();
+    expect(pushes).toHaveLength(2);
+    expect(controller.noteInviteArrived('parked-9')).toBe('accept');
+    controller.destroy();
+  });
+
   it('rejects late identified and anonymous INVITEs after wakeTimeout for the retention window', async () => {
     vi.useFakeTimers();
     const mock = makeMockAdapter();
