@@ -966,6 +966,9 @@ export class InMemorySipTransport implements SipTransportInterface {
   onMessage: ((message: string) => void) | undefined;
   /** Rejects a connect() the script's gate holds, as sip.js rejects a pending connect that leaves Connecting. */
   private connectGateAbort: ((error: Error) => void) | undefined;
+  /** Rejects a disconnect() the script's barrier holds, as a connect() over it rejects sip.js's disconnect promise. */
+  private disconnectAbort: ((error: Error) => void) | undefined;
+  private disconnectPending: Promise<void> | undefined;
 
   constructor(registrar: FakeRegistrar) {
     this.registrar = registrar;
@@ -988,6 +991,16 @@ export class InMemorySipTransport implements SipTransportInterface {
     if (this.stateValue === TransportState.Connected) {
       return;
     }
+
+    // A connect over a disconnect still in flight aborts it, as sip.js's
+    // Disconnecting -> Connecting transition rejects the disconnect promise
+    // ("Disconnect aborted."); the aborted close then neither transitions
+    // nor fires onDisconnect when the barrier releases, as sip.js ignores
+    // the old socket's late close event.
+    const abortClose = this.disconnectAbort;
+    this.disconnectAbort = undefined;
+    this.disconnectPending = undefined;
+    abortClose?.(new Error('Disconnect aborted.'));
 
     this.registrar.connectCount += 1;
     this.transition(TransportState.Connecting);
@@ -1017,9 +1030,13 @@ export class InMemorySipTransport implements SipTransportInterface {
     this.onConnect?.();
   }
 
-  async disconnect(): Promise<void> {
+  disconnect(): Promise<void> {
     if (this.stateValue === TransportState.Disconnected) {
-      return;
+      return Promise.resolve();
+    }
+    if (this.disconnectPending) {
+      // As sip.js: already disconnecting.
+      return this.disconnectPending;
     }
 
     const wasConnected = this.stateValue === TransportState.Connected;
@@ -1027,11 +1044,25 @@ export class InMemorySipTransport implements SipTransportInterface {
     this.connectGateAbort = undefined;
     this.transition(TransportState.Disconnecting);
     abort?.(new Error('Connect aborted.'));
-    await this.registrar.script.disconnectBarrier;
-    this.transition(TransportState.Disconnected);
-    if (wasConnected) {
-      this.onDisconnect?.();
-    }
+    this.disconnectPending = new Promise<void>((resolve, reject) => {
+      this.disconnectAbort = reject;
+      void (async () => {
+        await this.registrar.script.disconnectBarrier;
+        if (this.disconnectAbort !== reject) {
+          return; // a connect() took over: the old socket's late close is ignored
+        }
+        this.disconnectAbort = undefined;
+        this.disconnectPending = undefined;
+        this.transition(TransportState.Disconnected);
+        if (wasConnected) {
+          this.onDisconnect?.();
+        }
+        resolve();
+      })();
+    });
+    // An abort rejects it; whoever holds it (the suspension) has its catch.
+    void this.disconnectPending.catch(() => undefined);
+    return this.disconnectPending;
   }
 
   async dispose(): Promise<void> {
