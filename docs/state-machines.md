@@ -147,7 +147,9 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |
 | `connecting` / `ringing` / `open` / `reconnecting` | media lost for good (`31003`, `53405`) | `closed` | `disconnect(call)`, `error(err)` | — |
 | `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | plain ICE disconnection without low-bytes evidence stays `open`; ignored outside `open` |
-| `reconnecting` | media restored (`reconnected`) | `open` | `reconnected` | does not re-emit `accept` |
+| `open` / `reconnecting` | signalling connection lost, or an attempt to reopen it failed (`reconnecting`, 53001) | `reconnecting` | `reconnecting(err)` | after the device's `error`, when there is one; healthy media goes on; a call that is not answered yet is left as it is |
+| `reconnecting` | media lost as well (`reconnecting`, 53405) | `reconnecting` | `reconnecting(err)` | — |
+| `reconnecting` | signalling and media both back (`reconnected`) | `open` | `reconnected` | the status is `open` once the listeners have run, as 's; does not re-emit `accept`. With the media still lost, 's `status()` says `open` as soon as the signalling is back; here it stays `reconnecting` |
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
 | any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | returns `void`; throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
 | non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` after signalling acceptance, or `error(err)` | returns its generated `voiceEventSid` immediately; throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |

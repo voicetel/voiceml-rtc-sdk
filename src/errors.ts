@@ -55,6 +55,7 @@ export const ErrorCode = {
   MicrophonePermissionDenied: 31401,
   MicrophoneAcquisitionFailed: 31402,
   SignalingConnectionError: 53000,
+  SignalingConnectionDisconnected: 53001,
   MediaConnectionFailed: 53405,
 } as const;
 
@@ -283,6 +284,14 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     description: 'The signaling connection could not be established.',
     explanation: `${SIGNALLING} Raised when it cannot be opened, or is not answered, in time.`,
     causes: ['The network is down or blocks the connection.', 'A proxy or a firewall closes secure WebSockets.'],
+    solutions: SIGNALLING_SOLUTIONS,
+  },
+  [ErrorCode.SignalingConnectionDisconnected]: {
+    code: 53001,
+    name: 'ConnectionDisconnected',
+    description: 'The signalling connection of a call disconnected unexpectedly.',
+    explanation: 'Raised while the SDK restores the signalling connection of a call.',
+    causes: ['The network dropped.'],
     solutions: SIGNALLING_SOLUTIONS,
   },
   [ErrorCode.MediaConnectionFailed]: {

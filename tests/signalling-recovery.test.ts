@@ -264,6 +264,207 @@ describe('a call ended while signalling is down', () => {
   });
 });
 
+describe('public signalling recovery', () => {
+  it('reports loss at once and restores the dialog without restarting healthy media', async () => {
+    const { device, registrar, restarts } = makeRig();
+    const call = await place(device, 'open');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
+    const events: string[] = [];
+    call.on('reconnecting', (error) => events.push(`reconnecting:${error.name}:${error.code}`));
+    call.on('reconnected', () => events.push('reconnected'));
+
+    registrar.dropConnection();
+    expect(events).toEqual(['reconnecting:ConnectionDisconnected:53001']);
+    expect(call.status()).toBe('reconnecting');
+    expect(restarts).toEqual([]);
+
+    await tick(1_000);
+    expect(registrar.connectCount).toBe(2);
+    // Each is challenged once: the call's own, and the one for its dialog.
+    expect(requests(registrar, 'INVITE')).toHaveLength(4);
+    expect(restarts).toEqual([]);
+    expect(events).toEqual(['reconnecting:ConnectionDisconnected:53001', 'reconnected']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('keeps a local hangup terminal while signalling recovery is outstanding', async () => {
+    const { device, registrar, restarts } = makeRig();
+    const call = await place(device, 'open');
+    const events: string[] = [];
+    call.on('reconnecting', (error) => events.push(`reconnecting:${error.code}`));
+    call.on('reconnected', () => events.push('reconnected'));
+    call.on('disconnect', () => events.push('disconnect'));
+
+    registrar.dropConnection();
+    call.disconnect();
+    await tick(1_000);
+
+    expect(events).toEqual(['reconnecting:53001', 'disconnect']);
+    expect(call.status()).toBe('closed');
+    expect(restarts).toEqual([]);
+    expect(requests(registrar, 'BYE')).toHaveLength(1);
+  });
+
+  it.each([481, 408])('ends a recovered dialog the platform no longer has (%i)', async (status) => {
+    const { device, registrar } = makeRig();
+    registrar.script.challengeInvite = false;
+    const deliver = registrar.handleClientMessage.bind(registrar);
+    let invites = 0;
+    registrar.handleClientMessage = (raw) => {
+      if (raw.startsWith('INVITE ')) {
+        invites += 1;
+      }
+      const usual = registrar.script.inviteBehavior;
+      if (invites > 1) {
+        registrar.script.inviteBehavior = { mode: 'reject', status, reason: 'Refused' };
+      }
+      deliver(raw);
+      registrar.script.inviteBehavior = usual;
+    };
+    const call = await place(device, 'open');
+    const events: string[] = [];
+    call.on('reconnecting', (error) => events.push(`reconnecting:${error.code}`));
+    call.on('reconnected', () => events.push('reconnected'));
+    call.on('disconnect', () => events.push('disconnect'));
+    call.on('error', (error) => events.push(`error:${error.code}`));
+
+    registrar.dropConnection();
+    await tick(1_000);
+
+    expect(events).toEqual([
+      'reconnecting:53001',
+      'disconnect',
+      `error:${ErrorCode.MediaConnectionFailed}`,
+    ]);
+    expect(call.status()).toBe('closed');
+  });
+});
+
+describe('the offer that asks for the dialog on a new socket', () => {
+  /** Answers the offers after the first INVITE by script, the rest as usual. */
+  function script(registrar: FakeRegistrar, statuses: Array<number | 'silent'>): { offers: number } {
+    registrar.script.challengeInvite = false;
+    const deliver = registrar.handleClientMessage.bind(registrar);
+    const sent = { offers: -1 };
+    registrar.handleClientMessage = (raw) => {
+      const status = raw.startsWith('INVITE ') ? statuses[sent.offers++] : undefined;
+      if (status === 'silent') {
+        return;
+      }
+      const usual = registrar.script.inviteBehavior;
+      if (status !== undefined && status !== 200) {
+        registrar.script.inviteBehavior = { mode: 'reject', status, reason: 'Refused' };
+      }
+      deliver(raw);
+      registrar.script.inviteBehavior = usual;
+    };
+    return sent;
+  }
+
+  async function dropped(statuses: Array<number | 'silent'>) {
+    const rig = makeRig();
+    const sent = script(rig.registrar, statuses);
+    const call = await place(rig.device, 'open');
+    const events: string[] = [];
+    call.on('reconnecting', ({ code }) => events.push(`reconnecting:${code}`));
+    call.on('reconnected', () => events.push('reconnected'));
+    call.on('disconnect', () => events.push('disconnect'));
+    call.on('error', ({ code }) => events.push(`error:${code}`));
+    rig.registrar.dropConnection();
+    await tick(1_000);
+    return { ...rig, call, sent, events };
+  }
+
+  it('is made again after a glare, and the call reconnects then', async () => {
+    const { call, sent, events } = await dropped([491, 200]);
+    expect(sent.offers).toBe(1);
+    expect(call.status()).toBe('reconnecting');
+
+    await tick(4_000);
+    expect(sent.offers).toBe(2);
+    expect(events).toEqual(['reconnecting:53001', 'reconnected']);
+    expect(call.status()).toBe('open');
+  });
+
+  it.each([488, 500])('shows that the platform has the call when it is refused (%i)', async (status) => {
+    const { call, events } = await dropped([status]);
+    expect(events).toEqual(['reconnecting:53001', 'reconnected']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('that went down with its socket ends nothing, and is made again on the next one', async () => {
+    const { call, registrar, sent, events } = await dropped(['silent', 200]);
+    expect(sent.offers).toBe(1);
+    registrar.dropConnection();
+    await tick(1_000);
+    expect(call.status()).toBe('reconnecting');
+
+    // sip.js gives the first up after 32 seconds, as a 408 of its own.
+    await tick(40_000);
+    expect(sent.offers).toBe(2);
+    expect(events).toEqual(['reconnecting:53001', 'reconnecting:53001', 'reconnected']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('is not made for a call that was hung up from the event', async () => {
+    const { device, registrar } = makeRig();
+    const sent = script(registrar, []);
+    const call = await place(device, 'open');
+    call.on('reconnecting', () => call.disconnect());
+    registrar.dropConnection();
+    await tick(10_000);
+
+    expect(call.status()).toBe('closed');
+    expect(sent.offers).toBe(0);
+    expect(requests(registrar, 'BYE')).toHaveLength(1);
+  });
+
+  it('is left to the ICE restart when the media was lost as well', async () => {
+    const { device, registrar, restarts } = makeRig();
+    const sent = script(registrar, [200]);
+    const call = await place(device, 'open');
+    registrar.dropConnection();
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
+    await tick(5_000);
+
+    expect(restarts).toHaveLength(1);
+    expect(sent.offers).toBe(1);
+    expect(call.status()).toBe('reconnecting');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
+    expect(call.status()).toBe('open');
+  });
+
+  it('is not made for a call that rings still, which is no reconnection', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    const call = await place(device, 'ringing');
+    const reconnecting = vi.fn();
+    call.on('reconnecting', reconnecting);
+    registrar.dropConnection();
+    await tick(1_000);
+
+    expect(reconnecting).not.toHaveBeenCalled();
+    expect(call.status()).toBe('ringing');
+  });
+
+  it('is announced again for each attempt to open the socket that fails, after the error of the device', async () => {
+    const { device, registrar } = makeRig();
+    const call = await place(device, 'open');
+    const events: string[] = [];
+    device.on('error', ({ code }) => events.push(`device:${code}`));
+    call.on('reconnecting', ({ code }) => events.push(`reconnecting:${code}`));
+    call.on('reconnected', () => events.push('reconnected'));
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.dropConnection();
+    await tick(1_000 + 2_000);
+    registrar.script.connectError = undefined;
+    await tick(4_000);
+
+    const failed = ['device:31005', 'reconnecting:53001'];
+    expect(events).toEqual([...failed, ...failed, ...failed, 'reconnected']);
+  });
+});
+
 describe('media that fails while signalling is down', () => {
   it('is restarted when the socket is back, and the call goes on', async () => {
     const { device, registrar, restarts } = makeRig();
@@ -308,7 +509,7 @@ describe('media that fails while signalling is down', () => {
     const call = await place(device, 'open');
     const ice = registrar.sdhs[0].fakePeerConnection;
     const events: string[] = [];
-    call.on('reconnecting', () => events.push('reconnecting'));
+    call.on('reconnecting', ({ code }) => events.push(`reconnecting:${code}`));
     call.on('warning-cleared', () => events.push('warning-cleared'));
     call.on('reconnected', () => events.push('reconnected'));
     registrar.script.connectError = new Error('network unreachable');
@@ -316,19 +517,19 @@ describe('media that fails while signalling is down', () => {
     registrar.dropConnection();
     ice.setIceConnectionState('failed');
     await tick();
-    expect(events).toEqual(['reconnecting']);
+    expect(events).toEqual(['reconnecting:53001', 'reconnecting:53405']);
 
     // The media returns while the socket is still down: 's Call says
     // `reconnected` only when the signalling is open as well.
     ice.setIceConnectionState('connected');
     await tick();
-    expect(events).toEqual(['reconnecting', 'warning-cleared']);
+    expect(events).toEqual(['reconnecting:53001', 'reconnecting:53405', 'warning-cleared']);
     expect(call.status()).toBe('reconnecting');
 
     registrar.script.connectError = undefined;
     transport.reconnectNow();
     await tick();
-    expect(events).toEqual(['reconnecting', 'warning-cleared', 'reconnected']);
+    expect(events).toEqual(['reconnecting:53001', 'reconnecting:53405', 'warning-cleared', 'reconnected']);
     expect(call.status()).toBe('open');
   });
 });

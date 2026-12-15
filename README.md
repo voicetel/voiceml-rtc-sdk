@@ -204,7 +204,8 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
 | `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`, `503`), or a request had no answer in 10 seconds |
-| `53405` | `MediaConnectionFailed` | Media connection failed: an ICE restart found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
+| `53001` | `SignalingConnectionDisconnected` | Given with a call's `reconnecting`: its signalling connection was lost, or could not be reopened. The audio goes on meanwhile |
+| `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
 

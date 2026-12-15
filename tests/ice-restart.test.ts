@@ -147,7 +147,7 @@ describe('ICE restart', () => {
     expect(call.status()).toBe('closed');
   });
 
-  it('restarts an established call after the signalling socket reconnects', async () => {
+  it('is not what brings an established call back on a new signalling socket', async () => {
     const { registrar, transport, device, descriptionOptions } = makeRig();
     await device.register();
     const call = await device.connect({ params: { To: '+18005550123' } });
@@ -165,11 +165,7 @@ describe('ICE restart', () => {
       descriptionOptions.some(
         (options) => (options as { offerOptions?: RTCOfferOptions } | undefined)?.offerOptions?.iceRestart === true,
       ),
-    ).toBe(true);
-    expect(call.status()).toBe('reconnecting');
-
-    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
-    await flushMicrotasks();
+    ).toBe(false);
     expect(call.status()).toBe('open');
   });
 
@@ -219,25 +215,34 @@ describe('ICE restart', () => {
       rig.transport.reconnectNow();
       await flushMicrotasks(120);
     };
-    return { ...rig, call, sent, ice, events, dropSocket };
+    const failMedia = async (): Promise<void> => {
+      ice.setIceConnectionState('failed');
+      await flushMicrotasks(120);
+    };
+    return { ...rig, call, sent, ice, events, dropSocket, failMedia };
   }
 
   it('restarts nothing when the media never stopped, as  restarts nothing healthy', async () => {
-    const { call, events, ice, sent, dropSocket } = await openCall([200]);
+    const { call, events, ice, sent, dropSocket, descriptionOptions } = await openCall([200]);
     ice.setIceConnectionState('connected');
     await dropSocket();
 
-    // The socket came back and the media is connected: there is nothing
-    // to restart, and nothing to report.
-    expect(events).toEqual([]);
-    expect(sent.count).toBe(1);
+    // The platform is asked for the dialog once, with an ordinary offer.
+    expect(events).toEqual(['reconnecting', 'reconnected']);
+    expect(sent.count).toBe(2);
+    expect(
+      descriptionOptions.some(
+        (options) => (options as { offerOptions?: RTCOfferOptions } | undefined)?.offerOptions?.iceRestart === true,
+      ),
+    ).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent.count).toBe(2);
     expect(call.status()).toBe('open');
   });
 
   it('is tried again after a wait when both ends began one (491)', async () => {
-    const { call, events, sent, ice, dropSocket } = await openCall([491, 200]);
-    await dropSocket();
+    const { call, events, sent, ice, failMedia } = await openCall([491, 200]);
+    await failMedia();
     expect(sent.count).toBe(2);
     expect(call.status()).toBe('reconnecting');
 
@@ -254,8 +259,8 @@ describe('ICE restart', () => {
   });
 
   it('is not tried again when the far side\'s own restart restored the media first', async () => {
-    const { events, sent, ice, dropSocket } = await openCall([491, 200]);
-    await dropSocket();
+    const { events, sent, ice, failMedia } = await openCall([491, 200]);
+    await failMedia();
     ice.setIceConnectionState('checking');
     ice.setIceConnectionState('connected');
     await vi.advanceTimersByTimeAsync(10_000);
@@ -265,8 +270,16 @@ describe('ICE restart', () => {
   });
 
   it.each([488, 500])('that is refused (%i) does not end a call whose media returns', async (status) => {
-    const { call, events, ice, dropSocket } = await openCall([status]);
-    await dropSocket();
+    const { call, events, ice, registrar } = await openCall([status]);
+    const { sdhs } = registrar;
+    const getDescription = sdhs[0].getDescription.bind(sdhs[0]);
+    vi.spyOn(sdhs[0], 'getDescription').mockImplementationOnce((...args) => {
+      // The browser finds a way again while the offer is on the way.
+      ice.iceConnectionState = 'checking';
+      return getDescription(...args);
+    });
+    ice.setIceConnectionState('failed');
+    await flushMicrotasks(120);
     // The refused restart did the media no harm: when it connects, the
     // recovery is over, and the retry loop with it.
     ice.setIceConnectionState('connected');
@@ -285,15 +298,15 @@ describe('ICE restart', () => {
   });
 
   it.each([481, 408])('that finds the call gone from the platform (%i) ends it', async (status) => {
-    const { events, dropSocket } = await openCall([status]);
-    await dropSocket();
+    const { events, failMedia } = await openCall([status]);
+    await failMedia();
 
     expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.MediaConnectionFailed}`]);
   });
 
   it('that is not answered keeps the call while the retry budget lasts, and ends it after', async () => {
-    const { call, events, dropSocket } = await openCall(['silent']);
-    await dropSocket();
+    const { call, events, failMedia } = await openCall(['silent']);
+    await failMedia();
     await vi.advanceTimersByTimeAsync(15_000);
 
     // 's retry loop: the attempts go on, with backoff, until the
@@ -306,8 +319,8 @@ describe('ICE restart', () => {
   });
 
   it('is asked for by that offer alone, and not by the next one', async () => {
-    const { registrar, descriptionOptions, dropSocket } = await openCall([200]);
-    await dropSocket();
+    const { registrar, descriptionOptions, failMedia } = await openCall([200]);
+    await failMedia();
     descriptionOptions.length = 0;
     registrar.sendRemoteReInvite();
     await flushMicrotasks();
@@ -317,7 +330,7 @@ describe('ICE restart', () => {
   });
 
   it('has an offer that arrives while its own is being made answered 491', async () => {
-    const { registrar, sent, ice, dropSocket, call, events } = await openCall([200]);
+    const { registrar, sent, ice, failMedia, call, events } = await openCall([200]);
     const sdh = registrar.sdhs[0];
     const getDescription = sdh.getDescription.bind(sdh);
     let gathered = (): void => undefined;
@@ -326,7 +339,7 @@ describe('ICE restart', () => {
       return getDescription(...args);
     });
 
-    await dropSocket();
+    await failMedia();
     expect(sent.count).toBe(1);
     registrar.sendRemoteReInvite();
     await flushMicrotasks();
@@ -342,11 +355,11 @@ describe('ICE restart', () => {
   });
 
   it('takes back an offer that was refused, so that the next one can be made', async () => {
-    const { registrar, dropSocket } = await openCall([491]);
+    const { registrar, failMedia } = await openCall([491]);
     const connection = registrar.sdhs[0].peerConnection as unknown as Record<string, unknown>;
     const setLocalDescription = vi.fn(async () => undefined);
     Object.assign(connection, { signalingState: 'have-local-offer', setLocalDescription });
-    await dropSocket();
+    await failMedia();
 
     expect(setLocalDescription).toHaveBeenCalledWith({ type: 'rollback' });
   });
