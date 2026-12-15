@@ -42,15 +42,26 @@ class FakeAudio {
 function nameOf(element: FakeAudio): string {
   if (!element.url.startsWith('data:')) return element.url;
   const urls = [...new Set(elements.map(({ url }) => url).filter((url) => url.startsWith('data:')))];
-  return ['incoming', 'outgoing', 'disconnect'][urls.indexOf(element.url)];
+  return ['incoming', 'outgoing', 'disconnect'][urls.indexOf(element.url)] ?? 'digit';
 }
 
 let tones: number[][];
+let constructions: number;
+let resumptions: number;
+const contexts: FakeAudioContext[] = [];
 
 class FakeAudioContext {
-  state = 'running';
+  state: AudioContextState = 'suspended';
   currentTime = 0;
   destination = {};
+  constructor() {
+    constructions += 1;
+    contexts.push(this);
+  }
+  async resume(): Promise<void> {
+    resumptions += 1;
+    this.state = 'running';
+  }
   createGain() {
     tones.push([]);
     return { gain: { value: 1 }, connect: () => undefined, disconnect: () => undefined };
@@ -69,6 +80,11 @@ beforeEach(() => {
   heard = [];
   elements = [];
   tones = [];
+  constructions = 0;
+  resumptions = 0;
+  contexts.forEach((context) => {
+    context.state = 'suspended';
+  });
   refuse = undefined;
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('HTMLAudioElement', FakeAudio);
@@ -236,6 +252,72 @@ describe('a call that is placed', () => {
     await tick();
 
     expect(heard).toEqual(['play disconnect']);
+  });
+
+  it('plays a default digit through an audio element without touching AudioContext when disabled', async () => {
+    const { place, open } = await makeRig({ disableAudioContextSounds: true });
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+    const elementCount = elements.length;
+
+    call.sendDigits('1');
+    await tick();
+
+    expect(constructions).toBe(0);
+    expect(resumptions).toBe(0);
+    expect(tones).toEqual([]);
+    expect(elements).toHaveLength(elementCount + 1);
+    expect(elements.at(-1)!.url).toMatch(/^data:audio\/wav;base64,/);
+    expect(heard).toEqual(['play digit']);
+    expect(media.digits).toEqual(['1']);
+  });
+
+  it('still plays an application digit URL when AudioContext sounds are disabled', async () => {
+    const { place, open } = await makeRig({ disableAudioContextSounds: true, sounds: { dtmf1: '/one.mp3' } });
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+
+    call.sendDigits('1');
+    await tick();
+
+    expect(constructions).toBe(0);
+    expect(resumptions).toBe(0);
+    expect(tones).toEqual([]);
+    expect(heard).toEqual(['play /one.mp3']);
+    expect(media.digits).toEqual(['1']);
+  });
+
+  it('switches default digits between AudioContext and audio elements with updateOptions()', async () => {
+    const { device, place, open } = await makeRig();
+    const { call, media } = await place();
+    await open(media);
+
+    call.sendDigits('1');
+    expect(tones).toEqual([[1230, 720]]);
+    const constructed = constructions;
+
+    contexts.forEach((context) => {
+      context.state = 'suspended';
+    });
+    resumptions = 0;
+    heard.length = 0;
+    device.updateOptions({ disableAudioContextSounds: true });
+    call.sendDigits('2');
+    await tick();
+
+    expect(constructions).toBe(constructed);
+    expect(resumptions).toBe(0);
+    expect(tones).toEqual([[1230, 720]]);
+    expect(heard).toEqual(['play digit']);
+
+    device.updateOptions({ disableAudioContextSounds: false });
+    call.sendDigits('3');
+
+    expect(resumptions).toBe(1);
+    expect(tones).toEqual([[1230, 720], [1480, 720]]);
+    expect(media.digits).toEqual(['1', '2', '3']);
   });
 
   it('is told apart by digits at \'s pace, with its pauses', async () => {
