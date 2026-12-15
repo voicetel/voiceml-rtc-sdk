@@ -24,6 +24,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   - `error` (31005) comes before `unregistered`, and is raised only for a connection that broke, and not for one that the platform closed in good order or on which it fell silent.
   - A registration that is restored goes through `registering` before `registered`.
   - A connection that cannot be opened is 31005, and no longer 53000.
+- `register()` and `connect()` wait for a connection that cannot be opened, as 's do, and go on once the network is back. Each attempt raises `error` (31005) meanwhile. Before, they rejected after the first attempt. What the platform refuses still rejects them.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Added
