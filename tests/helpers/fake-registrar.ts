@@ -358,6 +358,8 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
 export interface RegistrarScript {
   /** Reject connect() while set. */
   connectError?: Error | undefined;
+  /** Hold the close event and disconnect resolution until this resolves. */
+  disconnectBarrier?: Promise<void> | undefined;
   /** Require digest auth challenge on REGISTER (default true). */
   challengeRegister: boolean;
   /** Require 407 proxy auth challenge on INVITE (default true). */
@@ -1003,6 +1005,7 @@ export class InMemorySipTransport implements SipTransportInterface {
 
     const wasConnected = this.stateValue === TransportState.Connected;
     this.transition(TransportState.Disconnecting);
+    await this.registrar.script.disconnectBarrier;
     this.transition(TransportState.Disconnected);
     if (wasConnected) {
       this.onDisconnect?.();

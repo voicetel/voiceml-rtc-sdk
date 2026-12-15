@@ -75,6 +75,8 @@ const CALL_RECONNECT_MAX_MS = 1_000;
 const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 10_000;
 /** How long destroy() waits for the registrar to let the registration go. */
 const UNREGISTER_DEADLINE_MS = 1_500;
+/** How long a restored page waits for its intentional old close before retrying. */
+const SUSPEND_CLOSE_TIMEOUT_MS = 1_000;
 const DEFAULT_DTMF_PAUSE_MS = 500;
 /** sip.js waits 5000 ms, which is the delay of every call where STUN is blocked. */
 const DEFAULT_ICE_GATHERING_TIMEOUT_MS = 2_000;
@@ -420,6 +422,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private contact: PushContact | undefined;
   private registerer: Registerer | undefined;
   private startPromise: Promise<void> | undefined;
+  /** The intentional close that every resume/open must wait for first. */
+  private closeBeforeResume: Promise<void> | undefined;
+  /** Cancel the bounded waits above when the transport is destroyed. */
+  private readonly closeWaiters = new Set<(error: VoiceMLError) => void>();
   /**
    * The socket-open generation: bumped when a suspension, an identity change
    * or a destroy invalidates an open in flight, so an obsolete open cannot
@@ -1174,7 +1180,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.abandonWaiters(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.'));
     this.reregisterQueued = false;
     this.clearReconnectTimer();
-    void this.userAgent?.transport.disconnect().catch(() => undefined);
+    // sip.js calls onDisconnect before resolving this promise. Waiting for it
+    // after resume keeps that intentional close from ending the new attempt.
+    // A socket still opening has no Connected -> Disconnected callback; its
+    // generation guard already owns it, and its close must not block resume.
+    const wasOpening = this.startPromise !== undefined;
+    const closing = this.userAgent?.transport.disconnect().catch(() => undefined);
+    this.closeBeforeResume = wasOpening ? undefined : closing;
   }
 
   resume(): boolean {
@@ -1209,7 +1221,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.clearReconnectTimer();
     this.detachBrowserListeners();
     this.abandonRegister?.(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
-    this.abandonWaiters(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
+    const closeError = voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+    this.cancelCloseWaits(closeError);
+    this.abandonWaiters(closeError);
 
     const reg = this.registerer;
     this.registerer = undefined;
@@ -1300,11 +1314,49 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     await call.startOutgoing(inviter);
   }
 
+  private cancelCloseWaits(error: VoiceMLError): void {
+    for (const fail of [...this.closeWaiters]) fail(error);
+  }
+
+  private waitForSuspendedClose(closing: Promise<void>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        this.closeWaiters.delete(fail);
+      };
+      const fail = (error: VoiceMLError): void => {
+        cleanup();
+        reject(error);
+      };
+      this.closeWaiters.add(fail);
+      const timer = setTimeout(() => {
+        fail(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page\'s old connection did not close.'));
+      }, SUSPEND_CLOSE_TIMEOUT_MS);
+      void closing.then(() => {
+        cleanup();
+        resolve();
+      });
+    });
+  }
+
+  // A cached page can be shown before its intentional close has finished. A
+  // rapid second hide can replace that close while we await the first.
+  private async settleSuspendedClose(): Promise<void> {
+    while (this.closeBeforeResume) {
+      const closing = this.closeBeforeResume;
+      await this.waitForSuspendedClose(closing);
+      if (this.closeBeforeResume === closing) {
+        this.closeBeforeResume = undefined;
+      }
+    }
+  }
+
   private async ensureConnected(): Promise<void> {
     if (this.destroyed) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
+    await this.settleSuspendedClose();
     const sip = this.sip ?? (await loadSipModule());
     this.sip = sip;
 
@@ -1811,6 +1863,19 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private onTransportDisconnect(error: Error | undefined, broken: boolean): void {
+    if (this.closeBeforeResume) {
+      // The intentional close can finish after pageshow has set suspended back
+      // to false. It still belongs to the cached page, not the registration
+      // being restored, so close out its old state without a public event.
+      this.socketFault = undefined;
+      this.liveness.stop();
+      this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
+      this.registered = false;
+      this.restoring = false;
+      this.closeBeforeResume = undefined;
+      return;
+    }
+
     // The give-up reason, if any, was read into `error` by the caller: a
     // later, unrelated disconnect must not report it again.
     this.socketFault = undefined;
