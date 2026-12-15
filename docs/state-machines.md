@@ -140,13 +140,13 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
 | `pending` | remote cancel | `closed` | `cancel` | — |
 | `connecting` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | — |
-| `ringing` | remote ringing | unchanged | `ringing(true)` if early media begins, otherwise none | raised again for early media only once |
+| `ringing` | remote ringing | unchanged | `ringing(hasEarlyMedia)` | every notification is raised, including a later change in early media |
 | `open` / `reconnecting` / `closed` | remote ringing | unchanged | none | ignored |
 | `connecting` / `ringing` | media opens | `open` | `accept(call)` | emitted only on first open |
 | `connecting` / `ringing` / `open` / `reconnecting` | `disconnect()` | `closed` | `disconnect(call)` | — |
 | `connecting` / `ringing` / `open` / `reconnecting` | remote hangup | `closed` | optional `error(err)`, then `disconnect(call)` | — |
-| `connecting` / `ringing` / `open` / `reconnecting` | media lost for good (`53405`) | `closed` | `disconnect(call)`, `error(err)` | — |
-| `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | ignored outside `open` |
+| `connecting` / `ringing` / `open` / `reconnecting` | media lost for good (`31003`, `53405`) | `closed` | `disconnect(call)`, `error(err)` | — |
+| `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | plain ICE disconnection without low-bytes evidence stays `open`; ignored outside `open` |
 | `reconnecting` | media restored (`reconnected`) | `open` | `reconnected` | does not re-emit `accept` |
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
 | any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | returns `void`; throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
