@@ -236,7 +236,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * included — it rejects with InvalidStateError, as 's does. With
    * nothing chosen it is a no-op.
    */
-  unsetInputDevice(): Promise<void> {
+  async unsetInputDevice(): Promise<void> {
+    this.assertNotDestroyed();
     return this.inTurn(async () => {
       if (!this.input) {
         return;
@@ -275,6 +276,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   private async constrain(constraints: MediaTrackConstraints | null): Promise<void> {
+    this.assertNotDestroyed();
     if (this.input && this.selectedStream) {
       const previous = this.constraints;
       this.constraints = constraints;
@@ -364,7 +366,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   private assertNotDestroyed(): void {
     if (this.destroyed) {
-      throw new InvalidStateError('Cannot set input device after the AudioHelper has been destroyed.');
+      throw new InvalidStateError('Cannot change the input device after the AudioHelper has been destroyed.');
     }
   }
 
@@ -524,6 +526,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.stopPollingVolume();
     const held = this.selectedStream;
     this.selectedStream = null;
+    // The choice goes along with the stream it held: a destroyed helper
+    // reports nothing chosen, and no later call reaches into the transport.
+    this.input = null;
+    this.constraints = null;
     if (held) {
       stop(held);
     }
