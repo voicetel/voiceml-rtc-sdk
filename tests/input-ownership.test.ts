@@ -2,8 +2,10 @@
 // delayed acquisition, replacement, closure and a pending replaceTrack.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionDescriptionHandler } from 'sip.js';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
+import { InitialInput } from '../src/sip/initial-input.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, SAMPLE_ANSWER_SDP, SAMPLE_OFFER_SDP } from './helpers/fake-registrar.js';
 import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
@@ -365,5 +367,62 @@ describe('initial input ownership', () => {
     expect(selected.stopped).toBe(false);
     expect(device.audio!.inputDevice?.deviceId).toBe('headset');
     expect(events).toEqual([]);
+  });
+});
+
+// The hand-off gap is driven through InitialInput directly: with a held
+// selection the initial acquisition clones without a getUserMedia a test
+// could hold, so between the ticketed result and sip.js's setLocalMediaStream
+// continuation there is no test-visible suspension — no device-level
+// interleaving reaches the gap deterministically.
+describe('a failed superseding selection inside the hand-off gap', () => {
+  it('reopens the held selection, not a fresh acquisition', async () => {
+    const acquisitions: string[] = [];
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => {
+          acquisitions.push('fresh');
+          return new Stream(new Track('fresh')) as unknown as MediaStream;
+        },
+      },
+    });
+
+    // What the guarded wrapper's refresh awaits: the selection that
+    // superseded the ticketed result, and failed.
+    const failed = Promise.reject(new DOMException('denied', 'NotAllowedError'));
+    failed.catch(() => undefined);
+
+    const applied: MediaStream[] = [];
+    const guarded = {
+      setLocalMediaStream: async (stream: MediaStream): Promise<void> => {
+        applied.push(stream);
+      },
+    };
+    const handler = guarded as unknown as SessionDescriptionHandler;
+
+    const input = new InitialInput({
+      ended: () => false,
+      constraints: () => ({ audio: true }),
+      pendingSelection: () => failed,
+    });
+    const held = new Stream(new Track('held'));
+    input.guard(handler);
+
+    const acquired = await input.acquire({ audio: true }, handler, () => held as unknown as MediaStream);
+    expect(applied).toEqual([]);
+
+    // The selection supersedes the ticketed result and fails before sip.js's
+    // continuation hands it over: the refresh stops it and reopens what the
+    // application holds.
+    input.supersede();
+    await guarded.setLocalMediaStream(acquired);
+
+    // The stale result is stopped, the held stream itself is not, and the
+    // hand-off got a clone of the held one: nothing was acquired afresh.
+    expect((acquired.getTracks()[0] as unknown as Track).stopped).toBe(true);
+    expect(held.getTracks()[0].stopped).toBe(false);
+    expect(acquisitions).toEqual([]);
+    expect(applied).toHaveLength(1);
+    expect((applied[0].getTracks()[0] as unknown as Track).source).toBe('held-c');
   });
 });
