@@ -28,12 +28,19 @@ export class OutputDeviceCollection {
    * is only warned about.
    */
   delete(device: MediaDeviceInfo): boolean {
-    const wasPresent = this.active.delete(device);
+    // A device is found by its stable id, not its object: `available` is
+    // replaced on every refresh, so the object an application holds may not
+    // be the one the collection was given.
+    const existing = [...this.active].find((each) => each.deviceId === device.deviceId);
+    if (!existing) {
+      return false;
+    }
+    this.active.delete(existing);
 
     // Without a way to choose a speaker there is nothing to route, and a
     // rejection nobody could catch.
     if (!this.isSupported) {
-      return wasPresent;
+      return true;
     }
 
     const fallback = this.available.get('default') ?? this.available.values().next().value;
@@ -48,7 +55,7 @@ export class OutputDeviceCollection {
         this.warn(`Unable to update audio output devices. ${String(reason)}`);
       });
 
-    return wasPresent;
+    return true;
   }
 
   /**
@@ -71,7 +78,10 @@ export class OutputDeviceCollection {
       return Promise.reject(new NotSupportedError('This browser does not support audio output selection'));
     }
 
-    const deviceIds = Array.isArray(deviceIdOrIds) ? deviceIdOrIds : [deviceIdOrIds];
+    // One element per device: duplicate ids are dropped before the change is
+    // made, so the transport and the set keep a single copy of each.
+    const rawIds = Array.isArray(deviceIdOrIds) ? deviceIdOrIds : [deviceIdOrIds];
+    const deviceIds = [...new Set(rawIds)];
     if (deviceIds.length === 0) {
       return Promise.reject(new InvalidArgumentError('Must specify at least one device to set'));
     }
