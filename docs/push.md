@@ -23,8 +23,10 @@ logout, disable native delivery and destroy the device.
 
 The SDK waits up to five seconds for the initial push registration before
 continuing the SIP connection. A late token refreshes the Contact of an
-already registered device. Verify wake with a real adapter before relying
-on mobile push.
+already registered device. `scripts/push-wake/android` is a small Android
+application with an adapter for Firebase, and the "Live push wake" workflow
+ends its process and has the platform wake it for a call. Verify the wake
+with your own adapter, too.
 
 **Turn the SDK's ringtone off in such an application**, with
 `device.audio?.incoming(false)`: the system rings, and both would play at once.
