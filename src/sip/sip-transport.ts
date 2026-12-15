@@ -415,6 +415,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private contact: PushContact | undefined;
   private registerer: Registerer | undefined;
   private startPromise: Promise<void> | undefined;
+  /**
+   * The socket-open generation: bumped when a suspension, an identity change
+   * or a destroy invalidates an open in flight, so an obsolete open cannot
+   * report a fault or clear the promise a newer one owns.
+   */
+  private socketGeneration = 0;
+  /** The generation the current startPromise belongs to. */
+  private startGeneration = 0;
   private registerPromise: Promise<void> | undefined;
   private reregisterQueued = false;
   /** How many calls of register() await the REGISTER under way: each reports its failure. */
@@ -663,6 +671,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.userAgent = undefined;
     this.registerer = undefined;
     this.contact = undefined;
+    this.socketGeneration += 1;
     this.startPromise = undefined;
     // Keep the queued dialog terminations (BYE/CANCEL/486) so the old
     // identity's dialogs are ended; they are owed by the agent being given
@@ -1128,6 +1137,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.log.debug('The page may be cached: closing the connection');
     this.suspended = true;
+    // The close that follows ends any open in flight: it is the page's own
+    // act, not a fault, and must not clear a newer open's promise.
+    this.socketGeneration += 1;
     this.restoring = false;
     this.abandonWaiters(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.'));
     this.reregisterQueued = false;
@@ -1172,6 +1184,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const { userAgent: ua, contact } = this;
     this.userAgent = undefined;
     this.contact = undefined;
+    this.socketGeneration += 1;
     this.startPromise = undefined;
     if (ua && leaveBinding) {
       if (reg) {
@@ -1343,29 +1356,51 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private async openSocket(sip: SipModule, ua: UserAgent): Promise<void> {
-    if (!this.startPromise) {
-      // start() connects only a user agent that is not started yet. On one
-      // whose socket dropped, or whose first connection failed, it returns
-      // without connecting, and reconnect() is what opens the socket.
-      const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
-      this.log.debug(`Connecting to ${this.server}`);
-      this.startPromise = opening
-        .then(() => {
-          this.log.debug('Connected');
-          if (ua === this.userAgent && !this.suspended) {
-            this.emit('connected');
-          }
-        })
-        .catch((error: unknown) => {
-          this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
-          throw this.unopened;
-        })
-        .finally(() => {
-          this.startPromise = undefined;
-        });
+    // A suspension or an identity change can replace an open that is in
+    // flight. Loop until the open we awaited is still the current one, so an
+    // obsolete open neither fails this call nor hides a newer one. While the
+    // page is cached no socket is to be opened at all.
+    while (!this.destroyed) {
+      if (this.suspended) {
+        throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.');
+      }
+      if (!this.startPromise || this.startGeneration !== this.socketGeneration) {
+        // start() connects only a user agent that is not started yet. On one
+        // whose socket dropped, or whose first connection failed, it returns
+        // without connecting, and reconnect() is what opens the socket.
+        const generation = this.socketGeneration;
+        this.startGeneration = generation;
+        const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
+        this.log.debug(`Connecting to ${this.server}`);
+        this.startPromise = opening
+          .then(() => {
+            this.log.debug('Connected');
+            if (generation === this.socketGeneration && ua === this.userAgent && !this.suspended) {
+              this.emit('connected');
+            }
+          })
+          .catch((error: unknown) => {
+            if (generation === this.socketGeneration) {
+              this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+              throw this.unopened;
+            }
+            // An open a suspension or an identity change closed: no fault to
+            // report, and nothing of a newer open's to clear.
+          })
+          .finally(() => {
+            if (generation === this.socketGeneration) {
+              this.startPromise = undefined;
+            }
+          });
+      }
+
+      const generation = this.startGeneration;
+      await this.startPromise;
+      if (generation === this.socketGeneration) {
+        break;
+      }
     }
 
-    await this.startPromise;
     if (!ua.isConnected()) {
       return;
     }
