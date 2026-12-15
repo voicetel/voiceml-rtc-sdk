@@ -6,6 +6,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `warning-cleared` for a quality warning now carries `null` as its second argument, exactly as 's does, and `warning` and `warning-cleared` for `ice-connectivity-lost` carry the name alone — no second argument that is `undefined` — as 's do. The argument lists of the two events are 's, event for event.
 - `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
 - `connect()` awaits initial input, signalling and INVITE setup. An early failure rejects without exposing a Call; a second connect cannot start meanwhile. Once the Call is returned, later progress and failures still use its events, including responses that arrive immediately after the INVITE.
