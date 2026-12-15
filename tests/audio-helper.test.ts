@@ -253,6 +253,34 @@ describe('AudioHelper', () => {
     expect(useOutput).toHaveBeenLastCalledWith(['default']);
   });
 
+  it('takes a repeated speaker id once, to the transport and in the set', async () => {
+    const { helper, useOutput, plug } = await makeRig();
+    await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
+
+    await helper.speakerDevices.set(['desk', 'desk']);
+
+    expect(useOutput).toHaveBeenLastCalledWith(['desk']);
+    expect([...helper.speakerDevices.get()]).toEqual([DESK]);
+  });
+
+  it('takes a speaker out by its id after a refresh handed back fresh objects', async () => {
+    const { helper, useOutput, plug } = await makeRig();
+    await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
+    await helper.speakerDevices.set(['speaker', 'desk']);
+
+    // A refresh replaces the MediaDeviceInfo objects with fresh ones carrying
+    // the same ids; the object an application holds is no longer the one the
+    // collection was given.
+    await plug([MIC, HEADSET, device('audiooutput', 'speaker'), device('audiooutput', 'desk'), CAMERA]);
+    const freshDesk = helper.availableOutputDevices.get('desk')!;
+    expect(freshDesk).not.toBe(DESK);
+
+    expect(helper.speakerDevices.delete(freshDesk)).toBe(true);
+    expect([...helper.speakerDevices.get()].map((each) => each.deviceId)).toEqual(['speaker']);
+    await settled();
+    expect(useOutput).toHaveBeenLastCalledWith(['speaker']);
+  });
+
   it('keeps the ringtone collection to itself: nothing of the SDK plays on it', async () => {
     const { helper, useOutput, plug } = await makeRig();
     await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);

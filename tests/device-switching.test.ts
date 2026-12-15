@@ -47,17 +47,30 @@ interface Speaker {
   paused: boolean;
 }
 
+interface Deferred {
+  promise: Promise<void>;
+  resolve(): void;
+}
+
+function deferred(): Deferred {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((yes) => (resolve = yes));
+  return { promise, resolve };
+}
+
 let transport: SipTransport;
 let microphones: Microphone[];
 let speakers: Speaker[];
 let opened: Track[];
 let refuseOpening: string | undefined;
+let sinkGates: Map<string, Deferred>;
 
 beforeEach(() => {
   microphones = [];
   speakers = [];
   opened = [];
   refuseOpening = undefined;
+  sinkGates = new Map();
   vi.stubGlobal('navigator', {
     mediaDevices: {
       getUserMedia: async ({ audio }: { audio: MediaTrackConstraints | true }) => {
@@ -81,6 +94,9 @@ beforeEach(() => {
           speaker.paused = true;
         },
         setSinkId: async (id: string) => {
+          if (sinkGates.has(id)) {
+            await sinkGates.get(id)!.promise;
+          }
           if (speaker.refuse === id) {
             throw new DOMException('gone', 'NotFoundError');
           }
@@ -259,5 +275,29 @@ describe('changing the speaker', () => {
 
     call.disconnect();
     await vi.waitFor(() => expect(speakers.map(({ paused }) => paused)).toEqual([true, true]));
+  });
+
+  it('does not resurrect an extra speaker removed while its sink was being chosen', async () => {
+    await openCalls(1);
+    const gate = deferred();
+    sinkGates.set('shelf', gate);
+
+    // The shelf element's setSinkId is held; before it can resolve, the set
+    // is taken back to the one device.
+    const add = transport.useOutputs(['desk', 'shelf']);
+    await flushMicrotasks();
+    const remove = transport.useOutputs(['desk']);
+    await flushMicrotasks();
+
+    gate.resolve();
+    await expect(add).resolves.toBeUndefined();
+    await expect(remove).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    // Only the primary element and the one abandoned shelf element were made:
+    // the shelf element never joined the call, and was closed.
+    expect(speakers).toHaveLength(2);
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'shelf']);
+    expect(speakers.map(({ paused }) => paused)).toEqual([false, true]);
   });
 });
