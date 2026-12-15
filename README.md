@@ -302,16 +302,19 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 
 ### What differs
 
+These differences are intended. [Approved differences](docs/rtc-parity.md#approved-differences) gives the reasons for those that a migration is most likely to meet.
+
 |  | This SDK |
 | --- | --- |
+| `call.status()` says `open` as soon as a lost signalling connection is back, though the media is still lost | It says `reconnecting` until both are back: nobody can hear anything before that. `reconnecting` and `reconnected` are raised as by 's |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
-| `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used |
+| `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 
 ### What is absent
 
-From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error.
+From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [Approved differences](docs/rtc-parity.md#approved-differences).
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
