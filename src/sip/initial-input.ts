@@ -103,7 +103,12 @@ export class InitialInput {
     }
   }
 
-  /** Stop a result a selection superseded, and reopen the old choice only if that selection failed. */
+  /**
+   * Stop a result a selection superseded, and reopen the old choice only if
+   * that selection failed. The reopen keeps the held selection: a failed
+   * supersede leaves it in force, so what the call gets is a clone of it,
+   * not a fresh acquisition under the last constraints.
+   */
   private async refresh(stream: MediaStream, handler: MediaHandler): Promise<MediaStream | undefined> {
     const ticket = this.tickets.get(stream);
     if (ticket === undefined || ticket === this.generation) {
@@ -115,7 +120,7 @@ export class InitialInput {
     if (this.obsolete()) {
       return undefined;
     }
-    return this.acquire(this.options.constraints() ?? { audio: true, video: false }, handler);
+    return this.acquire(this.options.constraints() ?? { audio: true, video: false }, handler, this.held);
   }
 
   /**
