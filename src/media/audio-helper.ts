@@ -430,7 +430,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * The chosen microphone was taken out: what it held is let go, and the
    * default device or the first one there is takes its place, acquired at
-   * once — the fallback 's `_removeLostInput` makes.
+   * once — the fallback 's `_removeLostInput` makes. A selection that
+   * was already in flight when the device went out and committed meanwhile
+   * supersedes the loss: neither the clearing nor the fallback touches it.
    */
   private async dropLostInput(): Promise<void> {
     const previous = this.selectedStream;
@@ -441,6 +443,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       stop(previous);
     }
     await this.inTurn(async () => {
+      // A selection queued before the loss commits first and names a device
+      // that is there: the lost one is already replaced, and clearing would
+      // discard the choice the application just made successfully.
+      if (this.input !== null) {
+        return;
+      }
       const constraints = this.constraintsFor(null, this.constraints);
       if (this.sink.clearInput) {
         await this.sink.clearInput(constraints);
@@ -449,6 +457,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
     }).catch(() => undefined);
 
+    // The same question again once the turn is through: a selection that
+    // committed while it ran stays in force, and a fallback decided against
+    // the state from before it would silently override it.
+    if (this.input !== null) {
+      return;
+    }
     const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
     if (fallback) {
       //  kicks the fallback selection off without waiting for it: the
@@ -473,18 +487,30 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
     // A getUserMedia in the very execution context of the devicechange event
     // fails silently, 's SDK found: the reacquisition goes in a
-    // macrotask of its own.
+    // macrotask of its own. What to do is decided in the turn itself, not
+    // when the macrotask fires: a selection in flight while the devices
+    // changed commits first, and a reacquisition decided against the state
+    // from before it would clobber the supplier it just established.
     setTimeout(() => {
       if (this.destroyed) {
         return;
       }
-      if (this.selectedStream && this.input !== null && this.input.deviceId === 'default') {
-        void this.inTurn(() => this.select('default', true)).catch(() => undefined);
-        return;
-      }
-      const device = this.input !== null && this.input.deviceId === 'default' ? this.input : null;
-      const constraints = this.constraintsFor(device, this.constraints);
-      void this.inTurn(() => this.sink.useInput(constraints)).catch(() => undefined);
+      void this.inTurn(async () => {
+        if (this.destroyed) {
+          return;
+        }
+        if (onDefault) {
+          if (this.selectedStream && this.input !== null && this.input.deviceId === 'default') {
+            await this.select('default', true);
+          }
+          return;
+        }
+        // The implicit default: only while nothing is chosen. A selection
+        // that committed meanwhile has acquired afresh already.
+        if (this.input === null) {
+          await this.sink.useInput(this.constraintsFor(null, this.constraints));
+        }
+      }).catch(() => undefined);
     }, 0);
   }
 

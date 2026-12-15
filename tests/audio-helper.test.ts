@@ -465,6 +465,91 @@ describe('AudioHelper with a sink that holds streams', () => {
     expect(helper.inputStream).toBe(streams[1]);
   });
 
+  it('does not clobber the lost-input fallback with a stale default reacquisition', async () => {
+    const { helper, getUserMedia, useInput, useInputStream, clearInput, streams, plug, setBusy } =
+      await makeRig(true, true, [MIC, HEADSET, DEFAULT, SPEAKER, CAMERA]);
+    await helper.setInputDevice('headset');
+    setBusy(true);
+
+    // The fallback acquisition of the lost input is slow, as a real
+    // getUserMedia is; the reacquisition macrotask of the busy implicit
+    // default fires while it is still in flight and queues behind it.
+    let release!: (stream: HeldStream) => void;
+    getUserMedia.mockImplementationOnce(() => new Promise<HeldStream>((resolve) => (release = resolve)));
+
+    await plug([MIC, DEFAULT, SPEAKER, CAMERA]);
+
+    const fallback = heldStream('stream-fallback');
+    release(fallback);
+    await vi.waitFor(() => expect(helper.inputDevice).toBe(DEFAULT));
+    await settled();
+
+    // The fallback's supplier survives: no fresh capture is issued over it
+    // afterwards, and what the helper holds is the fallback's stream.
+    expect(useInput).not.toHaveBeenCalled();
+    expect(clearInput).toHaveBeenCalledTimes(1);
+    expect(useInputStream).toHaveBeenCalledTimes(2);
+    expect(helper.inputStream).toBe(fallback);
+    expect(streams[0].getTracks()[0].stopped).toBe(true);
+    expect(fallback.getTracks()[0].stopped).toBe(false);
+  });
+
+  it('keeps a selection that committed while the chosen microphone was lost', async () => {
+    const { helper, getUserMedia, useInput, useInputStream, clearInput, plug } =
+      await makeRig(true, true, [MIC, HEADSET, SPEAKER, CAMERA]);
+    await helper.setInputDevice('headset');
+
+    // A selection to another microphone is in flight — its acquisition slow,
+    // as a real one is — when the chosen microphone is taken out.
+    let release!: (stream: HeldStream) => void;
+    getUserMedia.mockImplementationOnce(() => new Promise<HeldStream>((resolve) => (release = resolve)));
+    const selecting = helper.setInputDevice('mic');
+    await settled();
+
+    await plug([MIC, SPEAKER, CAMERA]);
+
+    const micStream = heldStream('stream-mic');
+    release(micStream);
+    await selecting;
+    await settled();
+
+    // The application's selection resolved, so it stands: nothing clears its
+    // supplier afterwards, and no fallback selects over it.
+    expect(helper.inputDevice).toBe(MIC);
+    expect(helper.inputStream).toBe(micStream);
+    expect(clearInput).not.toHaveBeenCalled();
+    expect(useInput).not.toHaveBeenCalled();
+    expect(useInputStream).toHaveBeenCalledTimes(2);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(micStream.getTracks()[0].stopped).toBe(false);
+  });
+
+  it('does not override a committed selection with the default fallback', async () => {
+    const { helper, getUserMedia, useInputStream, plug } =
+      await makeRig(true, true, [MIC, HEADSET, DEFAULT, SPEAKER, CAMERA]);
+    await helper.setInputDevice('headset');
+
+    let release!: (stream: HeldStream) => void;
+    getUserMedia.mockImplementationOnce(() => new Promise<HeldStream>((resolve) => (release = resolve)));
+    const selecting = helper.setInputDevice('mic');
+    await settled();
+
+    await plug([MIC, DEFAULT, SPEAKER, CAMERA]);
+
+    const micStream = heldStream('stream-mic');
+    release(micStream);
+    await selecting;
+    await settled();
+
+    // The default fallback was justified only against the state from before
+    // the selection committed: the app's resolved choice is what stays.
+    expect(helper.inputDevice).toBe(MIC);
+    expect(helper.inputStream).toBe(micStream);
+    expect(micStream.getTracks()[0].stopped).toBe(false);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(useInputStream).toHaveBeenCalledTimes(2);
+  });
+
   it('reacquires the chosen default on a device change, so its tracks are never stale', async () => {
     const { helper, getUserMedia, useInputStream, streams, plug } = await makeRig(true, true);
     await plug([MIC, HEADSET, DEFAULT, SPEAKER, CAMERA]);
