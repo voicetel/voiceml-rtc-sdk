@@ -660,7 +660,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private createAudio(): AudioHelper | null {
     const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
     const { transport } = this;
-    if (typeof devices?.enumerateDevices !== 'function' || !transport.useInput || !transport.useOutput) {
+    if (
+      typeof devices?.enumerateDevices !== 'function' || !transport.useInput ||
+      (!transport.useOutput && !transport.useOutputs)
+    ) {
       return null;
     }
 
@@ -669,6 +672,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
       {
         useInput: (constraints) => transport.useInput!(constraints),
         useOutput: (deviceIds) => {
+          if (transport.useOutputs) {
+            return transport.useOutputs(deviceIds);
+          }
           if (deviceIds.length === 0) {
             // Nothing left to play on: back to the browser's default.
             return transport.useOutput!('');
@@ -677,9 +683,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
             return transport.useOutput!(deviceIds[0]);
           }
 
-          return Promise.reject(
-            new NotSupportedError('This transport plays on one speaker at a time.'),
-          );
+          return Promise.reject(new NotSupportedError('This transport plays on one speaker at a time.'));
         },
         useInputStream: transport.useInputStream
           ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)

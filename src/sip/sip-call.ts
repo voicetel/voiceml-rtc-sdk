@@ -25,7 +25,7 @@ import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError, requireMembers } from './auth.js';
 import { InitialInput } from './initial-input.js';
-import { startPlayback } from './playback.js';
+import { PlaybackError, startPlayback } from './playback.js';
 
 const SIP_STATE = {
   Initial: 'Initial',
@@ -113,8 +113,8 @@ export interface SipCallMediaConfig {
   readonly sdhOptions: () => SessionDescriptionHandlerOptions;
   /** Settles when the input selection in progress is over, successfully or not. */
   readonly pendingSelection?: () => Promise<void>;
-  /** The speaker to play on. An empty string is the default one. */
-  readonly outputDeviceId: () => string;
+  /** The speakers to play on, all of them at once. An empty list is the default one. */
+  readonly outputDeviceIds: () => readonly string[];
   readonly dtmfPauseMs: number;
 }
 
@@ -424,6 +424,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private playbackAllowed = false;
   private audioElement: HTMLAudioElement | undefined;
   private stopPlayback: (() => void) | undefined;
+  /** The extra elements playing the call on the speakers beyond the first. */
+  private readonly extraOutputs = new Map<string, { element: HTMLAudioElement; stop: () => void }>();
+  /** The speakers this call's elements are set to. */
+  private outputIds: readonly string[] = [];
+  /** The media the elements play: what an extra element is given too. */
+  private remoteStream: MediaStream | undefined;
 
   private constructor(
     outgoing: boolean,
@@ -1347,22 +1353,37 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private wireAudio(remote: MediaStream | undefined): void {
-    const mayPlay = !this.outgoing || this.playbackAllowed;
-    if (!mayPlay || !remote || remote.getAudioTracks().length === 0 || this.audioElement ||
-        typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    const stream = this.wireableStream(remote);
+    if (!stream) {
       return;
     }
 
     const el = document.createElement('audio');
-    const deviceId = this.mediaConfig.outputDeviceId();
+    const deviceIds = this.mediaConfig.outputDeviceIds();
+    const deviceId = deviceIds[0] ?? '';
     el.autoplay = !deviceId;
-    el.srcObject = remote;
+    el.srcObject = stream;
     this.audioElement = el;
+    this.remoteStream = stream;
+    this.outputIds = [...deviceIds];
     //  reports the element before asking it to play.
     this.emit('audio', el);
     if (this.audioElement === el && !this.hasEnded()) {
       this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
+      for (const extra of deviceIds.slice(1)) {
+        this.wireExtra(extra);
+      }
     }
+  }
+
+  /** The stream to play, where the call may play one on an element now. */
+  private wireableStream(remote: MediaStream | undefined): MediaStream | null {
+    const mayPlay = !this.outgoing || this.playbackAllowed;
+    if (!mayPlay || !remote || remote.getAudioTracks().length === 0 || this.audioElement ||
+        typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    return remote;
   }
 
   private cleanupIceListener(): void {
@@ -1459,17 +1480,141 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     };
   }
 
-  /** Plays this call on a device. */
-  async useOutput(deviceId: string): Promise<void> {
-    if (this.audioElement && typeof this.audioElement.setSinkId === 'function') {
-      try {
-        await this.audioElement.setSinkId(deviceId);
-      } catch (error) {
-        if (!this.hasEnded()) {
-          throw error;
-        }
+  /**
+   * Plays this call on these devices from now on, all of them at once: the
+   * first on the element the call has, the rest on an element each of their
+   * own. When one cannot be had, the call goes back to what it had and the
+   * failure stands.
+   */
+  async useOutputs(deviceIds: readonly string[]): Promise<void> {
+    const ids = [...deviceIds];
+    const el = this.audioElement;
+    if (!el || typeof el.setSinkId !== 'function') {
+      // There is no element of its own (yet): a later element starts with
+      // the choice.
+      this.outputIds = ids;
+      return;
+    }
+
+    const previous = [...this.outputIds];
+    const changed = { added: [] as string[], removed: [] as string[] };
+    try {
+      await this.applyOutputs(el, ids, previous, changed);
+      this.outputIds = ids;
+    } catch (error) {
+      await this.restoreOutputs(el, previous, changed);
+      if (!this.hasEnded()) {
+        throw error;
       }
     }
+  }
+
+  /**
+   * Routes the call's elements to these devices, as 's peer connection
+   * diffs them: a device that stays keeps its element untouched. What it
+   * made and took out is recorded in `changed`, for the way back.
+   */
+  private async applyOutputs(
+    el: HTMLAudioElement,
+    ids: string[],
+    previous: string[],
+    changed: { added: string[]; removed: string[] },
+  ): Promise<void> {
+    if ((previous[0] ?? '') !== (ids[0] ?? '')) {
+      await el.setSinkId(ids[0] ?? '');
+    }
+    const wanted = ids.slice(1);
+    for (const deviceId of [...this.extraOutputs.keys()]) {
+      if (!wanted.includes(deviceId)) {
+        this.removeExtra(deviceId);
+        changed.removed.push(deviceId);
+      }
+    }
+    for (const deviceId of wanted) {
+      if (!this.extraOutputs.has(deviceId)) {
+        await this.addExtra(deviceId);
+        changed.added.push(deviceId);
+      }
+    }
+  }
+
+  private async restoreOutputs(
+    el: HTMLAudioElement,
+    previous: string[],
+    changed: { added: string[]; removed: string[] },
+  ): Promise<void> {
+    for (const deviceId of changed.added) {
+      this.removeExtra(deviceId);
+    }
+    for (const deviceId of changed.removed) {
+      this.wireExtra(deviceId);
+    }
+    try {
+      await el.setSinkId(previous[0] ?? '');
+    } catch {
+      // The speaker the call was on is gone too: there is nothing to go
+      // back to.
+    }
+    this.outputIds = previous;
+  }
+
+  // A speaker beyond the first gets an element of its own playing the same
+  // media: how 's calls split their audio over several devices.
+  private async addExtra(deviceId: string): Promise<void> {
+    const remote = this.remoteStream;
+    if (!remote || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      throw new PlaybackError('There is no media to play on another device.', null);
+    }
+
+    const element = document.createElement('audio');
+    element.srcObject = remote;
+    try {
+      if (typeof element.setSinkId === 'function') {
+        await element.setSinkId(deviceId);
+      }
+    } catch (error) {
+      element.srcObject = null;
+      throw error;
+    }
+
+    // The call may have ended while the device was being chosen: its
+    // cleanup has run already, and nothing may be left behind it.
+    if (this.hasEnded()) {
+      element.srcObject = null;
+      return;
+    }
+
+    const entry = { element, stop: (): void => undefined };
+    this.extraOutputs.set(deviceId, entry);
+    //  reports the element before asking it to play.
+    this.emit('audio', element);
+    if (this.extraOutputs.get(deviceId) === entry && !this.hasEnded()) {
+      entry.stop = startPlayback(element, '', (error) => this.emit('error', error));
+    }
+  }
+
+  // On the first wiring of the call a speaker that cannot be had is an
+  // event, not a rejection: there is no one waiting for it.
+  private wireExtra(deviceId: string): void {
+    void this.addExtra(deviceId).catch((error: unknown) => {
+      this.removeExtra(deviceId);
+      if (!this.hasEnded()) {
+        this.emit('error', new PlaybackError('Could not select the audio output.', error));
+      }
+    });
+  }
+
+  private removeExtra(deviceId: string): void {
+    const entry = this.extraOutputs.get(deviceId);
+    if (!entry) {
+      return;
+    }
+    this.extraOutputs.delete(deviceId);
+    entry.stop();
+    if (typeof entry.element.pause === 'function') {
+      entry.element.pause();
+    }
+    entry.element.srcObject = null;
   }
 
   private hasEnded(): boolean {
@@ -1497,6 +1642,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.cleanupIceListener();
     this.stopPlayback?.();
     this.stopPlayback = undefined;
+    for (const deviceId of [...this.extraOutputs.keys()]) {
+      this.removeExtra(deviceId);
+    }
+    this.remoteStream = undefined;
     if (this.audioElement) {
       if (typeof this.audioElement.pause === 'function') {
         this.audioElement.pause();
