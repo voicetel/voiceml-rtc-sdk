@@ -899,7 +899,11 @@ describe('Call state machine on the wire', () => {
       const events = recordCall(call);
       const ice = registrar.sdhs[0].fakePeerConnection;
 
-      ice.setIceConnectionState('disconnected');
+      // A failure, not a plain disconnection:  enters `reconnecting`
+      // only when a restart actually begins, and a disconnection begins
+      // one only with the low-bytes evidence, which this rig has no
+      // statistics to bring.
+      ice.setIceConnectionState('failed');
       expect(call.status()).toBe('reconnecting');
       expect(events).toEqual([`reconnecting:${ErrorCode.MediaConnectionFailed}`]);
 
@@ -912,7 +916,7 @@ describe('Call state machine on the wire', () => {
       const { device, registrar } = track(makeRig());
       const call = await openOutgoing(device);
       const events = recordCall(call);
-      registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
+      registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
       expect(call.status()).toBe('reconnecting');
 
       call.disconnect();

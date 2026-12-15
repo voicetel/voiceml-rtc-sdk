@@ -57,8 +57,10 @@ async function open(flatStats: boolean) {
   const invites = () => registrar.received.filter(m => !m.isResponse && m.method === 'INVITE').length;
   const before = invites();
   const warnings: string[] = [];
+  const cleared: string[] = [];
   call.on('warning', (name: string) => warnings.push(name));
-  return { call, pc, warnings, restarts: () => invites() - before };
+  call.on('warning-cleared', (name: string) => cleared.push(name));
+  return { call, pc, warnings, cleared, restarts: () => invites() - before };
 }
 
 let cleanup: (() => void) | undefined;
@@ -71,23 +73,26 @@ afterEach(() => {
 
 describe('ICE disconnected, and the evidence that restarts it', () => {
   it('warns and waits without evidence: the media may still be flowing, as  waits', async () => {
-    const { call, pc, warnings, restarts } = await open(false);
+    const { call, pc, warnings, cleared, restarts } = await open(false);
     // Past the monitor's warm-up, with the byte counters moving.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(warnings).not.toContain('network-quality-low-bytes-received');
 
     pc.setIceConnectionState('disconnected');
-    expect(call.status()).toBe('reconnecting');
+    //  emits `reconnecting` only when a restart actually begins:
+    // without the low-bytes evidence the call stays open.
+    expect(call.status()).toBe('open');
     expect(warnings).toContain('ice-connectivity-lost');
 
     // The old grace period is gone: without the low-bytes evidence there is
     // no restart, however long the disconnection lasts.
     await vi.advanceTimersByTimeAsync(15_000);
     expect(restarts()).toBe(0);
+    expect(call.status()).toBe('open');
 
     pc.setIceConnectionState('connected');
     expect(call.status()).toBe('open');
-    expect(warnings).toContain('ice-connectivity-lost');
+    expect(cleared).toContain('ice-connectivity-lost');
   });
 
   it('restarts at once when a low-bytes warning is already in force, as  restarts', async () => {
@@ -105,15 +110,20 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
   it('restarts when the evidence arrives during the disconnection, as  restarts on LowBytes', async () => {
     const { call, pc, restarts } = await open(true);
     pc.setIceConnectionState('disconnected');
-    expect(call.status()).toBe('reconnecting');
+    // No evidence yet: the call stays open, as 's stays.
+    expect(call.status()).toBe('open');
 
     // Not yet: the warm-up has not passed and no sample has been judged.
     await vi.advanceTimersByTimeAsync(4_000);
     expect(restarts()).toBe(0);
+    expect(call.status()).toBe('open');
 
-    // The low-bytes warning arrives, and with it the restart.
+    // The low-bytes warning arrives, and with it the restart — and only
+    // now the reconnecting state, which  enters when the restart
+    // actually begins.
     await vi.advanceTimersByTimeAsync(6_000);
     expect(restarts()).toBe(1);
+    expect(call.status()).toBe('reconnecting');
   });
 
   it('ends a sustained outage when the retry budget runs out, with ’s code 31003', async () => {
