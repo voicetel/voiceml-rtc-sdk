@@ -223,7 +223,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * automatically; `unsetInputDevice` releases it. Rejects when there is no
    * such device, or when it cannot be opened, and the one in use stays.
    */
-  setInputDevice(deviceId: string): Promise<void> {
+  async setInputDevice(deviceId: string): Promise<void> {
+    this.assertNotDestroyed();
     return this.inTurn(() => this.select(deviceId, false));
   }
 
@@ -293,11 +294,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * already holds.
    */
   private async select(deviceId: string, force: boolean): Promise<void> {
+    this.assertNotDestroyed();
     if (typeof deviceId !== 'string' || deviceId === '') {
       throw new InvalidArgumentError('Must specify the device to set');
     }
 
     const device = await this.find(this.availableInputDevices, deviceId);
+    this.assertNotDestroyed();
     const sameDevice = this.input !== null && this.input.deviceId === deviceId;
     if (typeof this.sink.useInputStream === 'function') {
       if (!sameDevice || !this.selectedStream || force) {
@@ -312,13 +315,24 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** Opens the chosen microphone, hands the calls clones of it, and holds it. */
   private async acquireHeld(device: MediaDeviceInfo): Promise<void> {
+    this.assertNotDestroyed();
     const constraints = this.constraintsFor(device, this.constraints);
     // The acquisition itself is handed to the sink, not its result: a call
     // that starts while it runs waits for the selection instead of opening
     // a microphone of its own that is stale the moment this one lands.
-    const acquisition = this.media.getUserMedia({
-      audio: Object.keys(constraints).length > 0 ? constraints : true,
-    });
+    // Its result is gated too: after destroy, neither the sink nor this
+    // helper can retain it, and every track it opened is closed at once.
+    const acquisition = this.media
+      .getUserMedia({
+        audio: Object.keys(constraints).length > 0 ? constraints : true,
+      })
+      .then((stream) => {
+        if (this.destroyed) {
+          stop(stream);
+        }
+        this.assertNotDestroyed();
+        return stream;
+      });
     // A sink that never looks at the acquisition must not turn its failure
     // into an unhandled rejection.
     acquisition.catch(() => undefined);
@@ -333,12 +347,22 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
 
     const stream = await acquisition;
+    if (this.destroyed) {
+      stop(stream);
+    }
+    this.assertNotDestroyed();
     const previous = this.selectedStream;
     this.selectedStream = stream;
     this.input = device;
     this.maybeStartPollingVolume();
     if (previous && previous !== stream && !sharesTrack(previous, stream)) {
       stop(previous);
+    }
+  }
+
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new InvalidStateError('Cannot set input device after the AudioHelper has been destroyed.');
     }
   }
 
