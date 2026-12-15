@@ -1397,33 +1397,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.');
       }
       if (!this.startPromise || this.startGeneration !== this.socketGeneration) {
-        // start() connects only a user agent that is not started yet. On one
-        // whose socket dropped, or whose first connection failed, it returns
-        // without connecting, and reconnect() is what opens the socket.
-        const generation = this.socketGeneration;
-        this.startGeneration = generation;
-        const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
-        this.log.debug(`Connecting to ${this.server}`);
-        this.startPromise = opening
-          .then(() => {
-            this.log.debug('Connected');
-            if (generation === this.socketGeneration && ua === this.userAgent && !this.suspended) {
-              this.emit('connected');
-            }
-          })
-          .catch((error: unknown) => {
-            if (generation === this.socketGeneration) {
-              this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
-              throw this.unopened;
-            }
-            // An open a suspension or an identity change closed: no fault to
-            // report, and nothing of a newer open's to clear.
-          })
-          .finally(() => {
-            if (generation === this.socketGeneration) {
-              this.startPromise = undefined;
-            }
-          });
+        if (!this.installOpen(sip, ua)) {
+          return;
+        }
       }
 
       const generation = this.startGeneration;
@@ -1444,6 +1420,50 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     for (const call of [...this.calls]) {
       call.signallingReopened();
     }
+  }
+
+  /**
+   * Opens this agent's socket as the current open, and says whether it did:
+   * false when the agent was retired while an earlier open was in flight
+   * and no replacement was installed. An identity change that needs a
+   * socket opens one itself; restarting the retired agent here would leak
+   * a socket no bookkeeping reaches any more — destroy() stops only the
+   * current agent's.
+   */
+  private installOpen(sip: SipModule, ua: UserAgent): boolean {
+    if (ua !== this.userAgent) {
+      return false;
+    }
+
+    // start() connects only a user agent that is not started yet. On one
+    // whose socket dropped, or whose first connection failed, it returns
+    // without connecting, and reconnect() is what opens the socket.
+    const generation = this.socketGeneration;
+    this.startGeneration = generation;
+    const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
+    this.log.debug(`Connecting to ${this.server}`);
+    this.startPromise = opening
+      .then(() => {
+        this.log.debug('Connected');
+        if (generation === this.socketGeneration && ua === this.userAgent && !this.suspended) {
+          this.emit('connected');
+        }
+      })
+      .catch((error: unknown) => {
+        if (generation === this.socketGeneration) {
+          this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+          throw this.unopened;
+        }
+        // An open a suspension or an identity change closed: no fault to
+        // report, and nothing of a newer open's to clear.
+      })
+      .finally(() => {
+        if (generation === this.socketGeneration) {
+          this.startPromise = undefined;
+        }
+      });
+
+    return true;
   }
 
   // The edge answers an OPTIONS before it looks at who sent it. Any answer
