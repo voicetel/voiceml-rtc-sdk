@@ -31,6 +31,9 @@ interface StatsEntry {
   kind?: string;
   codecId?: string;
   mimeType?: string;
+  ssrc?: number;
+  localId?: string;
+  remoteId?: string;
   jitter?: number;
   packetsLost?: number;
   packetsReceived?: number;
@@ -86,7 +89,7 @@ export async function readStats(connection: RTCPeerConnection): Promise<MediaSta
     packetsSent: count(outbound, 'packetsSent'),
     packetsLost: count(inbound, 'packetsLost'),
     jitter: jitterOf(inbound),
-    rtt: roundTrip(report, entries),
+    rtt: roundTrip(report, entries, outbound),
     codecName: codecOf(report, outbound, inbound),
     ...addressesOf(report, entries),
   };
@@ -115,8 +118,31 @@ function codecOf(report: ReadonlyMap<string, StatsEntry>, outbound: StatsEntry |
 
 // The round trip the far side's RTCP reports measured, or else the one ICE
 // measured on the pair of addresses in use.
-function roundTrip(report: ReadonlyMap<string, StatsEntry>, entries: StatsEntry[]): number | undefined {
-  const remote = entries.find((entry) => entry.type === 'remote-inbound-rtp' && entry.roundTripTime);
+function roundTrip(
+  report: ReadonlyMap<string, StatsEntry>,
+  entries: StatsEntry[],
+  outbound: StatsEntry | undefined,
+): number | undefined {
+  const remotes = entries.filter(
+    (entry) => entry.type === 'remote-inbound-rtp' && (entry.kind === undefined || entry.kind === 'audio'),
+  );
+  // Remote-inbound entries describe an outbound stream. After renegotiation,
+  // prefer the one associated with the current outbound RTP entry, by its
+  // explicit IDs or SSRC. Without an association, the newest timestamp wins;
+  // a tie goes to the later entry, as it does for the RTP counters above.
+  const associated = remotes.filter(
+    (entry) =>
+      entry.id === outbound?.remoteId ||
+      (entry.localId !== undefined && entry.localId === outbound?.id) ||
+      (outbound?.ssrc !== undefined && entry.ssrc === outbound.ssrc),
+  );
+  const remote = (associated.length > 0 ? associated : remotes).reduce<StatsEntry | undefined>(
+    (newest, entry) => (newest === undefined || entry.timestamp >= newest.timestamp ? entry : newest),
+    undefined,
+  );
+  // Select the entry before reading its RTT: a stale entry must not supply a
+  // value when the current one has none, so the caller can carry forward the
+  // last current value or use the selected ICE pair instead.
   if (remote?.roundTripTime) {
     return remote.roundTripTime * SECOND;
   }
