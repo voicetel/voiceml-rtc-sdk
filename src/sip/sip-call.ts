@@ -17,7 +17,7 @@ import type {
   SessionDescriptionHandlerOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ClientRejectionError, ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
+import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
@@ -509,7 +509,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /** Acquires the first microphone under this call's ownership. */
   acquireInitialMedia(constraints: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
-    return this.initialInput.acquire(constraints, handler);
+    //  maps every failure of the initial acquisition itself, and
+    // only of it: a permission name — or the legacy code 31208 — to
+    // 31401, and anything else the microphone refused with to 31402,
+    // keeping the browser's error as the original. A failure that arrives
+    // after the call has closed never gets here: InitialInput swallows it.
+    return this.initialInput.acquire(constraints, handler).catch((error: unknown) => {
+      throw asCaptureError(error);
+    });
   }
 
   get codec(): Codec | undefined {
