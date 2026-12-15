@@ -418,6 +418,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Counts the sockets lost: an offer sent on one gets no answer on another. */
   private signallingLosses = 0;
   private signallingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The deadlines watching the requests the platform has not answered. */
+  private answerDeadlines = new Set<ReturnType<typeof setTimeout>>();
   /** Whether an offer of ours is unanswered. A dialog has one at a time. */
   private offerPending = false;
   private iceRestartPending = false;
@@ -623,7 +625,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     let failed = false;
     const onHeard = (): void => {
       heard = true;
-      clearTimeout(deadline);
+      this.forgetAnswer(deadline);
     };
     try {
       await inviter.invite({
@@ -1253,6 +1255,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   disconnect(): void {
     this.locallyEnded = true;
+    // A call ended here has nothing left to wait for and nothing to recover:
+    // its answer deadlines and its glare recovery must not fire later. A
+    // termination queued while signalling is down untracks the call without
+    // emitClosed, so no later release() comes to clear them.
+    this.cancelAnswerDeadlines();
+    clearTimeout(this.signallingTimer);
     this.cleanupMediaHandlers();
     if (!this.session) {
       this.pendingDisconnect = true;
@@ -1269,10 +1277,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    */
   release(): void {
     this.onTerminated = undefined;
+    this.onUnanswered = undefined;
     this.discardEvents();
     if (!this.hasEnded()) {
       this.disconnect();
     }
+    // Also for a call that has ended: the unsent-termination path skips
+    // emitClosed, and its deadlines and glare recovery outlive it.
+    this.cancelAnswerDeadlines();
+    clearTimeout(this.signallingTimer);
     this.cleanupMediaHandlers();
     this.session?.sessionDescriptionHandler?.close();
     this.removeAllListeners();
@@ -1385,11 +1398,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       const deadline = this.expectAnswer(reject);
       send({
         onAccept: () => {
-          clearTimeout(deadline);
+          this.forgetAnswer(deadline);
           resolve();
         },
         onReject: (response) => {
-          clearTimeout(deadline);
+          this.forgetAnswer(deadline);
           reject(
             mapSipResponseError(
               response.message.statusCode ?? 500,
@@ -1399,19 +1412,44 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           );
         },
       }).catch((error: unknown) => {
-        clearTimeout(deadline);
+        this.forgetAnswer(deadline);
         reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
       });
     });
   }
 
   private expectAnswer(fail: (error: VoiceMLError) => void): ReturnType<typeof setTimeout> {
-    return setTimeout(() => {
+    const deadline = setTimeout(() => {
+      this.answerDeadlines.delete(deadline);
       this.onUnanswered?.();
       fail(
         voiceMLError(ErrorCode.SignalingConnectionError, `The platform did not answer within ${ANSWER_TIMEOUT_MS / 1000} seconds.`),
       );
     }, ANSWER_TIMEOUT_MS);
+    this.answerDeadlines.add(deadline);
+    return deadline;
+  }
+
+  // A deadline that settled is forgotten. A cancelled one leaves the promise
+  // inside request() pending, which nothing surfaces: the public layer keeps
+  // a send's promise inside the SDK, and a closed call has no completion to
+  // report.
+  private forgetAnswer(deadline: ReturnType<typeof setTimeout> | undefined): void {
+    if (deadline === undefined) {
+      return;
+    }
+    clearTimeout(deadline);
+    this.answerDeadlines.delete(deadline);
+  }
+
+  // An ended call's deadlines must not fire: onUnanswered asks the transport
+  // for a liveness check, which sends the platform a question for a call
+  // that is gone.
+  private cancelAnswerDeadlines(): void {
+    for (const deadline of this.answerDeadlines) {
+      clearTimeout(deadline);
+    }
+    this.answerDeadlines.clear();
   }
 
   getLocalStream(): MediaStream | undefined {
@@ -1957,6 +1995,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.clearIceRestart();
+    this.cancelAnswerDeadlines();
     clearTimeout(this.signallingTimer);
     this.monitor.stop();
     this.closedEmitted = true;
