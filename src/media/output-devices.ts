@@ -141,10 +141,20 @@ export class OutputDeviceCollection {
       [...this.active.values()].map((device) =>
         // Chrome M72 needs the element to have started loading before a
         // sink is chosen for it (chromium issue 930876), as 's SDK
-        // found: the sink is set once the media can play.
-        new Promise<HTMLAudioElement>((resolve) => {
+        // found: the sink is set once the media can play. A URL that never
+        // becomes playable — a dead application-given one — fails the test
+        // instead of hanging it: the load error rejects, and the built-in
+        // tone cannot produce one.
+        new Promise<HTMLAudioElement>((resolve, reject) => {
           const element = new Audio(soundUrl);
-          element.oncanplay = () => resolve(element);
+          element.oncanplay = () => {
+            element.onerror = null;
+            resolve(element);
+          };
+          element.onerror = () => {
+            element.oncanplay = null;
+            reject(new InvalidStateError(`The test sound could not be loaded: ${soundUrl}`));
+          };
         }).then(async (element) => {
           await element.setSinkId(device.deviceId);
           await element.play();
