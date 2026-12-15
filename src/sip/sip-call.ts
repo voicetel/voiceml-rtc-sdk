@@ -1796,6 +1796,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.pendingExtras.get(deviceId) === version) {
         this.pendingExtras.delete(deviceId);
       }
+      // Nothing may be left behind: a created element is paused and detached,
+      // also when choosing its sink is what failed.
+      if (typeof element.pause === 'function') {
+        element.pause();
+      }
       element.srcObject = null;
       throw error;
     }

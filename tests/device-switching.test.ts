@@ -370,4 +370,50 @@ describe('changing the speaker', () => {
 
     expect(speakers.map(({ device }) => device)).toEqual(['headset', 'headset']);
   });
+
+  it('takes back a call wired during a speaker change that fails', async () => {
+    await openCalls(1);
+    await transport.useOutput('desk');
+    const gate = deferred();
+    sinkGates.set('shelf', gate);
+
+    // The first call's shelf element is held choosing its sink; before it
+    // resolves, a second call is accepted and wired on the published —
+    // refused-to-be — selection: its own shelf element is not held, because
+    // the gate is one-shot.
+    const change = transport.useOutputs(['desk', 'shelf']);
+    await flushMicrotasks();
+
+    const [second] = await openCalls(1);
+    await flushMicrotasks();
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', '', 'desk', 'shelf']);
+
+    // The rollback must be the last the wired call sees of the change: no
+    // element is reported for a device taken back, and no error of its own.
+    const late: string[] = [];
+    second.on('audio', () => late.push('audio'));
+    second.on('error', () => late.push('error'));
+
+    // The held element fails: the change is refused, and the rollback must
+    // reach the second call too, not only those the change started with.
+    speakers[1].refuse = 'shelf';
+    gate.resolve();
+    await expect(change).rejects.toMatchObject({
+      code: ErrorCode.MediaConnectionFailed,
+      name: 'PlaybackError',
+      originalError: { name: 'NotFoundError' },
+    });
+    await flushMicrotasks();
+
+    // Both calls play on the previous selection: the second call's shelf
+    // element is closed, and no element plays on a device of the refused set.
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', '', 'desk', 'shelf']);
+    expect(speakers.map(({ paused }) => paused)).toEqual([false, true, false, true]);
+    expect(late).toEqual([]);
+
+    // And a later call is wired on the previous selection again.
+    await openCalls(1);
+    await flushMicrotasks();
+    expect(speakers[4].device).toBe('desk');
+  });
 });
