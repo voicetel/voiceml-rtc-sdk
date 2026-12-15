@@ -41,6 +41,8 @@ import { DEFAULT_CODEC_PREFERENCES, createCodecModifier, limitAverageBitrate } f
 import { supportIceRestart } from './ice-restart.js';
 import { Liveness } from './liveness.js';
 import { PlaybackError } from './playback.js';
+import { EndpointEvents } from '../endpoint-events.js';
+import { decodeToken } from '../token.js';
 import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
@@ -178,6 +180,18 @@ export interface SipTransportOptions {
 
   /** Pause duration for `w` in sendDigits(), in milliseconds. Defaults to 500. */
   dtmfPauseMs?: number | undefined;
+
+  /** Application name included in EndpointEvents publisher metadata. */
+  appName?: string | undefined;
+
+  /** Application version included in EndpointEvents publisher metadata. */
+  appVersion?: string | undefined;
+
+  /**
+   * Explicit custom HTTPS EndpointEvents URL. Hosted VoiceML metadata is
+   * restricted to voiceml.voicetel.com; when set, setup metadata cannot replace it.
+   */
+  endpointEventsUrl?: string | undefined;
 
   /** SIP User-Agent header value. */
   userAgentString?: string | undefined;
@@ -458,6 +472,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private suspended = false;
   private destroyed = false;
   private readonly liveness: Liveness;
+  private readonly events: EndpointEvents;
   /** Why this transport closed the socket itself. */
   private socketFault: Error | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -496,6 +511,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       ask: () => this.askPlatform(),
       silent: () => this.giveUpSocket(),
     });
+    this.events = new EndpointEvents(
+      () => this.token,
+      this.log.named('EndpointEvents'),
+      Date.now,
+      options.endpointEventsUrl,
+      { appName: options.appName, appVersion: options.appVersion },
+    );
     if (options.push) {
       this.pushController = new PushWakeController({
         adapter: options.push,
@@ -516,6 +538,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   setLogger(logger: Logger): void {
     this.log = logger.named('SipTransport');
     this.sipLog = logger.named('sip.js');
+    this.events.setLogger(logger.named('EndpointEvents'));
   }
 
   /** The identity of the credentials in use: not yet that of a token that waits for a call to end. */
@@ -615,6 +638,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * signalling. Calls in progress keep what they were made with, as 's.
    */
   updateOptions(options: TransportUpdateOptions): void {
+    this.events.setMetadata(options);
     if (options.codecPreferences !== undefined) {
       this.codecModifier = createCodecModifier(options.codecPreferences, this.codecs);
     }
@@ -650,6 +674,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const next = this.resolveCredentials(token, this.defaultDomain);
+    // Invalidate old-principal feedback immediately, even when an established
+    // call or REGISTER makes the signalling identity change wait.
+    this.clearEventsForPrincipalChange(current, next, token);
     this.waitingToken = undefined;
     if (next.identity === current.identity && next.domain === current.domain) {
       const resume = this.registrationPolicy.paused;
@@ -659,6 +686,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.waitingToken = token;
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
+    }
+  }
+
+  private clearEventsForPrincipalChange(current: SipCredentials, next: SipCredentials, token: string): void {
+    // Custom resolvers may omit account. Use the raw JWT claims when possible;
+    // if ownership is still unknowable, clearing is safer than sending an old
+    // account's buffered event with a new token.
+    const currentAccount = current.account ?? decodeToken(this.token)?.sub;
+    const nextAccount = next.account ?? decodeToken(token)?.sub;
+    if (next.identity !== current.identity || !currentAccount || !nextAccount || nextAccount !== currentAccount) {
+      this.events.clear();
     }
   }
 
@@ -718,6 +756,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.clearReconnectTimer();
     this.reconnectDelayMs = this.reconnectMinMs;
     this.adoptToken(token, next);
+    this.events.clear();
     this.retireUserAgent(ua, registerer, contact);
 
     this.registrationEnded();
@@ -961,12 +1000,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private mediaConfig(): SipCallMediaConfig {
+    let generation = this.events.currentGeneration;
+    const metadata = this.events.metadataSnapshot();
     return {
       codecModifier: this.codecModifier,
       sdhOptions: () => this.sdhOptions(),
       pendingSelection: () => this.inputChange,
       outputDeviceIds: () => this.outputDeviceIds,
       dtmfPauseMs: this.dtmfPauseMs,
+      beginDiscovery: () => {
+        generation = this.events.currentGeneration;
+      },
+      discoverEvents: (url) => {
+        if (generation === this.events.currentGeneration) this.events.setEndpoint(url);
+      },
+      postFeedback: (score, issue, direction, call) => this.events.postFeedback(score, issue, direction, call, metadata),
     };
   }
 
@@ -1241,6 +1289,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       void this.shutDown(ua, reg, contact);
     }
 
+    this.events.destroy();
     this.removeAllListeners();
   }
 
@@ -1300,6 +1349,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const extraHeaders = encodeParamHeaders(params);
+    if (call.outboundConnectionId) {
+      extraHeaders.push(`X-VoiceML-Outbound-Connection-Id: ${call.outboundConnectionId}`);
+    }
     const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
       extraHeaders,
       sessionDescriptionHandlerModifiers: [this.codecModifier],
@@ -1780,6 +1832,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const ready = isWaiting(reg) ? settled(reg) : undefined;
       const send = (): Promise<unknown> => {
         const credential = this.token;
+        const discoveryGeneration = this.events.currentGeneration;
         this.registrationPolicy.check(credential);
         clearRegistererAuthHeaders(reg);
         reg.stateChange.addListener(onChange);
@@ -1789,11 +1842,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         unanswered = setTimeout(() => this.liveness.check(), REGISTER_ANSWER_MS);
         return reg.register({
           requestDelegate: {
-            onAccept: () => {
+            onAccept: (response) => {
               clearRegistererAuthHeaders(reg);
-              // An answer to an exchange given up since is no news.
+              // An answer to an exchange given up since is no news, including
+              // any endpoint metadata it carries.
               if (reg !== this.registerer) {
                 return;
+              }
+              const endpoint = response.message.getHeader('X-VoiceML-Endpoint-Events');
+              if (endpoint && discoveryGeneration === this.events.currentGeneration) {
+                this.events.setEndpoint(endpoint);
               }
               accepted();
             },

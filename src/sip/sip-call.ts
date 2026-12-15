@@ -20,8 +20,9 @@ import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
-import type { AcceptOptions, CallMessage, CallerInfo, Codec } from '../types.js';
+import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
+import { outboundConnectionId } from '../sid.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError, requireMembers } from './auth.js';
 import { InitialInput } from './initial-input.js';
@@ -116,6 +117,12 @@ export interface SipCallMediaConfig {
   /** The speakers to play on, all of them at once. An empty list is the default one. */
   readonly outputDeviceIds: () => readonly string[];
   readonly dtmfPauseMs: number;
+  /** Rebinds discovery to the principal in force when the INVITE actually starts. */
+  readonly beginDiscovery?: () => void;
+  /** Learns the EndpointEvents URL from authenticated call setup metadata. */
+  readonly discoverEvents?: (url: string) => void;
+  /** Publishes feedback with this call's metadata. */
+  readonly postFeedback?: (score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection, call: SipTransportCall) => Promise<void>;
 }
 
 /** A microphone that was opened for a call and is not in use yet. */
@@ -202,6 +209,7 @@ const CALL_SID_HEADER = 'X-Twilio-CallSid';
 const ACCOUNT_SID_HEADER = 'X-Twilio-AccountSid';
 const VERSTAT_HEADER = 'X-Twilio-VerStat';
 const CLIENT_FROM_HEADER = 'X-VoiceML-From';
+const ENDPOINT_EVENTS_HEADER = 'X-VoiceML-Endpoint-Events';
 
 /**
  * Without a public client identity, an all-digit SIP user looks like a number.
@@ -353,6 +361,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   readonly parameters: Record<string, string>;
   readonly customParameters: Map<string, string>;
   readonly callerInfo: CallerInfo | null;
+  /** Temporary client-minted correlation while a call has no CallSid. */
+  readonly outboundConnectionId: string;
 
   /** Internal transport bookkeeping; invoked when the SIP session is over. */
   onTerminated: (() => void) | undefined;
@@ -475,6 +485,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     super();
     this.wanted = wanted;
     this.outgoing = outgoing;
+    this.outboundConnectionId = outboundConnectionId();
     this.parameters = parameters;
     this.customParameters = customParameters;
     this.clientTarget = outgoing && /^client:.+/i.test(customParameters.get('To') ?? '');
@@ -531,6 +542,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       mediaConfig,
     );
     call.codecValue = extractPrimaryCodec(invitation.body);
+    const events = readHeader(invitation.request, ENDPOINT_EVENTS_HEADER);
+    if (events) mediaConfig.discoverEvents?.(events);
     call.attachSession(invitation);
     return call;
   }
@@ -606,6 +619,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     this.sdhOptions = this.captureOptions();
+    this.mediaConfig.beginDiscovery?.();
     this.heldEvents = [];
     this.attachSession(inviter);
     this.setupPending = true;
@@ -631,6 +645,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             if (status === 180 || status === 183) {
               rang = true;
               readCallHeaders(response.message, this.parameters);
+              const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
+              if (events) this.mediaConfig.discoverEvents?.(events);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
               this.emit('ringing', hasEarlyMedia);
               this.playbackAllowed = true;
@@ -642,6 +658,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onAccept: (response) => {
             onHeard();
             readCallHeaders(response.message, this.parameters);
+            const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
+            if (events) this.mediaConfig.discoverEvents?.(events);
             const negotiated = extractPrimaryCodec(response.message.body);
             if (negotiated) {
               this.codecValue = negotiated;
@@ -1361,6 +1379,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         requestDelegate,
       }),
     );
+  }
+
+  async postFeedback(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection): Promise<void> {
+    await this.mediaConfig.postFeedback?.(score, issue, direction, this);
   }
 
   // Sends a request in the dialog, and settles with its answer. sip.js would

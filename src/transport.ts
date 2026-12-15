@@ -16,7 +16,7 @@ import type { VoiceMLError } from './errors.js';
 import type { Logger } from './logger.js';
 import type { PushNotification } from './push/types.js';
 import type { PushWakeEvents } from './push/wake-controller.js';
-import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+import type { AcceptOptions, CallDirection, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, WarningData } from './types.js';
 
 /**
  * The events of a transport.
@@ -49,6 +49,8 @@ export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | '
  * 's Device options that concern the call's media and signalling.
  */
 export interface TransportUpdateOptions {
+  appName?: string | undefined;
+  appVersion?: string | undefined;
   codecPreferences?: readonly string[] | undefined;
   maxAverageBitrate?: number | undefined;
   maxCallSignalingTimeoutMs?: number | undefined;
@@ -223,6 +225,9 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   /** The parameters the platform sent with the call: From, CallSid, To, and the rest. */
   readonly parameters: Record<string, string>;
 
+  /** The client-minted temporary outbound connection ID, before a CallSid exists. */
+  readonly outboundConnectionId?: string | undefined;
+
   /** The parameters the application attached to the call. */
   readonly customParameters: ReadonlyMap<string, string>;
 
@@ -259,6 +264,13 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
    * voiceEventSid the Call gave it, which the platform is to quote back.
    */
   sendMessage(message: CallMessage): Promise<void>;
+
+  /**
+   * Publishes user feedback, including after the call is over. Null score means
+   * the user declined. Resolves after the first attempt or buffering; transport
+   * failures are logged by the transport, not rejected into the application.
+   */
+  postFeedback?(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection): Promise<void>;
 
   /** The audio this device captures, once there is any. */
   getLocalStream(): MediaStream | undefined;

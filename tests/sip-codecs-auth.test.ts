@@ -83,6 +83,7 @@ describe('SIP token credentials and digest authentication', () => {
     const token = tokenExpiringAt(2_000_000_000, 'alice');
     expect(resolveTokenCredentials(token, 'example.vml.voice.tel')).toEqual({
       identity: 'alice',
+      account: 'AC11111111111111111111111111111111',
       domain: 'example.vml.voice.tel',
       token,
     });

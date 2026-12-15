@@ -53,6 +53,18 @@ export type DeviceState = (typeof DeviceState)[keyof typeof DeviceState];
  */
 export type Codec = string;
 
+/** The score a user gives a call, as 's FeedbackScore values. */
+export type FeedbackScore = 1 | 2 | 3 | 4 | 5;
+
+/** The primary issue a user reports, as 's FeedbackIssue values. */
+export type FeedbackIssue = 'one-way-audio' | 'choppy-audio' | 'dropped-call' | 'audio-latency' | 'noisy-call' | 'echo';
+
+/** Runtime numeric-enum member names  also accepts as feedback scores. */
+export type FeedbackScoreName = 'One' | 'Two' | 'Three' | 'Four' | 'Five';
+
+/** The numeric score or, at runtime, its numeric-enum member name. */
+export type FeedbackScoreInput = FeedbackScore | FeedbackScoreName;
+
 /**
  * A message exchanged with the application during a call, in either
  * direction. `voiceEventSid` identifies the message; the SDK fills it in
