@@ -155,20 +155,22 @@ class Sound {
   }
 }
 
+type DigitName = Exclude<SoundName, BuiltIn>;
+
 /** The pairs 's SDK plays: close to a telephone's, and not mistaken for one when a microphone hears them. */
-const DIGIT_TONES: Record<string, readonly [number, number]> = {
-  0: [1360, 960],
-  1: [1230, 720],
-  2: [1360, 720],
-  3: [1480, 720],
-  4: [1230, 790],
-  5: [1360, 790],
-  6: [1480, 790],
-  7: [1230, 870],
-  8: [1360, 870],
-  9: [1480, 870],
-  '#': [1480, 960],
-  '*': [1230, 960],
+const DIGIT_TONES: Record<DigitName, readonly [number, number]> = {
+  dtmf0: [1360, 960],
+  dtmf1: [1230, 720],
+  dtmf2: [1360, 720],
+  dtmf3: [1480, 720],
+  dtmf4: [1230, 790],
+  dtmf5: [1360, 790],
+  dtmf6: [1480, 790],
+  dtmf7: [1230, 870],
+  dtmf8: [1360, 870],
+  dtmf9: [1480, 870],
+  dtmfh: [1480, 960],
+  dtmfs: [1230, 960],
 };
 const DIGIT_GAP_MS = 200;
 const PAUSE_MS = 500;
@@ -183,6 +185,8 @@ export function sharedAudioContext(): AudioContext | undefined {
   return shared;
 }
 
+const digitName = (digit: string): DigitName => `dtmf${{ '*': 's', '#': 'h' }[digit] ?? digit}` as DigitName;
+
 function playDigitTone(digit: string): void {
   const context = sharedAudioContext();
   if (!context) {
@@ -194,7 +198,7 @@ function playDigitTone(digit: string): void {
   const gain = context.createGain();
   gain.gain.value = 0.1;
   gain.connect(context.destination);
-  DIGIT_TONES[digit].forEach((frequency, index) => {
+  DIGIT_TONES[digitName(digit)].forEach((frequency, index) => {
     const oscillator = context.createOscillator();
     oscillator.frequency.value = frequency;
     oscillator.connect(gain);
@@ -206,17 +210,17 @@ function playDigitTone(digit: string): void {
   });
 }
 
-const digitName = (digit: string): SoundName => `dtmf${{ '*': 's', '#': 'h' }[digit] ?? digit}` as SoundName;
-
 /** The sounds of a device. Where the browser plays no audio, it plays none. */
 export class Sounds {
   private sounds = new Map<SoundName, Sound>();
+  private readonly defaultDigits = new Map<DigitName, Sound>();
   private ringtoneDevices: readonly string[] = [];
   private speakers: readonly string[] = [];
 
   constructor(
     private readonly warn: Warn,
     urls: SoundUrls = {},
+    private disableAudioContextSounds = false,
   ) {
     this.use(urls);
   }
@@ -225,6 +229,8 @@ export class Sounds {
   use(urls: SoundUrls): void {
     this.sounds.forEach((sound) => sound.stop());
     this.sounds = new Map();
+    this.defaultDigits.forEach((sound) => sound.stop());
+    this.defaultDigits.clear();
     if (typeof Audio === 'undefined') {
       return;
     }
@@ -243,6 +249,15 @@ export class Sounds {
       }
     }
     this.route();
+  }
+
+  /** Chooses audio elements or AudioContext for digits without an application URL. */
+  setAudioContextDisabled(disabled: boolean): void {
+    this.disableAudioContextSounds = disabled;
+    if (!disabled) {
+      this.defaultDigits.forEach((sound) => sound.stop());
+      this.defaultDigits.clear();
+    }
   }
 
   play(name: BuiltIn): void {
@@ -275,16 +290,35 @@ export class Sounds {
   }
 
   private playDigit(digit: string): void {
-    const own = this.sounds.get(digitName(digit));
+    const name = digitName(digit);
+    const own = this.sounds.get(name);
     if (own) {
       own.play();
       return;
     }
     try {
-      playDigitTone(digit);
+      if (this.disableAudioContextSounds) {
+        this.playDefaultDigit(name);
+      } else {
+        playDigitTone(digit);
+      }
     } catch (error) {
       this.warn(`A digit could not be played: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  private playDefaultDigit(name: DigitName): void {
+    if (typeof Audio === 'undefined') {
+      return;
+    }
+
+    let sound = this.defaultDigits.get(name);
+    if (!sound) {
+      sound = new Sound(wavUrl([{ frequencies: DIGIT_TONES[name], seconds: 0.1 }]), false, MAX_DIGIT_MS, this.warn);
+      sound.useDevices(this.speakers);
+      this.defaultDigits.set(name, sound);
+    }
+    sound.play();
   }
 
   /** The devices the ringtone is played on. */
@@ -301,5 +335,6 @@ export class Sounds {
 
   private route(): void {
     this.sounds.forEach((sound, name) => sound.useDevices(name === 'incoming' ? this.ringtoneDevices : this.speakers));
+    this.defaultDigits.forEach((sound) => sound.useDevices(this.speakers));
   }
 }
