@@ -56,6 +56,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A page restored from the back/forward cache whose old connection takes over a second to close — a network path that died while the page was cached reports the close only after the browser's own TCP timeout, minutes on — no longer starves the new registration and no longer raises 31005 on every retry: the wait runs out and the replacement socket opens, aborting the old close, as it did before the wait was introduced. A rapid second hide during a pending wait cannot strand it either.
 - A call whose media failed here for good — the ICE retry budget ran out, or a browser that cannot show a restart finish failed the media — now raises `disconnect` before its `error` (31003), the order 's SDK uses for its `MEDIA_DISCONNECT_ERROR`. An error the far side sent, a timeout included, is still raised first.
 - A speaker change that fails while a call is being accepted during it no longer leaves that call on a device of the refused selection: the rollback now reaches every live call, not only those the change started with, and an element whose sink could not be chosen is paused and detached like one that was abandoned.
 - A page restored from the back/forward cache while its old socket was still closing now waits for that intentional close before registering again. A delayed close no longer raises a spurious 31005, repeats the lifecycle or opens duplicate replacements; a socket still opening is still replaced without waiting for it.
