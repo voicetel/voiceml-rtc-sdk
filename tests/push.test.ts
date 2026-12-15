@@ -303,6 +303,25 @@ describe('PushWakeController', () => {
     controller.destroy();
   });
 
+  it('goes on without push when the adapter never answers its registration read', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    mock.adapter.getRegistration = vi.fn(() => new Promise<PushRegistration | null>(() => undefined));
+
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: () => undefined,
+    });
+
+    const startup = controller.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(startup).resolves.toBeNull();
+    expect(controller.currentRegistration).toBeNull();
+
+    controller.destroy();
+    vi.useRealTimers();
+  });
+
   it.each(['onTokenChange', 'onNotification'] as const)(
     'reports a synchronous %s subscription throw through start()',
     async (method) => {

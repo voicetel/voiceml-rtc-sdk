@@ -19,7 +19,7 @@ import type {
 import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
-import type { TransportCall, TransportCallEvents } from '../transport.js';
+import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { outboundConnectionId } from '../sid.js';
@@ -411,8 +411,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly clientTarget: boolean;
   private openEmitted = false;
   private pendingDisconnect = false;
-  /** How the far side ended the call, when its final response carried the reason. */
-  private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
+  /**
+   * How the call ended, when the reason is known: how the far side ended it,
+   * or a fatal failure of the media here, marked as one.
+   */
+  private pendingEnd: TransportCallEnd | undefined;
   private reconnectingMedia = false;
   /**
    * The signalling of an established call, kept apart from its media: `lost`
@@ -425,6 +428,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Counts the sockets lost: an offer sent on one gets no answer on another. */
   private signallingLosses = 0;
   private signallingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The deadlines watching the requests the platform has not answered. */
+  private answerDeadlines = new Set<ReturnType<typeof setTimeout>>();
   /** Whether an offer of ours is unanswered. A dialog has one at a time. */
   private offerPending = false;
   private iceRestartPending = false;
@@ -508,7 +513,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
       this.emit('warning', name, data);
     });
-    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name));
+    // 's listeners get (name, null) for the clearing of a quality
+    // warning: its second argument is the data of a raising, and null of a
+    // clearing. The connectivity clear below stays single-argument, as
+    // 's is.
+    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name, null));
     this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
 
@@ -630,7 +639,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     let failed = false;
     const onHeard = (): void => {
       heard = true;
-      clearTimeout(deadline);
+      this.forgetAnswer(deadline);
     };
     try {
       await inviter.invite({
@@ -925,6 +934,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (Date.now() - this.mediaReconnectStart > MEDIA_RECONNECT_BUDGET_MS) {
       this.failIceRestart(
         voiceMLError(ErrorCode.ConnectionTimeout, 'The media did not return: the ICE retries are exhausted.'),
+        true,
       );
       return;
     }
@@ -988,7 +998,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // it cannot tell whether one finished, and does not retry what it
     // cannot see. Its fatal branch is code 31003 with the call ended.
     if (!canObserveIceRestart()) {
-      this.fail(voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'));
+      this.fail(
+        voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'),
+        true,
+      );
       return;
     }
     if (this.reconnectingMedia) {
@@ -1218,17 +1231,21 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.emit('reconnected');
   }
 
-  private failIceRestart(error: VoiceMLError): void {
+  private failIceRestart(error: VoiceMLError, localMediaFailure?: boolean): void {
     this.clearIceRestart();
-    this.fail(error);
+    this.fail(error, localMediaFailure);
   }
 
-  // Ends the call at both ends, for a reason found here.
-  private fail(error: VoiceMLError): void {
+  // Ends the call at both ends, for a reason found here. A fatal failure of
+  // the media on this side travels marked as one, so the Call ends it the
+  // way  ends its MEDIA_DISCONNECT_ERROR: disconnect, then error.
+  private fail(error: VoiceMLError, localMediaFailure?: boolean): void {
     if (this.hasEnded()) {
       return;
     }
-    this.pendingEnd = { cause: 'hangup', error };
+    this.pendingEnd = localMediaFailure
+      ? { cause: 'hangup', error, localMediaFailure: true }
+      : { cause: 'hangup', error };
     this.disconnect();
     this.emitClosed(this.pendingEnd);
   }
@@ -1256,6 +1273,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   disconnect(): void {
     this.locallyEnded = true;
+    // A call ended here has nothing left to wait for and nothing to recover:
+    // its answer deadlines and its glare recovery must not fire later. A
+    // termination queued while signalling is down untracks the call without
+    // emitClosed, so no later release() comes to clear them.
+    this.cancelAnswerDeadlines();
+    clearTimeout(this.signallingTimer);
     this.cleanupMediaHandlers();
     if (!this.session) {
       this.pendingDisconnect = true;
@@ -1272,10 +1295,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    */
   release(): void {
     this.onTerminated = undefined;
+    this.onUnanswered = undefined;
     this.discardEvents();
     if (!this.hasEnded()) {
       this.disconnect();
     }
+    // Also for a call that has ended: the unsent-termination path skips
+    // emitClosed, and its deadlines and glare recovery outlive it.
+    this.cancelAnswerDeadlines();
+    clearTimeout(this.signallingTimer);
     this.cleanupMediaHandlers();
     this.session?.sessionDescriptionHandler?.close();
     this.removeAllListeners();
@@ -1392,11 +1420,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       const deadline = this.expectAnswer(reject);
       send({
         onAccept: () => {
-          clearTimeout(deadline);
+          this.forgetAnswer(deadline);
           resolve();
         },
         onReject: (response) => {
-          clearTimeout(deadline);
+          this.forgetAnswer(deadline);
           reject(
             mapSipResponseError(
               response.message.statusCode ?? 500,
@@ -1406,19 +1434,44 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           );
         },
       }).catch((error: unknown) => {
-        clearTimeout(deadline);
+        this.forgetAnswer(deadline);
         reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
       });
     });
   }
 
   private expectAnswer(fail: (error: VoiceMLError) => void): ReturnType<typeof setTimeout> {
-    return setTimeout(() => {
+    const deadline = setTimeout(() => {
+      this.answerDeadlines.delete(deadline);
       this.onUnanswered?.();
       fail(
         voiceMLError(ErrorCode.SignalingConnectionError, `The platform did not answer within ${ANSWER_TIMEOUT_MS / 1000} seconds.`),
       );
     }, ANSWER_TIMEOUT_MS);
+    this.answerDeadlines.add(deadline);
+    return deadline;
+  }
+
+  // A deadline that settled is forgotten. A cancelled one leaves the promise
+  // inside request() pending, which nothing surfaces: the public layer keeps
+  // a send's promise inside the SDK, and a closed call has no completion to
+  // report.
+  private forgetAnswer(deadline: ReturnType<typeof setTimeout> | undefined): void {
+    if (deadline === undefined) {
+      return;
+    }
+    clearTimeout(deadline);
+    this.answerDeadlines.delete(deadline);
+  }
+
+  // An ended call's deadlines must not fire: onUnanswered asks the transport
+  // for a liveness check, which sends the platform a question for a call
+  // that is gone.
+  private cancelAnswerDeadlines(): void {
+    for (const deadline of this.answerDeadlines) {
+      clearTimeout(deadline);
+    }
+    this.answerDeadlines.clear();
   }
 
   getLocalStream(): MediaStream | undefined {
@@ -1818,6 +1871,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.pendingExtras.get(deviceId) === version) {
         this.pendingExtras.delete(deviceId);
       }
+      // Nothing may be left behind: a created element is paused and detached,
+      // also when choosing its sink is what failed.
+      if (typeof element.pause === 'function') {
+        element.pause();
+      }
       element.srcObject = null;
       throw error;
     }
@@ -1954,11 +2012,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
-  private emitClosed(end: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined }): void {
+  private emitClosed(end: TransportCallEnd): void {
     if (this.closedEmitted) {
       return;
     }
     this.clearIceRestart();
+    this.cancelAnswerDeadlines();
     clearTimeout(this.signallingTimer);
     this.monitor.stop();
     this.closedEmitted = true;

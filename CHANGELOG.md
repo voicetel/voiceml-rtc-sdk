@@ -6,6 +6,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `warning-cleared` for a quality warning now carries `null` as its second argument, exactly as 's does, and `warning` and `warning-cleared` for `ice-connectivity-lost` carry the name alone — no second argument that is `undefined` — as 's do. The argument lists of the two events are 's, event for event.
 - `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
 - `connect()` awaits initial input, signalling and INVITE setup. An early failure rejects without exposing a Call; a second connect cannot start meanwhile. Once the Call is returned, later progress and failures still use its events, including responses that arrive immediately after the INVITE.
@@ -57,6 +58,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- An ended call no longer keeps its unanswered-request deadlines: a disconnect, a release and the call's own closing cancel the ten-second deadlines watching the initial INVITE and the in-dialog requests, and the glare-recovery timer. Before, a call ended while its signalling was down — its termination queued, never sent — could fire its deadline up to ten seconds later and make the device send the platform one liveness question (`OPTIONS`) for a call that was gone.
+- A page restored from the back/forward cache whose old connection takes over a second to close — a network path that died while the page was cached reports the close only after the browser's own TCP timeout, minutes on — no longer starves the new registration and no longer raises 31005 on every retry: the wait runs out and the replacement socket opens, aborting the old close, as it did before the wait was introduced. A rapid second hide during a pending wait cannot strand it either.
+- A call whose media failed here for good — the ICE retry budget ran out, or a browser that cannot show a restart finish failed the media — now raises `disconnect` before its `error` (31003), the order 's SDK uses for its `MEDIA_DISCONNECT_ERROR`. An error the far side sent, a timeout included, is still raised first.
+- A speaker change that fails while a call is being accepted during it no longer leaves that call on a device of the refused selection: the rollback now reaches every live call, not only those the change started with, and an element whose sink could not be chosen is paused and detached like one that was abandoned.
 - A page restored from the back/forward cache while its old socket was still closing now waits for that intentional close before registering again. A delayed close no longer raises a spurious 31005, repeats the lifecycle or opens duplicate replacements; a socket still opening is still replaced without waiting for it.
 - A call that was answered on this device no longer raises `callEndedPush` when the platform tells the devices it woke that the call was answered.
 - A push token that changed back quickly could leave its old contact at the registrar, which would ring and wake the phone twice, or leave the phone without one until the next refresh.

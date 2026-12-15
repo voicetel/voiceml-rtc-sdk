@@ -120,8 +120,11 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
     this.emit('closed', end);
   }
 
-  hangUp(error?: ReturnType<typeof voiceMLError>): void {
-    this.emit('closed', { cause: 'hangup', error });
+  hangUp(error?: ReturnType<typeof voiceMLError>, localMediaFailure?: boolean): void {
+    this.emit(
+      'closed',
+      localMediaFailure ? { cause: 'hangup', error, localMediaFailure: true } : { cause: 'hangup', error },
+    );
   }
 
   cancel(): void {
