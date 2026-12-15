@@ -16,7 +16,7 @@ import type { VoiceMLError } from './errors.js';
 import type { Logger } from './logger.js';
 import type { PushNotification } from './push/types.js';
 import type { PushWakeEvents } from './push/wake-controller.js';
-import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
 
 /**
  * The events of a transport.
@@ -91,9 +91,10 @@ export interface Transport extends Emitter<TransportEvents> {
    * params to it. The connection and initial input are opened if needed: a
    * device need not be registered to place a call. Resolves once the initial
    * INVITE is sent; rejects a setup failure before a Call can be exposed.
-   * Later call failures are reported by the TransportCall's events.
+   * Later call failures are reported by the TransportCall's events. The
+   * options are how the application wants the media of this call set up.
    */
-  connect(params: Record<string, string>): TransportCall | Promise<TransportCall>;
+  connect(params: Record<string, string>, options?: AcceptOptions): TransportCall | Promise<TransportCall>;
 
   /**
    * Captures with these constraints from now on: calls in progress change
@@ -213,8 +214,8 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   /** The verification of the caller, when the call carries it. */
   readonly callerInfo: CallerInfo | null;
 
-  /** Answers an incoming call and sets its media up. Resolves when it is up. */
-  accept(): Promise<void>;
+  /** Answers an incoming call and sets its media up, in this way. Resolves when it is up. */
+  accept(options?: AcceptOptions): Promise<void>;
 
   /** Declines an incoming call, and tells the caller. */
   reject(): void;

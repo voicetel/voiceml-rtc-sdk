@@ -20,7 +20,7 @@ import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
-import type { CallMessage, CallerInfo, Codec } from '../types.js';
+import type { AcceptOptions, CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError, requireMembers } from './auth.js';
@@ -365,6 +365,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // What this call was started with. It stays the same for its life: sip.js
   // opens the microphone again for an offer whose constraints differ.
   private sdhOptions: SessionDescriptionHandlerOptions;
+  /** How the application wants the media of this call, from connect() or accept(). */
+  private wanted: AcceptOptions;
   private readonly monitor = new MediaMonitor();
   private codecValue: Codec | undefined;
   private readonly recordAnswerCodec: SessionDescriptionHandlerModifier = (description) => {
@@ -448,8 +450,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     customParameters: Map<string, string>,
     callerInfo: CallerInfo | null,
     mediaConfig: SipCallMediaConfig,
+    wanted: AcceptOptions = {},
   ) {
     super();
+    this.wanted = wanted;
     this.outgoing = outgoing;
     this.parameters = parameters;
     this.customParameters = customParameters;
@@ -458,10 +462,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.mediaConfig = mediaConfig;
     this.initialInput = new InitialInput({
       ended: () => this.hasEnded(),
-      constraints: () => this.mediaConfig.sdhOptions().constraints,
+      constraints: () => this.captureOptions().constraints,
       pendingSelection: () => this.mediaConfig.pendingSelection?.() ?? Promise.resolve(),
     });
-    this.sdhOptions = mediaConfig.sdhOptions();
+    this.sdhOptions = this.captureOptions();
 
     this.monitor.on('sample', (sample) => this.emit('sample', sample));
     this.monitor.on('volume', (input, output) => this.emit('volume', input, output));
@@ -515,8 +519,24 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * Creates an outgoing call holder immediately (before the socket or INVITE
    * finishes starting), then attaches the sip.js Inviter once ready.
    */
-  static createOutgoing(params: Record<string, string>, mediaConfig: SipCallMediaConfig): SipTransportCall {
-    return new SipTransportCall(true, {}, new Map(Object.entries(params)), null, mediaConfig);
+  static createOutgoing(
+    params: Record<string, string>,
+    mediaConfig: SipCallMediaConfig,
+    wanted?: AcceptOptions,
+  ): SipTransportCall {
+    return new SipTransportCall(true, {}, new Map(Object.entries(params)), null, mediaConfig, wanted);
+  }
+
+  /** What the application gave for the connection of this call, if anything. */
+  get rtcConfiguration(): RTCConfiguration | undefined {
+    return this.wanted.rtcConfiguration;
+  }
+
+  /** How this call captures if it starts now. As with 's, no constraint for the audio is none of its own. */
+  captureOptions(): SessionDescriptionHandlerOptions & { constraints?: MediaStreamConstraints } {
+    const usual = this.mediaConfig.sdhOptions();
+    const audio = this.wanted.rtcConstraints?.audio;
+    return audio === undefined ? usual : { ...usual, constraints: { audio, video: false } };
   }
 
   /** Identifies the session for the transport's initial media factory. */
@@ -555,7 +575,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    this.sdhOptions = this.mediaConfig.sdhOptions();
+    this.sdhOptions = this.captureOptions();
     this.heldEvents = [];
     this.attachSession(inviter);
     this.setupPending = true;
@@ -661,14 +681,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
-  async accept(): Promise<void> {
+  async accept(options: AcceptOptions = {}): Promise<void> {
     if (!this.session || this.outgoing) {
       throw voiceMLError(ErrorCode.UnknownError, 'Cannot accept: not an incoming SIP invitation.');
     }
 
     const invitation = this.session as Invitation;
+    this.wanted = options;
     // The microphone may have been chosen while the call rang.
-    this.sdhOptions = this.mediaConfig.sdhOptions();
+    this.sdhOptions = this.captureOptions();
     invitation.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
     this.setupPending = true;
     try {
@@ -682,6 +703,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
       const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
       this.pendingEnd = { cause: 'hangup', error: failure };
+      // sip.js tells the caller of media that fails, but not when there was no
+      // media handler to begin with: the caller would go on hearing ringing.
+      if (String(invitation.state) !== SIP_STATE.Terminated) {
+        this.disconnect();
+      }
       throw failure;
     } finally {
       this.finishSetup();

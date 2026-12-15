@@ -142,7 +142,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | --- | --- | --- |
 | `new Device(token, options)` | constructor | Creates a device in `unregistered` state without opening a socket |
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
-| `connect({ params })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
+| `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, `tokenRefreshMs` |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
@@ -154,7 +154,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 | Member | Kind | Summary |
 | --- | --- | --- |
-| `accept()` / `reject()` / `ignore()` | method | Answer, decline (`486`), or silently ignore a `pending` incoming call |
+| `accept({ rtcConfiguration, rtcConstraints }?)` / `reject()` / `ignore()` | method | Answer, decline (`486`), or silently ignore a `pending` incoming call |
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
@@ -305,18 +305,18 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 |  | This SDK |
 | --- | --- |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
+| `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 
 ### What is absent
 
-From JavaScript, an option that is not supported is ignored without a warning. In TypeScript it is a compile error.
+From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error.
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
 | `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
-| `connect()` options | `connectToken`, `rtcConfiguration`, `rtcConstraints` | `sip.iceServers`, `device.audio.setAudioConstraints()` |
-| `accept()` options | `rtcConfiguration`, `rtcConstraints` | The same |
+| `connect()` options | `connectToken` | |
 | `Device` members | `edge`, `home` | |
 | `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
