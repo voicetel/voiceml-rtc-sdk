@@ -1,7 +1,6 @@
 // The audio devices of the machine: which there are, and which ones a call
-// uses. It is what 's `device.audio` is, without audio processors and
-// without sounds of its own — the application plays those, and
-// `ringtoneDevices` only says where they belong.
+// uses. It is what 's `device.audio` is, without audio processors. It
+// also says which of the SDK's sounds are played, and where.
 
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError, asVoiceMLError } from '../errors.js';
@@ -30,6 +29,8 @@ export interface AudioSink {
    * is the browser's default.
    */
   useOutput(deviceIds: readonly string[]): Promise<void>;
+  /** Plays the ringtone on these devices, from the next time on. */
+  useRingtoneDevices?: ((deviceIds: readonly string[]) => void) | undefined;
   /**
    * Captures from this held stream from now on: the calls in progress take
    * clones of it and change over, and later calls are given clones too. A
@@ -59,13 +60,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The devices calls are played on: several at a time where the browser lets a page choose. */
   readonly speakerDevices: OutputDeviceCollection;
 
-  /**
-   * The devices the ringtone is played on. The SDK plays no sounds — the
-   * application does, and reads this to know where; `test()` still plays
-   * through the devices in it.
-   */
+  /** The devices the ringtone is played on, from the next incoming call on. */
   readonly ringtoneDevices: OutputDeviceCollection;
 
+  private readonly enabledSounds = { incoming: true, outgoing: true, disconnect: true };
   private readonly media: MediaDevices;
   private readonly sink: AudioSink;
   private readonly warn: (message: string) => void;
@@ -140,6 +138,32 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** What a call captures with: the constraints and the microphone chosen. */
   get inputConstraints(): MediaTrackConstraints {
     return this.constraintsFor(this.input, this.constraints);
+  }
+
+  /**
+   * Whether the ringtone is played for an incoming call. Given a value, turns
+   * it on or off first. It is on from the beginning. **Turn it off where the
+   * system rings**, as in an application for Android or iOS.
+   */
+  incoming(doEnable?: boolean): boolean {
+    return this.enableSound('incoming', doEnable);
+  }
+
+  /** Whether a sound is played when a call that was placed is connected. Given a value, turns it on or off first. */
+  outgoing(doEnable?: boolean): boolean {
+    return this.enableSound('outgoing', doEnable);
+  }
+
+  /** Whether a sound is played when a call ends. Given a value, turns it on or off first. */
+  disconnect(doEnable?: boolean): boolean {
+    return this.enableSound('disconnect', doEnable);
+  }
+
+  private enableSound(name: 'incoming' | 'outgoing' | 'disconnect', doEnable?: boolean): boolean {
+    if (doEnable !== undefined) {
+      this.enabledSounds[name] = doEnable;
+    }
+    return this.enabledSounds[name];
   }
 
   // The volume polling follows the listeners of `inputVolume` the way
@@ -460,10 +484,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   // What a change of the sets of speakers does: the calls in progress are
-  // routed, in the turn of every other change of devices. The ringtone set
-  // routes nothing — the SDK plays no sounds — and only `test()` is heard.
+  // routed, in the turn of every other change of devices. The ringtone has
+  // devices of its own, which no call is played on.
   private readonly outputsChanged = (name: string, deviceIds: string[]): Promise<void> => {
     if (name !== 'speaker') {
+      this.sink.useRingtoneDevices?.(deviceIds);
       return Promise.resolve();
     }
 

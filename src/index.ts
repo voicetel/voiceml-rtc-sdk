@@ -24,6 +24,7 @@ export {
 export type { ErrorCodeMap, ErrorDefinition, KnownErrorCode } from './errors.js';
 export type { AudioHelper, AudioHelperEvents } from './media/audio-helper.js';
 export type { OutputDeviceCollection } from './media/output-devices.js';
+export type { SoundName, SoundUrls } from './media/sounds.js';
 export { parseLogLevel } from './logger.js';
 export type { Logger, LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
 export type {

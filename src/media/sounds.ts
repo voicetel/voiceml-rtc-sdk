@@ -1,0 +1,305 @@
+// The sounds a device plays, at the moments 's SDK plays them: a
+// ringtone for an incoming call, one sound when a call that was placed is
+// connected and another when a call ends, and a tone for each digit sent.
+//
+// A browser keeps a page silent until the user has clicked or typed in it.
+// A sound it refuses is left out with a warning, and nothing else changes.
+
+import { wavUrl } from './tones.js';
+import type { Tone } from './tones.js';
+
+/** The names of the sounds, as 's Device.SoundName has them. */
+export const SoundName = {
+  Incoming: 'incoming',
+  Outgoing: 'outgoing',
+  Disconnect: 'disconnect',
+  Dtmf0: 'dtmf0',
+  Dtmf1: 'dtmf1',
+  Dtmf2: 'dtmf2',
+  Dtmf3: 'dtmf3',
+  Dtmf4: 'dtmf4',
+  Dtmf5: 'dtmf5',
+  Dtmf6: 'dtmf6',
+  Dtmf7: 'dtmf7',
+  Dtmf8: 'dtmf8',
+  Dtmf9: 'dtmf9',
+  DtmfS: 'dtmfs',
+  DtmfH: 'dtmfh',
+} as const;
+
+export type SoundName = (typeof SoundName)[keyof typeof SoundName];
+
+/** Sounds of the application's own, by name: the URL of an audio file for each. */
+export type SoundUrls = Partial<Record<SoundName, string>>;
+
+type Warn = (message: string) => void;
+
+const BUILT_IN = {
+  incoming: [
+    { frequencies: [523, 659], seconds: 0.3 },
+    { frequencies: [659, 784], seconds: 0.3 },
+    { frequencies: [], seconds: 0.1 },
+    { frequencies: [523, 659], seconds: 0.3 },
+    { frequencies: [659, 784], seconds: 0.3 },
+    { frequencies: [], seconds: 2.2 },
+  ],
+  outgoing: [
+    { frequencies: [440], seconds: 0.12 },
+    { frequencies: [587], seconds: 0.18 },
+  ],
+  disconnect: [
+    { frequencies: [480], seconds: 0.15 },
+    { frequencies: [360], seconds: 0.25 },
+  ],
+} satisfies Record<string, Tone[]>;
+
+type BuiltIn = keyof typeof BUILT_IN;
+
+const isBuiltIn = (name: SoundName): name is BuiltIn => name in BUILT_IN;
+const built = new Map<BuiltIn, string>();
+
+function builtIn(name: BuiltIn): string {
+  const url = built.get(name) ?? wavUrl(BUILT_IN[name]);
+  built.set(name, url);
+  return url;
+}
+
+/** 's limits, for a file of the application's that goes on for longer. */
+const MAX_MS = 3_000;
+const MAX_DIGIT_MS = 1_000;
+
+/** One sound, on each of the devices it belongs on. */
+class Sound {
+  private devices: readonly string[] = [''];
+  private readonly elements = new Map<string, HTMLAudioElement>();
+  /** Counts what was asked of it, so that a late start knows it was stopped. */
+  private turn = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly url: string,
+    private readonly loop: boolean,
+    private readonly maxMs: number | undefined,
+    private readonly warn: Warn,
+  ) {}
+
+  /**
+   * Plays it once without being heard. Safari lets an element play later, as
+   * when a call arrives, only if it has played in a click before.
+   */
+  prime(): void {
+    const turn = this.turn;
+    const element = this.elementFor('');
+    element.muted = true;
+    element.play().then(
+      () => {
+        if (turn === this.turn) {
+          element.pause();
+          element.currentTime = 0;
+        }
+      },
+      () => undefined,
+    );
+  }
+
+  /** Plays it from its beginning. */
+  play(): void {
+    this.stop();
+    const { turn } = this;
+    for (const device of this.devices) {
+      this.start(device, turn).catch((error: unknown) => {
+        // Stopping an element that has not started yet fails its start.
+        if (turn === this.turn) {
+          this.warn(`A sound could not be played: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+    }
+    if (this.maxMs !== undefined) {
+      this.timer = setTimeout(() => this.stop(), this.maxMs);
+    }
+  }
+
+  stop(): void {
+    this.turn += 1;
+    clearTimeout(this.timer);
+    for (const [device, element] of this.elements) {
+      element.pause();
+      element.currentTime = 0;
+      if (!this.devices.includes(device)) {
+        this.elements.delete(device);
+      }
+    }
+  }
+
+  /** Plays on these devices from the next time on. */
+  useDevices(devices: readonly string[]): void {
+    this.devices = devices.length > 0 ? devices.map((device) => (device === 'default' ? '' : device)) : [''];
+  }
+
+  private async start(device: string, turn: number): Promise<void> {
+    const element = this.elementFor(device);
+    if (device !== '' && element.sinkId !== device) {
+      await element.setSinkId(device);
+    }
+    if (turn === this.turn) {
+      element.muted = false;
+      element.loop = this.loop;
+      await element.play();
+    }
+  }
+
+  private elementFor(device: string): HTMLAudioElement {
+    const element = this.elements.get(device) ?? new Audio(this.url);
+    this.elements.set(device, element);
+    return element;
+  }
+}
+
+/** The pairs 's SDK plays: close to a telephone's, and not mistaken for one when a microphone hears them. */
+const DIGIT_TONES: Record<string, readonly [number, number]> = {
+  0: [1360, 960],
+  1: [1230, 720],
+  2: [1360, 720],
+  3: [1480, 720],
+  4: [1230, 790],
+  5: [1360, 790],
+  6: [1480, 790],
+  7: [1230, 870],
+  8: [1360, 870],
+  9: [1480, 870],
+  '#': [1480, 960],
+  '*': [1230, 960],
+};
+const DIGIT_GAP_MS = 200;
+const PAUSE_MS = 500;
+
+let shared: AudioContext | undefined;
+
+/** The audio context the digits are played with, made on the first use. Undefined where there is none. */
+export function sharedAudioContext(): AudioContext | undefined {
+  if (typeof AudioContext !== 'undefined') {
+    shared ??= new AudioContext();
+  }
+  return shared;
+}
+
+function playDigitTone(digit: string): void {
+  const context = sharedAudioContext();
+  if (!context) {
+    return;
+  }
+  if (context.state === 'suspended') {
+    void context.resume().catch(() => undefined);
+  }
+  const gain = context.createGain();
+  gain.gain.value = 0.1;
+  gain.connect(context.destination);
+  DIGIT_TONES[digit].forEach((frequency, index) => {
+    const oscillator = context.createOscillator();
+    oscillator.frequency.value = frequency;
+    oscillator.connect(gain);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.1);
+    if (index === 0) {
+      oscillator.addEventListener('ended', () => gain.disconnect());
+    }
+  });
+}
+
+const digitName = (digit: string): SoundName => `dtmf${{ '*': 's', '#': 'h' }[digit] ?? digit}` as SoundName;
+
+/** The sounds of a device. Where the browser plays no audio, it plays none. */
+export class Sounds {
+  private sounds = new Map<SoundName, Sound>();
+  private ringtoneDevices: readonly string[] = [];
+  private speakers: readonly string[] = [];
+
+  constructor(
+    private readonly warn: Warn,
+    urls: SoundUrls = {},
+  ) {
+    this.use(urls);
+  }
+
+  /** Takes the application's own sounds in place of those there were. */
+  use(urls: SoundUrls): void {
+    this.sounds.forEach((sound) => sound.stop());
+    this.sounds = new Map();
+    if (typeof Audio === 'undefined') {
+      return;
+    }
+
+    for (const name of Object.values(SoundName)) {
+      const ours = isBuiltIn(name);
+      const url = urls[name] || (ours ? builtIn(name) : undefined);
+      // A digit without a file of the application's is played as a tone.
+      if (url) {
+        const ringtone = name === 'incoming';
+        const sound = new Sound(url, ringtone, ringtone ? undefined : ours ? MAX_MS : MAX_DIGIT_MS, this.warn);
+        this.sounds.set(name, sound);
+        if (ours) {
+          sound.prime();
+        }
+      }
+    }
+    this.route();
+  }
+
+  play(name: BuiltIn): void {
+    this.sounds.get(name)?.play();
+  }
+
+  stop(name: BuiltIn): void {
+    this.sounds.get(name)?.stop();
+  }
+
+  /** Plays a tone for each digit, at 's pace. A `w` is a pause. */
+  playDigits(digits: string): void {
+    let playedInRun = 0;
+    let at = 0;
+    for (const digit of digits) {
+      if (digit === 'w') {
+        // The pause that is sent counts from the first digit before it.
+        at += Math.max(0, PAUSE_MS - playedInRun * DIGIT_GAP_MS);
+        playedInRun = 0;
+      } else {
+        if (at === 0) {
+          this.playDigit(digit);
+        } else {
+          setTimeout(() => this.playDigit(digit), at);
+        }
+        at += DIGIT_GAP_MS;
+        playedInRun += 1;
+      }
+    }
+  }
+
+  private playDigit(digit: string): void {
+    const own = this.sounds.get(digitName(digit));
+    if (own) {
+      own.play();
+      return;
+    }
+    try {
+      playDigitTone(digit);
+    } catch (error) {
+      this.warn(`A digit could not be played: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The devices the ringtone is played on. */
+  useRingtoneDevices(devices: readonly string[]): void {
+    this.ringtoneDevices = devices;
+    this.route();
+  }
+
+  /** The devices every other sound is played on. */
+  useSpeakers(devices: readonly string[]): void {
+    this.speakers = devices;
+    this.route();
+  }
+
+  private route(): void {
+    this.sounds.forEach((sound, name) => sound.useDevices(name === 'incoming' ? this.ringtoneDevices : this.speakers));
+  }
+}

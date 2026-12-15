@@ -6,6 +6,7 @@
 // that a failure leaves the set in force alone.
 
 import { InvalidArgumentError, InvalidStateError, NotSupportedError } from '../errors.js';
+import { wavUrl } from './tones.js';
 
 export class OutputDeviceCollection {
   /** The devices in use, in the order they were set. */
@@ -127,46 +128,9 @@ export class OutputDeviceCollection {
   }
 }
 
-// A quarter of a second of 440 Hz as a WAV in a `data:` URL, built on the
-// first use and kept: what `test()` plays when it is given no URL.
-let tone: string | null = null;
+// What `test()` plays when it is given no URL, built on the first use.
+let tone: string | undefined;
 function testTone(): string {
-  if (tone !== null) {
-    return tone;
-  }
-
-  const rate = 8000;
-  const frames = Math.floor(rate / 4);
-  const bytes = new Uint8Array(44 + frames);
-  const view = new DataView(bytes.buffer);
-  const writeText = (offset: number, text: string): void => {
-    for (let index = 0; index < text.length; index += 1) {
-      bytes[offset + index] = text.charCodeAt(index);
-    }
-  };
-
-  writeText(0, 'RIFF');
-  view.setUint32(4, 36 + frames, true);
-  writeText(8, 'WAVE');
-  writeText(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate, true); // one byte a frame
-  view.setUint16(32, 1, true);
-  view.setUint16(34, 8, true); // bits a sample
-  writeText(36, 'data');
-  view.setUint32(40, frames, true);
-  for (let index = 0; index < frames; index += 1) {
-    bytes[44 + index] = 128 + Math.round(127 * Math.sin((2 * Math.PI * 440 * index) / rate));
-  }
-
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  tone = `data:audio/wav;base64,${btoa(binary)}`;
-
+  tone ??= wavUrl([{ frequencies: [440], seconds: 0.25 }]);
   return tone;
 }

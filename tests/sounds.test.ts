@@ -1,0 +1,342 @@
+// The sounds down to the audio element: what is played, where and for how long.
+// When they are played is compared with 's in sounds-parity.test.ts.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
+import type { DeviceOptions } from '../src/device.js';
+import { voiceMLError } from '../src/errors.js';
+import { FakeTransport, FakeTransportCall, tokenExpiringAt } from './helpers/fake-transport.js';
+
+const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+
+/** What is heard: each start and stop of an element that is not muted. */
+let heard: string[];
+let elements: FakeAudio[];
+let refuse: Error | undefined;
+
+class FakeAudio {
+  muted = false;
+  loop = false;
+  currentTime = 0;
+  paused = true;
+  sinkId = '';
+  constructor(readonly url: string) {
+    elements.push(this);
+  }
+  async setSinkId(id: string): Promise<void> {
+    this.sinkId = id;
+  }
+  async play(): Promise<void> {
+    if (refuse && !this.muted) throw refuse;
+    this.paused = false;
+    if (!this.muted) heard.push(`play ${nameOf(this)}${this.loop ? ' looped' : ''}`);
+  }
+  pause(): void {
+    if (!this.paused && !this.muted) heard.push(`stop ${nameOf(this)}`);
+    this.paused = true;
+  }
+}
+
+// The three built-in sounds are told apart by the order they are made in.
+function nameOf(element: FakeAudio): string {
+  if (!element.url.startsWith('data:')) return element.url;
+  const urls = [...new Set(elements.map(({ url }) => url).filter((url) => url.startsWith('data:')))];
+  return ['incoming', 'outgoing', 'disconnect'][urls.indexOf(element.url)];
+}
+
+let tones: number[][];
+
+class FakeAudioContext {
+  state = 'running';
+  currentTime = 0;
+  destination = {};
+  createGain() {
+    tones.push([]);
+    return { gain: { value: 1 }, connect: () => undefined, disconnect: () => undefined };
+  }
+  createOscillator() {
+    const pair = tones.at(-1)!;
+    const frequency = { set value(hertz: number) { pair.push(hertz); } };
+    return { frequency, connect: () => undefined, start: () => undefined, stop: () => undefined, addEventListener: () => undefined };
+  }
+}
+
+const devices: Device[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  heard = [];
+  elements = [];
+  tones = [];
+  refuse = undefined;
+  vi.stubGlobal('Audio', FakeAudio);
+  vi.stubGlobal('HTMLAudioElement', FakeAudio);
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [
+        { kind: 'audiooutput', deviceId: 'default', label: 'Default' },
+        { kind: 'audiooutput', deviceId: 'desk', label: 'Desk speaker' },
+        { kind: 'audiooutput', deviceId: 'headset', label: 'Headset' },
+      ],
+    },
+  });
+});
+
+afterEach(() => {
+  devices.splice(0).forEach((device) => device.destroy());
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+class AudibleTransport extends FakeTransport {
+  async useInput(): Promise<void> {}
+  async useOutputs(): Promise<void> {}
+}
+
+async function makeRig(options: DeviceOptions = {}) {
+  const transport = new AudibleTransport();
+  const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), { transport, logLevel: 'silent', ...options });
+  devices.push(device);
+  await device.register();
+  await tick();
+
+  const arrive = async (): Promise<{ call: Call; media: FakeTransportCall }> => {
+    const media = new FakeTransportCall({ CallSid: `CA${elements.length}` });
+    const arrived = new Promise<Call>((resolve) => device.once('incoming', resolve));
+    transport.emit('incoming', media);
+    const call = await arrived;
+    await tick();
+    return { call, media };
+  };
+  const place = async (): Promise<{ call: Call; media: FakeTransportCall }> => {
+    const call = await device.connect({ params: { To: 'bob' } });
+    return { call, media: transport.calls.at(-1)! };
+  };
+  const open = async (media: FakeTransportCall): Promise<void> => {
+    media.emit('open');
+    await tick();
+  };
+  return { transport, device, arrive, place, open };
+}
+
+describe('an incoming call', () => {
+  it('rings until it is connected, and a sound tells when it ends', async () => {
+    const { arrive, open } = await makeRig();
+    const { call, media } = await arrive();
+    expect(heard).toEqual(['play incoming looped']);
+
+    call.accept();
+    await tick();
+    // As with 's, until the audio is connected.
+    expect(heard).toHaveLength(1);
+    await open(media);
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+
+    call.disconnect();
+    await tick();
+    expect(heard.slice(2)).toEqual(['play disconnect']);
+  });
+
+  it.each<[string, (call: Call, media: FakeTransportCall) => void]>([
+    ['reject()', (call) => call.reject()],
+    ['ignore()', (call) => call.ignore()],
+    ['the caller who gives up', (_, media) => media.emit('closed', { cause: 'cancel' })],
+  ])('is silenced by %s, with no sound for its end', async (_, end) => {
+    const { arrive } = await makeRig();
+    const { call, media } = await arrive();
+    end(call, media);
+    await tick();
+
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+  });
+
+  it('is silenced when the connection is lost, for nobody can say that the caller gave up', async () => {
+    const { transport, arrive } = await makeRig();
+    await arrive();
+    transport.emit('unregistered');
+    await tick();
+
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+  });
+
+  it('is silenced by destroy(), and by placing another', async () => {
+    const first = await makeRig();
+    await first.arrive();
+    first.device.destroy();
+    await tick();
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+
+    heard.length = 0;
+    const second = await makeRig();
+    await second.arrive();
+    await second.place();
+    await tick();
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+  });
+
+  it('goes on ringing while another one is still arriving', async () => {
+    const { arrive } = await makeRig();
+    const first = await arrive();
+    const second = await arrive();
+    heard.length = 0;
+    first.call.reject();
+    await tick();
+    expect(heard).toEqual([]);
+    second.call.reject();
+    await tick();
+    expect(heard).toEqual(['stop incoming']);
+  });
+
+  it('does not ring during a call', async () => {
+    const { place, open, arrive } = await makeRig({ allowIncomingWhileBusy: true });
+    const { media } = await place();
+    await open(media);
+    heard.length = 0;
+    await arrive();
+
+    expect(heard).toEqual([]);
+  });
+
+  it('that is answered at once from the event does not ring on', async () => {
+    const { device, transport } = await makeRig();
+    const media = new FakeTransportCall();
+    device.once('incoming', (call) => {
+      call.accept();
+      media.emit('open');
+    });
+    transport.emit('incoming', media);
+    await tick(10_000);
+
+    expect(heard.filter((each) => each.startsWith('play')).length).toBe(heard.filter((each) => each.startsWith('stop')).length);
+    expect(elements.every(({ paused }) => paused)).toBe(true);
+  });
+});
+
+describe('a call that is placed', () => {
+  it('has a sound when it is connected, and one when it ends', async () => {
+    const { place, open } = await makeRig();
+    const { media } = await place();
+    media.emit('ringing', false);
+    await tick();
+    expect(heard).toEqual([]);
+
+    await open(media);
+    expect(heard).toEqual(['play outgoing']);
+    media.emit('closed', { cause: 'hangup' });
+    await tick();
+    expect(heard).toEqual(['play outgoing', 'play disconnect']);
+  });
+
+  it('has only the last when it is refused', async () => {
+    const { place } = await makeRig();
+    const { media } = await place();
+    media.emit('closed', { cause: 'hangup', error: voiceMLError(31002) });
+    await tick();
+
+    expect(heard).toEqual(['play disconnect']);
+  });
+
+  it('is told apart by digits at \'s pace, with its pauses', async () => {
+    const { place, open } = await makeRig({ sounds: { dtmf5: '/five.mp3' } });
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+    call.sendDigits('1#w*5');
+    expect(tones).toEqual([[1230, 720]]);
+    await tick(200);
+    expect(tones).toEqual([[1230, 720], [1480, 960]]);
+    // The pause is 500 ms from the first digit.
+    await tick(299);
+    expect(tones).toHaveLength(2);
+    await tick(1);
+    expect(tones.at(-1)).toEqual([1230, 960]);
+    await tick(200);
+    expect(heard).toEqual(['play /five.mp3']);
+    expect(media.digits).toEqual(['1#w*5']);
+  });
+});
+
+describe('the sounds', () => {
+  it('are turned off and on one by one', async () => {
+    const { device, arrive, open } = await makeRig();
+    const audio = device.audio!;
+    expect([audio.incoming(), audio.outgoing(), audio.disconnect()]).toEqual([true, true, true]);
+    expect(audio.incoming(false)).toBe(false);
+    expect(audio.incoming()).toBe(false);
+    expect(audio.disconnect()).toBe(true);
+
+    const { call, media } = await arrive();
+    call.accept();
+    await open(media);
+    audio.disconnect(false);
+    call.disconnect();
+    await tick();
+    expect(heard).toEqual([]);
+  });
+
+  it('are the application\'s own where it gives them, and can be changed later', async () => {
+    const { device, arrive } = await makeRig({ sounds: { incoming: '/ring.mp3' } });
+    (await arrive()).call.reject();
+    await tick();
+    device.updateOptions({ sounds: { incoming: '/other.mp3' } });
+    await arrive();
+
+    expect(heard).toEqual(['play /ring.mp3 looped', 'stop /ring.mp3', 'play /other.mp3 looped']);
+  });
+
+  it('are played on the devices chosen for them, the ringtone on its own', async () => {
+    const { device, arrive, open } = await makeRig();
+    await device.audio!.ringtoneDevices.set(['desk', 'headset']);
+    await device.audio!.speakerDevices.set('headset');
+    const { call, media } = await arrive();
+    const sinks = (name: string) => elements.filter((each) => nameOf(each) === name && !each.paused).map(({ sinkId }) => sinkId);
+    expect(sinks('incoming')).toEqual(['desk', 'headset']);
+
+    call.accept();
+    await open(media);
+    call.disconnect();
+    await tick();
+    expect(sinks('incoming')).toEqual([]);
+    expect(sinks('disconnect')).toEqual(['headset']);
+  });
+
+  it('end after three seconds when a file goes on, but the ringtone does not', async () => {
+    const { arrive, place, open } = await makeRig();
+    const { call } = await arrive();
+    await tick(60_000);
+    expect(heard).toEqual(['play incoming looped']);
+    call.reject();
+    heard.length = 0;
+    const { media } = await place();
+    await open(media);
+    await tick(3_000);
+    expect(heard).toEqual(['play outgoing', 'stop outgoing']);
+  });
+
+  it('that the browser refuses change nothing but the log', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    refuse = new Error('play() failed because the user didn\'t interact with the document first');
+    const { arrive, open } = await makeRig({ logLevel: 'warn' });
+    const { call, media } = await arrive();
+    call.accept();
+    await open(media);
+
+    expect(call.status()).toBe('open');
+    expect(heard).toEqual([]);
+    expect(warn.mock.calls.flat().join(' ')).toContain('A sound could not be played');
+  });
+
+  it('are left out where there is no audio', async () => {
+    vi.stubGlobal('Audio', undefined);
+    vi.stubGlobal('AudioContext', undefined);
+    const { arrive, open } = await makeRig();
+    const { call, media } = await arrive();
+    call.accept();
+    await open(media);
+    call.sendDigits('1');
+
+    expect(call.status()).toBe('open');
+  });
+});
