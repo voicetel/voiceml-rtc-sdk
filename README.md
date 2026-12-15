@@ -193,7 +193,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `20104` | `AccessTokenExpiredVoice` | The access token has expired. Registration stops until `updateToken()` |
 | `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
-| `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`) |
+| `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`), the media connection was interrupted in a browser that cannot show an ICE restart finish, or the 30 seconds' ICE retry budget ran out |
 | `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened |
 | `31009` | `TransportError` | No transport to send on: it was destroyed, or the push adapter failed |
 | `31100` | `MalformedRequest` | The `To` of a call cannot be made into a SIP address |
@@ -204,7 +204,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
 | `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`, `503`), or a request had no answer in 10 seconds |
-| `53405` | `MediaConnectionFailed` | Media connection failed or ICE restart timed out. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
+| `53405` | `MediaConnectionFailed` | Media connection failed: an ICE restart found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
 
