@@ -289,9 +289,9 @@ export class Sounds {
         const ringtone = name === 'incoming';
         const sound = new Sound(url, ringtone, ringtone ? undefined : ours ? MAX_MS : MAX_DIGIT_MS, this.warn);
         this.sounds.set(name, sound);
-        if (ours) {
-          sound.prime();
-        }
+        // Every sound is primed, built-in or the application's, so a browser
+        // that enforces the gesture rule lets it play later.
+        sound.prime();
       }
     }
     this.route();

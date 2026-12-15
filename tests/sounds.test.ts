@@ -12,6 +12,8 @@ const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
 
 /** What is heard: each start and stop of an element that is not muted. */
 let heard: string[];
+/** Each muted play, as the priming that lets a browser play the sound later. */
+let primed: string[];
 let elements: FakeAudio[];
 let refuse: Error | undefined;
 let deferPlays: boolean;
@@ -35,7 +37,8 @@ class FakeAudio {
     }
     if (refuse && !this.muted) throw refuse;
     this.paused = false;
-    if (!this.muted) heard.push(`play ${nameOf(this)}${this.loop ? ' looped' : ''}`);
+    if (this.muted) primed.push(`prime ${nameOf(this)}`);
+    else heard.push(`play ${nameOf(this)}${this.loop ? ' looped' : ''}`);
   }
   pause(): void {
     if (!this.paused && !this.muted) heard.push(`stop ${nameOf(this)}`);
@@ -99,6 +102,7 @@ const devices: Device[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   heard = [];
+  primed = [];
   elements = [];
   tones = [];
   constructions = 0;
@@ -519,6 +523,16 @@ describe('the sounds', () => {
     await arrive();
 
     expect(heard).toEqual(['play /ring.mp3 looped', 'stop /ring.mp3', 'play /other.mp3 looped']);
+  });
+
+  it('are primed with a muted play even when the application supplies them', async () => {
+    await makeRig({ sounds: { dtmf1: '/beep.mp3' } });
+
+    // A digit file the application supplies is not one of ours, but must be
+    // primed like every sound, so a browser enforcing the gesture rule lets
+    // it play later. (The built-in names incoming/outgoing/disconnect are
+    // primed by their name; a supplied digit has no built-in to lean on.)
+    expect(primed).toContain('prime /beep.mp3');
   });
 
   it('are played on the devices chosen for them, the ringtone on its own', async () => {
