@@ -59,7 +59,10 @@ function loadSipModule(): Promise<SipModule> {
  * address it can reach, or the audio is lost about half of the time. See
  * ice-restart.ts.
  */
-export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 const DEFAULT_REGISTER_EXPIRES = 600;
 // The backoff of 's SDK: 0.1 s, doubled each time up to 20 s, and each
 // delay up to 40 percent longer or shorter.

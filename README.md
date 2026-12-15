@@ -170,7 +170,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | --- | --- | --- |
 | `domain` | from the token | SIP registrar domain. The token names its account, and the platform takes the device to the account's first domain with registration enabled, which is where `client:` calls are sent. Set it for another domain (`<tenant>.vml.voice.tel`), or for a token that names no account |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
-| `iceServers` | Public Google STUN | STUN / TURN servers passed to `RTCPeerConnection` |
+| `iceServers` | Public Google and Cloudflare STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
 | `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. G.729 is listed where WebRTC offers it, never injected |
 | `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |

@@ -89,6 +89,12 @@ describe('SipTransport construction and configuration', () => {
   });
 
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
+    // The owner-approved defaults, pinned so they cannot change silently.
+    expect(DEFAULT_ICE_SERVERS).toEqual([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ]);
+
     const rigDefault = track(makeRig());
     const call1 = await rigDefault.device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call1);
