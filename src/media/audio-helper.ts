@@ -1,13 +1,21 @@
-// The audio devices of the machine: which there are, and which one a call
-// uses. It is what 's `device.audio` is, without the sounds, which
-// this SDK does not play, and without audio processors.
+// The audio devices of the machine: which there are, and which ones a call
+// uses. It is what 's `device.audio` is, without audio processors and
+// without sounds of its own — the application plays those, and
+// `ringtoneDevices` only says where they belong.
 
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError, asVoiceMLError } from '../errors.js';
+import { OutputDeviceCollection } from './output-devices.js';
 
 export interface AudioHelperEvents {
   /** Devices were plugged in or taken out. Given the ones in use that are gone. */
   deviceChange: (lostActiveDevices: MediaDeviceInfo[]) => void;
+  /**
+   * The level of the microphone in use, from 0.0 to 1.0, measured while
+   * there is a listener and a stream to measure — as often as the browser
+   * draws a frame.
+   */
+  inputVolume: (inputVolume: number) => void;
 }
 
 /**
@@ -17,8 +25,11 @@ export interface AudioHelperEvents {
 export interface AudioSink {
   /** Captures with these constraints from now on. */
   useInput(constraints: MediaTrackConstraints): Promise<void>;
-  /** Plays on this device from now on. An empty string is the default one. */
-  useOutput(deviceId: string): Promise<void>;
+  /**
+   * Plays on these devices from now on, all of them at once. An empty list
+   * is the browser's default.
+   */
+  useOutput(deviceIds: readonly string[]): Promise<void>;
   /**
    * Captures from this held stream from now on: the calls in progress take
    * clones of it and change over, and later calls are given clones too. A
@@ -32,17 +43,6 @@ export interface AudioSink {
   busy?: (() => boolean) | undefined;
 }
 
-/**
- * The devices a kind of audio is played on. One at a time: a call has one
- * element playing it.
- */
-export interface OutputDevices {
-  /** The devices in use. Empty until one is set: the browser's default is. */
-  get(): Set<MediaDeviceInfo>;
-  /** Plays on a device. Rejects when there is no such device, or no way to choose. */
-  set(deviceId: string | string[]): Promise<void>;
-}
-
 export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The microphones there are, by device ID. */
   readonly availableInputDevices = new Map<string, MediaDeviceInfo>();
@@ -53,13 +53,23 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** Whether the browser lets a page choose where audio is played. */
   readonly isOutputSelectionSupported: boolean;
 
-  /** Where calls are played. */
-  readonly speakerDevices: OutputDevices;
+  /** Whether the browser can measure the level of a stream. */
+  readonly isVolumeSupported: boolean;
+
+  /** The devices calls are played on: several at a time where the browser lets a page choose. */
+  readonly speakerDevices: OutputDeviceCollection;
+
+  /**
+   * The devices the ringtone is played on. The SDK plays no sounds — the
+   * application does, and reads this to know where; `test()` still plays
+   * through the devices in it.
+   */
+  readonly ringtoneDevices: OutputDeviceCollection;
 
   private readonly media: MediaDevices;
   private readonly sink: AudioSink;
+  private readonly warn: (message: string) => void;
   private input: MediaDeviceInfo | null = null;
-  private output: MediaDeviceInfo | null = null;
   private constraints: MediaTrackConstraints | null = null;
   /**
    * The stream the selected microphone holds, acquired at the selection and
@@ -71,17 +81,37 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private destroyed = false;
   private readonly onDeviceChange = (): void => void this.refresh();
 
+  // The volume measurement, made on the first listener rather than on
+  // construction: an AudioContext is heavy to keep for a page that never
+  // asks for levels.
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private volumeSource: MediaStreamAudioSourceNode | null = null;
+  private pollingVolume = false;
+
   /** Made by the Device, where the browser has media devices. */
-  constructor(media: MediaDevices, sink: AudioSink) {
+  constructor(media: MediaDevices, sink: AudioSink, warn?: (message: string) => void) {
     super();
     this.media = media;
     this.sink = sink;
+    this.warn = warn ?? ((): void => undefined);
     this.isOutputSelectionSupported =
       typeof HTMLAudioElement !== 'undefined' && typeof HTMLAudioElement.prototype.setSinkId === 'function';
-    this.speakerDevices = {
-      get: () => new Set(this.output ? [this.output] : []),
-      set: (deviceId) => this.setOutput(deviceId),
-    };
+    this.isVolumeSupported = typeof AudioContext !== 'undefined';
+    this.speakerDevices = new OutputDeviceCollection(
+      'speaker',
+      this.availableOutputDevices,
+      this.outputsChanged,
+      this.isOutputSelectionSupported,
+      this.warn,
+    );
+    this.ringtoneDevices = new OutputDeviceCollection(
+      'ringtone',
+      this.availableOutputDevices,
+      this.outputsChanged,
+      this.isOutputSelectionSupported,
+      this.warn,
+    );
 
     this.media.addEventListener?.('devicechange', this.onDeviceChange);
     void this.refresh();
@@ -97,9 +127,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return this.selectedStream;
   }
 
-  /** The speaker that was chosen, or null: the browser's default. */
+  /** The first of the speakers in use, or null while the collection is empty. */
   get outputDevice(): MediaDeviceInfo | null {
-    return this.output;
+    return this.speakerDevices.get().values().next().value ?? null;
   }
 
   /** The constraints that were set, or null. */
@@ -110,6 +140,56 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** What a call captures with: the constraints and the microphone chosen. */
   get inputConstraints(): MediaTrackConstraints {
     return this.constraintsFor(this.input, this.constraints);
+  }
+
+  // The volume polling follows the listeners of `inputVolume` the way
+  // 's follows the `newListener` and `removeListener` events of its
+  // emitter, which this one does not raise: it runs while there is a
+  // listener and a stream to measure.
+
+  override on<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
+    super.on(event, listener);
+    if (event === 'inputVolume') {
+      this.maybeStartPollingVolume();
+    }
+
+    return this;
+  }
+
+  override once<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
+    super.once(event, listener);
+    if (event === 'inputVolume') {
+      this.maybeStartPollingVolume();
+    }
+
+    return this;
+  }
+
+  override prependListener<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
+    super.prependListener(event, listener);
+    if (event === 'inputVolume') {
+      this.maybeStartPollingVolume();
+    }
+
+    return this;
+  }
+
+  override prependOnceListener<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
+    super.prependOnceListener(event, listener);
+    if (event === 'inputVolume') {
+      this.maybeStartPollingVolume();
+    }
+
+    return this;
+  }
+
+  override off<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
+    super.off(event, listener);
+    if (event === 'inputVolume') {
+      this.maybeStopPollingVolume();
+    }
+
+    return this;
   }
 
   /**
@@ -146,6 +226,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       this.input = null;
       this.selectedStream = null;
+      this.maybeStopPollingVolume();
       if (previous) {
         stop(previous);
       }
@@ -231,6 +312,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const previous = this.selectedStream;
     this.selectedStream = stream;
     this.input = device;
+    this.maybeStartPollingVolume();
     if (previous && previous !== stream && !sharesTrack(previous, stream)) {
       stop(previous);
     }
@@ -249,26 +331,52 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       return;
     }
 
-    const changed = [
-      replace(this.availableInputDevices, devices, 'audioinput'),
-      replace(this.availableOutputDevices, devices, 'audiooutput'),
-    ].includes(true);
+    const inputs = replace(this.availableInputDevices, devices, 'audioinput');
+    const outputs = replace(this.availableOutputDevices, devices, 'audiooutput');
 
     const lost: MediaDeviceInfo[] = [];
     if (this.input && !this.availableInputDevices.has(this.input.deviceId)) {
       lost.push(this.input);
       await this.dropLostInput();
     }
-    if (this.output && !this.availableOutputDevices.has(this.output.deviceId)) {
-      lost.push(this.output);
-      this.output = null;
-      await this.sink.useOutput('').catch(() => undefined);
-    }
+    lost.push(...outputs.lost.filter((each) => this.removeLostOutput(each)));
+    this.fillEmptyCollections();
 
-    if (changed && !this.destroyed) {
+    if ((inputs.changed || outputs.changed) && !this.destroyed) {
       this.reacquireAfterChange();
       detached(() => this.emit('deviceChange', lost));
     }
+  }
+
+  /**
+   * A collection left empty while there are speakers takes the default one,
+   * or the first there is — on the first reading as well as after a loss,
+   * as 's does.
+   */
+  private fillEmptyCollections(): void {
+    const fallback = this.availableOutputDevices.get('default') ?? this.availableOutputDevices.values().next().value;
+    if (!fallback || !this.isOutputSelectionSupported) {
+      return;
+    }
+    for (const collection of [this.speakerDevices, this.ringtoneDevices]) {
+      if (collection.get().size === 0) {
+        collection.set(fallback.deviceId).catch((reason: unknown) => {
+          this.warn(`Unable to set audio output devices. ${String(reason)}`);
+        });
+      }
+    }
+  }
+
+  /**
+   * A speaker in use was taken out: both collections drop it and take the
+   * default device or the first one there is — the fallback 's
+   * `_removeLostOutput` makes — and it says whether it was in use at all.
+   */
+  private removeLostOutput(lostDevice: MediaDeviceInfo): boolean {
+    const wasSpeakerLost = this.speakerDevices.delete(lostDevice);
+    const wasRingtoneLost = this.ringtoneDevices.delete(lostDevice);
+
+    return wasSpeakerLost || wasRingtoneLost;
   }
 
   /**
@@ -280,6 +388,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const previous = this.selectedStream;
     this.input = null;
     this.selectedStream = null;
+    this.maybeStopPollingVolume();
     if (previous) {
       stop(previous);
     }
@@ -336,28 +445,105 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.destroyed = true;
     this.media.removeEventListener?.('devicechange', this.onDeviceChange);
     this.removeAllListeners();
+    this.stopPollingVolume();
     const held = this.selectedStream;
     this.selectedStream = null;
     if (held) {
       stop(held);
     }
+    const context = this.audioContext;
+    this.audioContext = null;
+    this.analyser = null;
+    if (context && context.state !== 'closed') {
+      void context.close().catch(() => undefined);
+    }
   }
 
-  private setOutput(deviceId: string | string[]): Promise<void> {
-    return this.inTurn(async () => {
-      if (!this.isOutputSelectionSupported) {
-        throw new NotSupportedError('This browser does not support audio output selection');
-      }
+  // What a change of the sets of speakers does: the calls in progress are
+  // routed, in the turn of every other change of devices. The ringtone set
+  // routes nothing — the SDK plays no sounds — and only `test()` is heard.
+  private readonly outputsChanged = (name: string, deviceIds: string[]): Promise<void> => {
+    if (name !== 'speaker') {
+      return Promise.resolve();
+    }
 
-      const ids = Array.isArray(deviceId) ? deviceId : [deviceId];
-      if (ids.length !== 1 || typeof ids[0] !== 'string') {
-        throw new InvalidArgumentError('Must specify one device to set');
-      }
+    return this.inTurn(() => this.sink.useOutput(deviceIds));
+  };
 
-      const device = await this.find(this.availableOutputDevices, ids[0]);
-      await this.sink.useOutput(device.deviceId);
-      this.output = device;
-    });
+  // Starts measuring the level of the held stream, while there is a
+  // listener for it — 's `_maybeStartPollingVolume`.
+  private maybeStartPollingVolume(): void {
+    if (this.destroyed || !this.isVolumeSupported) {
+      return;
+    }
+    if (!this.selectedStream || this.listenerCount('inputVolume') === 0) {
+      return;
+    }
+    if (!this.audioContext) {
+      try {
+        this.audioContext = new AudioContext();
+        this.analyser = this.audioContext.createAnalyser();
+        this.analyser.fftSize = 32;
+        this.analyser.smoothingTimeConstant = 0.3;
+      } catch {
+        return;
+      }
+    }
+    this.updateVolumeSource();
+    if (this.pollingVolume || !this.analyser) {
+      return;
+    }
+
+    const buffer = new Uint8Array(this.analyser.frequencyBinCount);
+    this.pollingVolume = true;
+    const frame = (): void => {
+      if (!this.pollingVolume) {
+        return;
+      }
+      // A once-listener that fired took the last listener with it: the loop
+      // stops itself, as a `removeListener` event stops 's.
+      if (this.destroyed || !this.selectedStream || this.listenerCount('inputVolume') === 0) {
+        this.stopPollingVolume();
+        return;
+      }
+      if (this.analyser) {
+        this.analyser.getByteFrequencyData(buffer);
+        this.emit('inputVolume', average(buffer) / 255);
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
+
+  // Stops measuring where there is nothing to measure for: no listener, or
+  // no stream — 's `_maybeStopPollingVolume`.
+  private maybeStopPollingVolume(): void {
+    if (!this.pollingVolume || (this.selectedStream && this.listenerCount('inputVolume') > 0)) {
+      return;
+    }
+    this.stopPollingVolume();
+  }
+
+  private stopPollingVolume(): void {
+    this.pollingVolume = false;
+    this.volumeSource?.disconnect();
+    this.volumeSource = null;
+  }
+
+  // Points the measurement at the stream held now — 's
+  // `_updateVolumeSource`.
+  private updateVolumeSource(): void {
+    if (!this.selectedStream || !this.audioContext || !this.analyser) {
+      return;
+    }
+
+    this.volumeSource?.disconnect();
+    try {
+      this.volumeSource = this.audioContext.createMediaStreamSource(this.selectedStream);
+      this.volumeSource.connect(this.analyser);
+    } catch {
+      this.volumeSource = null;
+    }
   }
 
   private async changeInput(device: MediaDeviceInfo | null, constraints: MediaTrackConstraints | null): Promise<void> {
@@ -394,6 +580,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       throw misused ? error : asVoiceMLError(error);
     });
     this.last = turn.catch(() => undefined);
+
     return turn;
   }
 }
@@ -408,19 +595,38 @@ function stop(stream: MediaStream): void {
 // not be stopped as the old one.
 function sharesTrack(one: MediaStream, other: MediaStream): boolean {
   const tracks = new Set(one.getTracks());
+
   return other.getTracks().some((track) => tracks.has(track));
 }
 
-// Replaces the devices of a kind, and says whether that changed any.
-function replace(known: Map<string, MediaDeviceInfo>, devices: MediaDeviceInfo[], kind: MediaDeviceKind): boolean {
+// The mean of the measured levels, as 's `average`.
+function average(buffer: Uint8Array): number {
+  let sum = 0;
+  for (const value of buffer) {
+    sum += value;
+  }
+
+  return buffer.length === 0 ? 0 : sum / buffer.length;
+}
+
+// Replaces the devices of a kind: gives the ones that are gone, and says
+// whether any other change there was — a device added or a label changed.
+function replace(
+  known: Map<string, MediaDeviceInfo>,
+  devices: MediaDeviceInfo[],
+  kind: MediaDeviceKind,
+): { lost: MediaDeviceInfo[]; changed: boolean } {
   const found = devices.filter((device) => device.kind === kind && device.deviceId !== '');
+  const lost = [...known.values()].filter((device) => !found.some((each) => each.deviceId === device.deviceId));
   const changed =
-    found.length !== known.size || found.some((device) => known.get(device.deviceId)?.label !== device.label);
+    lost.length > 0 ||
+    found.length !== known.size ||
+    found.some((device) => known.get(device.deviceId)?.label !== device.label);
 
   known.clear();
   for (const device of found) {
     known.set(device.deviceId, device);
   }
 
-  return changed;
+  return { lost, changed };
 }

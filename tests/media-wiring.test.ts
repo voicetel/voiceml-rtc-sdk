@@ -326,14 +326,20 @@ describe('device.audio', () => {
       removeEventListener: () => undefined,
     });
     const { device } = makeRig();
+    await flush();
+
+    // The collection took the only speaker there is on the first reading:
+    // every call, from its start, plays on it.
+    expect([...device.audio!.speakerDevices.get()].map((each) => each.deviceId)).toEqual(['speaker']);
     const first = await openCall(device);
-    expect(sinks).toEqual([]);
-    await device.audio!.speakerDevices.set('speaker');
     expect(sinks).toEqual(['speaker']);
+
+    await device.audio!.speakerDevices.set('speaker');
+    expect(sinks).toEqual(['speaker', 'speaker']);
 
     first.disconnect();
     await openCall(device);
-    expect(sinks).toEqual(['speaker', 'speaker']);
+    expect(sinks).toEqual(['speaker', 'speaker', 'speaker']);
   });
 
   it('reads the devices again once a call is accepted: only then does a browser name them', async () => {

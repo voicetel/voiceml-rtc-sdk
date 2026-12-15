@@ -13,7 +13,7 @@
 
 import { Call } from './call.js';
 import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
-import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from './errors.js';
+import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
@@ -664,15 +664,31 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return null;
     }
 
-    return new AudioHelper(devices, {
-      useInput: (constraints) => transport.useInput!(constraints),
-      useOutput: (deviceId) => transport.useOutput!(deviceId),
-      useInputStream: transport.useInputStream
-        ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
-        : undefined,
-      clearInput: transport.clearInput ? (constraints) => transport.clearInput!(constraints) : undefined,
-      busy: () => this.isBusy,
-    });
+    return new AudioHelper(
+      devices,
+      {
+        useInput: (constraints) => transport.useInput!(constraints),
+        useOutput: (deviceIds) => {
+          if (deviceIds.length === 0) {
+            // Nothing left to play on: back to the browser's default.
+            return transport.useOutput!('');
+          }
+          if (deviceIds.length === 1) {
+            return transport.useOutput!(deviceIds[0]);
+          }
+
+          return Promise.reject(
+            new NotSupportedError('This transport plays on one speaker at a time.'),
+          );
+        },
+        useInputStream: transport.useInputStream
+          ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
+          : undefined,
+        clearInput: transport.clearInput ? (constraints) => transport.clearInput!(constraints) : undefined,
+        busy: () => this.isBusy,
+      },
+      (message) => this.log.warn(message),
+    );
   }
 
   private throwIfDestroyed(): void {
