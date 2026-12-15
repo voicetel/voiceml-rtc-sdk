@@ -395,7 +395,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** Why the socket could not be opened, until the calls have been told. */
   private unopened: VoiceMLError | undefined;
   /** What calls could not send while signalling was down, oldest first. */
-  private unsent: Array<{ send: () => void; until: number }> = [];
+  private unsent: Array<{ send: () => void; until: number; termination?: boolean }> = [];
 
   // Silent until a Device gives its own.
   private log = new Logger('SipTransport', 'silent');
@@ -406,6 +406,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private currentCredentials: SipCredentials | undefined;
   /** The credentials of user agents given up for another identity, to unregister with. */
   private readonly retired = new WeakMap<UserAgent, SipCredentials>();
+  /** User agents given up for another identity, still reconnecting to flush their dialog terminations. */
+  private readonly retiring = new Set<UserAgent>();
+  /** The dialog terminations (BYE/CANCEL/486) a retiring user agent still owes, per agent. */
+  private readonly retiringTerminations = new Map<UserAgent, Array<{ send: () => void; until: number }>>();
   private sip: SipModule | undefined;
   private userAgent: UserAgent | undefined;
   private contact: PushContact | undefined;
@@ -598,6 +602,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const current = this.currentCredentials;
     if (!this.userAgent || !current) {
+      // No user agent yet: adopt the token and clear the stale credentials so
+      // the next user agent resolves the new identity, not the old one.
       this.adoptToken(token);
       return;
     }
@@ -608,7 +614,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const resume = this.registrationPolicy.paused;
       this.adoptToken(token, next);
       this.registerAgain(this.userAgent, resume);
-    } else if (this.calls.size > 0 || this.registerPromise) {
+    } else if (this.hasEstablishedDialog() || this.registerPromise) {
       this.waitingToken = token;
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
@@ -620,9 +626,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private adoptToken(token: string, credentials?: SipCredentials): void {
     this.registrationPolicy.reset();
     this.token = token;
-    if (credentials) {
-      this.currentCredentials = credentials;
-    }
+    // With no credentials the last identity no longer applies: clearing them
+    // makes the next user agent resolve the new token afresh.
+    this.currentCredentials = credentials;
     clearRegistererAuthHeaders(this.registerer);
   }
 
@@ -658,24 +664,61 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registerer = undefined;
     this.contact = undefined;
     this.startPromise = undefined;
-    this.unsent = [];
+    // Keep the queued dialog terminations (BYE/CANCEL/486) so the old
+    // identity's dialogs are ended; they are owed by the agent being given
+    // up. Drop the rest, which belong to the connection being replaced.
+    const terminations = this.unsent.filter((entry) => entry.termination);
+    this.unsent = this.unsent.filter((entry) => !entry.termination);
+    if (terminations.length > 0) {
+      this.retiringTerminations.set(ua, terminations.map(({ send, until }) => ({ send, until })));
+    }
     this.liveness.stop();
     this.clearReconnectTimer();
     this.reconnectDelayMs = this.reconnectMinMs;
     this.adoptToken(token, next);
-    void this.shutDown(ua, registerer, contact);
+    this.retireUserAgent(ua, registerer, contact);
 
     this.registrationEnded();
-    if (this.wantRegistered) {
+    // Reconnect the new identity, and the retired agents that still owe a
+    // dialog termination. A pending connect, a call in progress, a queued
+    // termination or the registration all need the socket.
+    if (this.wantRegistered || this.connectionWaiters.length > 0 || this.calls.size > 0 || this.retiringTerminations.size > 0) {
       void this.ensureConnected()
         .then(() => (this.wantRegistered ? this.restoreRegistration() : undefined))
         .catch((error: unknown) => this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError)));
     }
   }
 
+  // Gives a replaced user agent up: it stays reconnecting long enough to
+  // flush its queued dialog terminations, then is unregistered and stopped.
+  // With nothing left to flush it is retired within the approved lifetime.
+  private retireUserAgent(ua: UserAgent, reg: Registerer | undefined, contact: PushContact | undefined): void {
+    // With the socket up, or nothing left to flush, the old address is given
+    // up at once. Only a disconnected agent that still owes a dialog
+    // termination stays reconnecting for its window.
+    if (ua.isConnected() || !this.retiringTerminations.has(ua)) {
+      void this.shutDown(ua, reg, contact);
+      return;
+    }
+
+    this.retiring.add(ua);
+    setTimeout(() => {
+      this.retiring.delete(ua);
+      this.retiringTerminations.delete(ua);
+      void this.shutDown(ua, reg, contact);
+    }, UNSENT_LIFETIME_MS);
+  }
+
+  // Whether any call has an established dialog: only those defer an identity
+  // change. A call that is still connecting has no dialog yet, so it can be
+  // switched to the new identity at once.
+  private hasEstablishedDialog(): boolean {
+    return [...this.calls].some((call) => call.hasEstablishedDialog());
+  }
+
   private useWaitingToken(): void {
     const token = this.waitingToken;
-    if (token === undefined || this.calls.size > 0 || this.registerPromise) {
+    if (token === undefined || this.hasEstablishedDialog() || this.registerPromise) {
       return;
     }
 
@@ -885,14 +928,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     };
   }
 
-  private whenConnected(send: () => void): boolean {
+  private whenConnected(send: () => void, termination?: boolean): boolean {
     if (this.userAgent?.isConnected()) {
       send();
       return true;
     }
 
     if (!this.destroyed) {
-      this.unsent.push({ send, until: Date.now() + UNSENT_LIFETIME_MS });
+      this.unsent.push({ send, until: Date.now() + UNSENT_LIFETIME_MS, termination: termination === true });
       this.scheduleReconnect();
     }
     return false;
@@ -1053,7 +1096,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.onPushRegistrationChange();
       });
     };
-    call.whenConnected = (send) => this.whenConnected(send);
+    call.whenConnected = (send, termination) => this.whenConnected(send, termination);
     call.onUnanswered = () => this.liveness.check();
   }
 
@@ -1242,6 +1285,32 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const ua = this.userAgent!;
     if (!ua.isConnected()) {
       await this.openSocket(sip, ua);
+    }
+
+    await this.reconnectRetiring();
+  }
+
+  // Reopens the socket of every user agent given up for another identity, so
+  // the dialog terminations queued for them go out before they retire.
+  private async reconnectRetiring(): Promise<void> {
+    for (const retired of [...this.retiring]) {
+      if (this.destroyed || retired.isConnected()) {
+        continue;
+      }
+
+      await retired.reconnect().catch(() => undefined);
+      if (!retired.isConnected()) {
+        continue;
+      }
+
+      // Flush this agent's terminations now that its socket is up. An
+      // expired one is dropped, as an ordinary unsent send would be.
+      const now = Date.now();
+      for (const { send, until } of this.retiringTerminations.get(retired)?.splice(0) ?? []) {
+        if (until > now) {
+          send();
+        }
+      }
     }
   }
 
@@ -1720,7 +1789,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** Whether a call needs the socket, registered or not: one in progress, or one whose hangup is unsent. */
   private callsNeedSocket(): boolean {
     const now = Date.now();
-    return this.calls.size > 0 || this.unsent.some(({ until }) => until > now);
+    if (this.calls.size > 0 || this.unsent.some(({ until }) => until > now)) {
+      return true;
+    }
+    for (const entries of this.retiringTerminations.values()) {
+      if (entries.some(({ until }) => until > now)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Whether there is something for a reconnect to do. */

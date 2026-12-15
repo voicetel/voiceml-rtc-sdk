@@ -1,0 +1,127 @@
+// Identity change across connect, push and offline dialog termination:
+// the UserAgent From/To, digest username, token and device identity must all
+// agree, and a queued BYE must survive the replacement of its user agent.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device.js';
+import type { ParsedSipMessage } from './helpers/fake-registrar.js';
+import { FakeRegistrar, headerOf, parseDigestHeader } from './helpers/fake-registrar.js';
+import { tokenExpiringAt } from './helpers/fake-transport.js';
+
+const DOMAIN = 'client.vml.voice.tel';
+const TARGET = { params: { To: '+15555550100' } };
+const devices: Device[] = [];
+
+const tokenFor = (identity: string, seconds = 3600): string =>
+  tokenExpiringAt(Math.floor(Date.now() / 1000) + seconds, identity);
+
+function oneEach(registrars: FakeRegistrar[]): ReturnType<FakeRegistrar['transportConstructor']> {
+  let next = 0;
+  return function transport(logger: unknown, options: unknown) {
+    const registrar = registrars[next];
+    next += 1;
+    return new (registrar.transportConstructor())(logger, options);
+  } as unknown as ReturnType<FakeRegistrar['transportConstructor']>;
+}
+
+function makeRig(token: string, registrar = new FakeRegistrar(DOMAIN), transportConstructor = registrar.transportConstructor()) {
+  const device = new Device(token, {
+    logLevel: 'silent',
+    sip: {
+      domain: DOMAIN,
+      reconnectMinMs: 1_000,
+      reconnectJitter: false,
+      transportConstructor,
+      sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+    },
+  });
+  devices.push(device);
+  return { registrar, device };
+}
+
+const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+
+/** The From user and the digest username of each authenticated outgoing INVITE. */
+function inviteIdentity(messages: ParsedSipMessage[]): Array<{ from: string; digest: string }> {
+  return messages.flatMap((message) => {
+    const authorization = headerOf(message, 'proxy-authorization');
+    if (message.method !== 'INVITE' || authorization === undefined) {
+      return [];
+    }
+    const digest = parseDigestHeader(authorization).username ?? '';
+    const from = /<(?:sip|sips):([^@>;]+)@/.exec(headerOf(message, 'from') ?? '')?.[1] ?? '';
+    return [{ from, digest }];
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  for (const device of devices.splice(0)) {
+    device.destroy();
+  }
+  vi.useRealTimers();
+});
+
+describe('a token for another identity adopted before any user agent', () => {
+  it('places the first call from the new address, not the old', async () => {
+    const { device, registrar } = makeRig(tokenFor('alice'));
+    const connecting = device.connect(TARGET);
+    device.updateToken(tokenFor('bob'));
+
+    await connecting;
+    await tick();
+    const call = device.calls[0];
+    expect(call.status()).toBe('open');
+    expect(inviteIdentity(registrar.received)[0]).toEqual({ from: 'bob', digest: 'bob' });
+  });
+});
+
+describe('an identity update during an offline connect', () => {
+  it('places the first INVITE as the new identity once connectivity returns', async () => {
+    const { device, registrar } = makeRig(tokenFor('alice'));
+    registrar.script.connectError = new Error('network unreachable');
+
+    const connecting = device.connect(TARGET);
+    await tick();
+    device.updateToken(tokenFor('bob'));
+    await tick();
+
+    registrar.script.connectError = undefined;
+    await tick(1_000);
+    await tick(1_000);
+
+    const call = await connecting;
+    expect(call.status()).toBe('open');
+    expect(inviteIdentity(registrar.received)[0]).toEqual({ from: 'bob', digest: 'bob' });
+  });
+});
+
+describe('a queued dialog termination across an identity change', () => {
+  it('sends the old identity\u2019s BYE once the old socket reconnects', async () => {
+    const [first, second] = [new FakeRegistrar(DOMAIN), new FakeRegistrar(DOMAIN)];
+    const { device } = makeRig(tokenFor('alice'), first, oneEach([first, second]));
+    await device.register();
+
+    const call = await device.connect(TARGET);
+    await tick();
+    expect(call.status()).toBe('open');
+
+    // Offline, the call is closed: its BYE is queued, not sent.
+    first.dropConnection();
+    await tick();
+    call.disconnect();
+    await tick();
+    expect(first.received.some((message) => message.method === 'BYE')).toBe(false);
+
+    // Switching identity must not discard the queued BYE.
+    device.updateToken(tokenFor('bob'));
+    await tick(1_000);
+
+    // The old agent reconnects and flushes its BYE with its own credentials.
+    expect(first.received.some((message) => message.method === 'BYE')).toBe(true);
+    expect(device.identity).toBe('bob');
+  });
+});

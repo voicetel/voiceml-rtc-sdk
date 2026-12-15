@@ -365,7 +365,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * reports that it did. Otherwise keeps it for when signalling is back, if
    * that is soon enough for the send to mean anything.
    */
-  whenConnected = (send: () => void): boolean => {
+  whenConnected: (send: () => void, termination?: boolean) => boolean = (send) => {
     send();
     return true;
   };
@@ -558,6 +558,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Identifies the session for the transport's initial media factory. */
   ownsSession(session: Session): boolean {
     return this.session === session;
+  }
+
+  /**
+   * Whether the call has an established SIP dialog. A call that is still
+   * connecting (its INVITE unanswered) has none, and its identity can be
+   * replaced without deferral; an established dialog belongs to the identity
+   * it was placed from and must defer replacement until it ends.
+   */
+  hasEstablishedDialog(): boolean {
+    return String(this.session?.state) === SIP_STATE.Established;
   }
 
   /** Acquires the first microphone under this call's ownership. */
@@ -1254,9 +1264,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // sent, and the far side would hold the call until its media timed out.
   // Here the call ends at once either way, its microphone included.
   private endSession(session: Session): void {
+    // A dialog termination (BYE/CANCEL/486) must survive an identity change:
+    // it ends a dialog of the identity that placed it, so it is queued with a
+    // termination flag the transport keeps when the user agent is replaced.
     const sent = this.whenConnected(() => {
       void this.sendEnd(session).catch(() => undefined);
-    });
+    }, true);
     if (!sent) {
       session.sessionDescriptionHandler?.close();
       this.onTerminated?.();
