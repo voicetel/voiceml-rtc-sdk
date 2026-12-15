@@ -1084,15 +1084,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   async useOutputs(deviceIds: readonly string[]): Promise<void> {
     const calls = [...this.calls];
     const previous = this.outputDeviceIds;
+    // Publish the new choice before the calls move, so a call wired while the
+    // change is in flight reads it rather than the value it is replacing; a
+    // failed change puts the previous one back.
+    this.outputDeviceIds = [...deviceIds];
     const changed = await Promise.allSettled(calls.map((call) => call.useOutputs(deviceIds)));
     const stuck = changed.find((each) => each.status === 'rejected');
     if (stuck) {
+      this.outputDeviceIds = previous;
       const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
       await Promise.allSettled(moved.map((call) => call.useOutputs(previous)));
       throw new PlaybackError('Could not select the audio output.', stuck.reason);
     }
-
-    this.outputDeviceIds = [...deviceIds];
   }
 
   private trackCall(call: SipTransportCall): void {
