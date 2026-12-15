@@ -255,6 +255,24 @@ describe('an incoming call', () => {
     expect(heard).toEqual(['stop incoming']);
   });
 
+  it('stops ringing when one of two arriving calls is taken, as \u2019s does', async () => {
+    const { arrive, open } = await makeRig();
+    const first = await arrive();
+    const second = await arrive();
+    heard.length = 0;
+    second.call.accept();
+    await tick();
+    await open(second.media);
+    // The other call is still arriving and can be taken, but the ringtone
+    // is over: a call taken or ignored stops it, whichever others are
+    // pending — only a call that ends unanswered rings on for them.
+    expect(first.call.status()).toBe('pending');
+    expect(heard).toEqual(['stop incoming']);
+    first.call.reject();
+    await tick();
+    expect(heard).toEqual(['stop incoming']);
+  });
+
   it('does not ring during a call', async () => {
     const { place, open, arrive } = await makeRig({ allowIncomingWhileBusy: true });
     const { media } = await place();
