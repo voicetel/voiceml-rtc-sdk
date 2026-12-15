@@ -72,6 +72,9 @@ describe('ICE restart', () => {
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
+    // The failure that ends the ICE cycle retries through 's backoff,
+    // whose first delay is a millisecond.
+    await vi.advanceTimersByTimeAsync(1);
     await flushMicrotasks();
 
     const invitesAfter = registrar.received.filter((message) => !message.isResponse && message.method === 'INVITE').length;
@@ -94,7 +97,7 @@ describe('ICE restart', () => {
     expect(errors).toEqual([]);
   });
 
-  it('ends with media error 53405 when the restart is unanswered past its deadline', async () => {
+  it('ends with code 31003 when the restart stays unanswered past the retry budget', async () => {
     vi.useFakeTimers();
     const { registrar, device } = makeRig();
     registrar.script.challengeInvite = false;
@@ -129,10 +132,17 @@ describe('ICE restart', () => {
 
     await vi.advanceTimersByTimeAsync(9_999);
     expect(disconnected).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+    // The attempt deadline retries with backoff, as 's does. sip.js
+    // refuses a second invite while the unanswered one is still out, so
+    // the retries wait within the call; the budget of 30 seconds, counted
+    // from the first `reconnecting`, bounds them all the same.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(inviteCount).toBe(2);
+    expect(disconnected).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
     await flushMicrotasks();
 
-    expect(errors.map((error) => error.code)).toEqual([ErrorCode.MediaConnectionFailed]);
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.ConnectionTimeout]);
     expect(disconnected).toBe(true);
     expect(call.status()).toBe('closed');
   });
@@ -198,7 +208,6 @@ describe('ICE restart', () => {
     await flushMicrotasks();
     expect(call.status()).toBe('open');
     const ice = rig.registrar.sdhs[0].fakePeerConnection;
-    ice.setIceConnectionState('connected');
     const events: string[] = [];
     call.on('reconnecting', () => events.push('reconnecting'));
     call.on('reconnected', () => events.push('reconnected'));
@@ -213,17 +222,21 @@ describe('ICE restart', () => {
     return { ...rig, call, sent, ice, events, dropSocket };
   }
 
-  it('is over once it is accepted, when the media never stopped: no change of state says so', async () => {
-    const { call, events, dropSocket } = await openCall([200]);
+  it('restarts nothing when the media never stopped, as  restarts nothing healthy', async () => {
+    const { call, events, ice, sent, dropSocket } = await openCall([200]);
+    ice.setIceConnectionState('connected');
     await dropSocket();
 
-    expect(events).toEqual(['reconnecting', 'reconnected']);
+    // The socket came back and the media is connected: there is nothing
+    // to restart, and nothing to report.
+    expect(events).toEqual([]);
+    expect(sent.count).toBe(1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(call.status()).toBe('open');
   });
 
   it('is tried again after a wait when both ends began one (491)', async () => {
-    const { call, events, sent, dropSocket } = await openCall([491, 200]);
+    const { call, events, sent, ice, dropSocket } = await openCall([491, 200]);
     await dropSocket();
     expect(sent.count).toBe(2);
     expect(call.status()).toBe('reconnecting');
@@ -234,6 +247,9 @@ describe('ICE restart', () => {
     await vi.advanceTimersByTimeAsync(1_901);
     await flushMicrotasks(120);
     expect(sent.count).toBe(3);
+    // The retry was answered; the media, when it returns, ends the recovery.
+    ice.setIceConnectionState('connected');
+    await flushMicrotasks();
     expect(events).toEqual(['reconnecting', 'reconnected']);
   });
 
@@ -248,9 +264,12 @@ describe('ICE restart', () => {
     expect(events).toEqual(['reconnecting', 'reconnected']);
   });
 
-  it.each([488, 500])('that is refused (%i) leaves a call whose media is connected as it was', async (status) => {
-    const { call, events, dropSocket } = await openCall([status]);
+  it.each([488, 500])('that is refused (%i) does not end a call whose media returns', async (status) => {
+    const { call, events, ice, dropSocket } = await openCall([status]);
     await dropSocket();
+    // The refused restart did the media no harm: when it connects, the
+    // recovery is over, and the retry loop with it.
+    ice.setIceConnectionState('connected');
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(events).toEqual(['reconnecting', 'reconnected']);
@@ -272,12 +291,18 @@ describe('ICE restart', () => {
     expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.MediaConnectionFailed}`]);
   });
 
-  it('that is not answered does not end a call whose media is connected', async () => {
-    const { call, dropSocket } = await openCall(['silent']);
+  it('that is not answered keeps the call while the retry budget lasts, and ends it after', async () => {
+    const { call, events, dropSocket } = await openCall(['silent']);
     await dropSocket();
     await vi.advanceTimersByTimeAsync(15_000);
 
-    expect(call.status()).toBe('open');
+    // 's retry loop: the attempts go on, with backoff, until the
+    // 30 seconds' budget from the first `reconnecting` runs out.
+    expect(call.status()).toBe('reconnecting');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(call.status()).toBe('closed');
+    // 31003 is no media failure, so the error is told before the end.
+    expect(events).toEqual(['reconnecting', `error:${ErrorCode.ConnectionTimeout}`, 'disconnect']);
   });
 
   it('is asked for by that offer alone, and not by the next one', async () => {
@@ -292,7 +317,7 @@ describe('ICE restart', () => {
   });
 
   it('has an offer that arrives while its own is being made answered 491', async () => {
-    const { registrar, sent, dropSocket, call, events } = await openCall([200]);
+    const { registrar, sent, ice, dropSocket, call, events } = await openCall([200]);
     const sdh = registrar.sdhs[0];
     const getDescription = sdh.getDescription.bind(sdh);
     let gathered = (): void => undefined;
@@ -310,6 +335,8 @@ describe('ICE restart', () => {
     gathered();
     await flushMicrotasks(120);
     expect(sent.count).toBe(2);
+    ice.setIceConnectionState('connected');
+    await flushMicrotasks();
     expect(events).toEqual(['reconnecting', 'reconnected']);
     expect(call.status()).toBe('open');
   });
@@ -322,6 +349,51 @@ describe('ICE restart', () => {
     await dropSocket();
 
     expect(setLocalDescription).toHaveBeenCalledWith({ type: 'rollback' });
+  });
+});
+
+describe('ICE gathering that fails, as  fails it', () => {
+  async function openForGathering() {
+    vi.useFakeTimers();
+    const { registrar, device } = makeRig();
+    registrar.script.challengeInvite = false;
+    const call = await device.connect({ params: { To: '+18005550123' } });
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    const ice = registrar.sdhs[0].fakePeerConnection;
+    const restarts = () =>
+      registrar.received.filter((message) => !message.isResponse && message.method === 'INVITE').length - 1;
+    return { call, ice, restarts };
+  }
+
+  it('times out after fifteen seconds and restarts', async () => {
+    const { call, ice, restarts } = await openForGathering();
+    ice.setIceGatheringState('gathering');
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(call.status()).toBe('open');
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(call.status()).toBe('reconnecting');
+    expect(restarts()).toBe(1);
+  });
+
+  it('restarts when gathering completes without a candidate', async () => {
+    const { call, ice, restarts } = await openForGathering();
+    ice.setIceGatheringState('gathering');
+    ice.setIceGatheringState('complete');
+    await flushMicrotasks();
+    expect(call.status()).toBe('reconnecting');
+    expect(restarts()).toBe(1);
+  });
+
+  it('does nothing when gathering completes with a candidate', async () => {
+    const { call, ice, restarts } = await openForGathering();
+    ice.setIceGatheringState('gathering');
+    ice.emitIceCandidate();
+    ice.setIceGatheringState('complete');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(call.status()).toBe('open');
+    expect(restarts()).toBe(0);
   });
 });
 

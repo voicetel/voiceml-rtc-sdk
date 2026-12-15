@@ -85,7 +85,7 @@ describe('SipTransport construction and configuration', () => {
 
     const invite = registrar.received.find((message) =>
       message.method === 'INVITE' && headerOf(message, 'proxy-authorization'));
-    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 106 105 13 126$/m);
+    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 103 9 8 106 105 13 126$/m);
   });
 
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
@@ -158,10 +158,10 @@ describe('SipTransport registration and token digest auth', () => {
     const errors: VoiceMLError[] = [];
     device.on('error', (err) => errors.push(err));
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpired });
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenExpiredVoice });
     expect(device.state).toBe('unregistered');
     expect(errors).toHaveLength(1);
-    expect(errors[0].code).toBe(ErrorCode.AccessTokenExpired);
+    expect(errors[0].code).toBe(ErrorCode.AccessTokenExpiredVoice);
 
     // Advancing timers must not trigger any further REGISTER attempts while token is expired.
     const countAfterFail = registrar.received.filter((m) => !m.isResponse && m.method === 'REGISTER').length;
@@ -226,7 +226,7 @@ describe('SipTransport registration and token digest auth', () => {
 });
 
 describe('SipTransport outgoing calls', () => {
-  it('places an outgoing call without registering, answers 407 proxy auth with token, passes params and codec-filtered SDP, and opens', async () => {
+  it('places an outgoing call without registering, answers 407 proxy auth with token, passes params and codec-ordered SDP, and opens', async () => {
     const { device, registrar } = track(makeRig());
     expect(device.state).toBe('unregistered');
 
@@ -286,8 +286,8 @@ describe('SipTransport outgoing calls', () => {
     expect(authedInvite.requestUri).toBe(`sip:+18005550123@${DOMAIN}`);
     expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual(params);
 
-    // SDP sent in INVITE was filtered to Opus (with FEC), PCMU, PCMA, CN, telephone-event.
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 106 105 13 126');
+    // The SDP of the INVITE has Opus (with FEC), PCMU and PCMA first, and the others after them.
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
     expect(registrar.sdhs[0].localDescriptions[0]).toContain('useinbandfec=1');
 
     // Hang up locally -> sends BYE.
@@ -670,7 +670,7 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     call.on('reconnecting', (err) => states.push(`reconnecting:${err.code}`));
     call.on('reconnected', () => states.push('reconnected'));
 
-    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     expect(call.status()).toBe('reconnecting');
 
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
@@ -702,7 +702,7 @@ describe('SipTransport reconnection and wake recovery', () => {
 
     expect(device.state).toBe('unregistered');
     expect(call.status()).toBe('open');
-    expect(deviceEvents).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`]);
+    expect(deviceEvents).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`, 'unregistered']);
 
     // First retry at 100 ms fails.
     await vi.advanceTimersByTimeAsync(100);
@@ -733,12 +733,12 @@ describe('SipTransport reconnection and wake recovery', () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     registrar.script.connectError = new Error('offline');
     registrar.dropConnection();
-    await vi.advanceTimersByTimeAsync(49);
+    await vi.advanceTimersByTimeAsync(59);
     expect(registrar.connectCount).toBe(1);
-    random.mockReturnValue(0.5);
+    random.mockReturnValue(0.75);
     await vi.advanceTimersByTimeAsync(1);
     expect(registrar.connectCount).toBe(2);
-    await vi.advanceTimersByTimeAsync(149);
+    await vi.advanceTimersByTimeAsync(239);
     expect(registrar.connectCount).toBe(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(registrar.connectCount).toBe(3);

@@ -415,3 +415,28 @@ export function asVoiceMLError(error: unknown, fallbackCode: number = ErrorCode.
 
   return voiceMLError(fallbackCode, message, error);
 }
+
+/**
+ * Maps the failure of the initial microphone acquisition itself, the way
+ * 's SDK maps it: a permission denial — by name, or by the legacy
+ * code 31208 an older SDK's error carries — to 31401, and every other
+ * rejection to 31402, with the browser's error kept as the originalError.
+ * Only the acquisition goes through it: a failure of the offer, the
+ * connection, the playback or a device switch keeps its own mapping.
+ */
+export function asCaptureError(error: unknown): VoiceMLError {
+  if (isVoiceMLError(error)) {
+    return error;
+  }
+
+  // Read by name and by the legacy code: some browsers give errors that
+  // are not DOMExceptions, and 's SDK counts a code of 31208 as a
+  // permission denial whichever name carries it.
+  const record =
+    typeof error === 'object' && error !== null ? (error as { name?: unknown; code?: unknown }) : {};
+  const name = typeof record.name === 'string' ? record.name : '';
+  if (record.code === 31208 || PERMISSION_DENIED.includes(name)) {
+    return voiceMLError(ErrorCode.MicrophonePermissionDenied, undefined, error);
+  }
+  return voiceMLError(ErrorCode.MicrophoneAcquisitionFailed, undefined, error);
+}

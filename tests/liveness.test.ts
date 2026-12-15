@@ -85,17 +85,17 @@ afterEach(() => {
 });
 
 describe('a socket on which the platform stops answering', () => {
-  it('is given up within the interval and the time for an answer, and opened again', async () => {
+  it('is given up 15 seconds after it was last heard of, without an error, and opened again', async () => {
     const { device, registrar, events } = makeRig();
     await device.register();
     events.length = 0;
     goSilent(registrar);
 
-    await tick(39_999);
+    await tick(14_999);
     expect(device.state).toBe('registered');
     await tick(1);
     expect(device.state).toBe('unregistered');
-    expect(events).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`]);
+    expect(events).toEqual(['unregistered']);
 
     await tick(1_000);
     expect(device.state).toBe('registered');
@@ -115,19 +115,17 @@ describe('a socket on which the platform stops answering', () => {
     expect(device.state).toBe('unregistered');
 
     await tick(1_000);
-    expect(events).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`, 'registered']);
+    expect(events).toEqual(['unregistered', 'registered']);
   });
 
-  it('is given less time by a wake while a question waits, and no more by a second one', async () => {
+  it('is given no more time by a wake while a question waits', async () => {
     const { device, registrar } = makeRig();
     await device.register();
     goSilent(registrar);
-    await tick(31_000);
+    await tick(11_000);
 
     page.raise('online');
-    await tick(3_000);
-    page.raise('online');
-    await tick(1_999);
+    await tick(3_999);
     expect(device.state).toBe('registered');
     await tick(1);
 
@@ -145,7 +143,7 @@ describe('a socket on which the platform stops answering', () => {
     await tick(6_000);
     expect(registrar.connectCount).toBe(2);
     expect(call.status()).toBe('open');
-    expect(events).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`]);
+    expect(events).toEqual([]);
 
     call.disconnect();
     await tick();
@@ -184,6 +182,39 @@ describe('a socket on which the platform answers', () => {
 
     expect(questions(registrar)).toBe(5);
     expect(events).toEqual([]);
+    expect(registrar.connectCount).toBe(1);
+  });
+
+  it('is not asked about while anything else arrives on it', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    device.on('incoming', (call) => call.ignore());
+    for (let i = 0; i < 10; i += 1) {
+      await tick(9_000);
+      registrar.sendIncomingInvite();
+    }
+    expect(questions(registrar)).toBe(0);
+
+    await tick(10_000);
+    expect(questions(registrar)).toBe(1);
+  });
+
+  it('is kept when something else arrives in place of the answer', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const deliver = registrar.handleClientMessage.bind(registrar);
+    vi.spyOn(registrar, 'handleClientMessage').mockImplementation((raw) => {
+      if (!raw.startsWith('OPTIONS')) {
+        deliver(raw);
+      }
+    });
+    device.on('incoming', (call) => call.ignore());
+
+    await tick(14_000);
+    registrar.sendIncomingInvite();
+    await tick(14_000);
+
+    expect(device.state).toBe('registered');
     expect(registrar.connectCount).toBe(1);
   });
 

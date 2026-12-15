@@ -55,6 +55,10 @@ class FakeConnection {
         id: 'O', type: 'outbound-rtp', kind: 'audio', timestamp: this.readings, codecId: 'C',
         packetsSent: this.totals.sent, bytesSent: this.totals.bytesOut,
       },
+      { id: 'T', type: 'transport', timestamp: this.readings, selectedCandidatePairId: 'P' },
+      { id: 'P', type: 'candidate-pair', timestamp: this.readings, localCandidateId: 'LC', remoteCandidateId: 'RC' },
+      { id: 'LC', type: 'local-candidate', timestamp: 1, address: '198.51.100.2' },
+      { id: 'RC', type: 'remote-candidate', timestamp: 1, ip: '203.0.113.7' },
     ];
     if (now.rtt !== undefined) {
       entries.push({ id: 'R', type: 'remote-inbound-rtp', kind: 'audio', roundTripTime: now.rtt, timestamp: 1 });
@@ -128,6 +132,13 @@ describe('a sample', () => {
 
     expect(samples[0].packetsLostFraction).toBe(0);
     expect(samples[0].totals.packetsLostFraction).toBe(100);
+  });
+
+  it('carries the addresses of the pair of ICE in use, as ’s samples do', async () => {
+    const { samples, seconds } = makeRig();
+    await seconds(1);
+
+    expect(samples[0]).toMatchObject({ localAddress: '198.51.100.2', remoteAddress: '203.0.113.7' });
   });
 
   it('reports nothing, never a loss, for the second a renegotiation switches the entry', async () => {
@@ -246,6 +257,23 @@ describe('a warning', () => {
     expect(events).toEqual(['+network-quality-high-rtt']);
   });
 
+  it('warms up from the making of the monitor, as ’s warms up from the making of the Call', async () => {
+    const connection = new FakeConnection();
+    connection.next = { rtt: 0.42 };
+    const monitor = new MediaMonitor();
+    monitors.push(monitor);
+    const events: string[] = [];
+    monitor.on('warning', (name) => events.push(`+${name}`));
+
+    // The call rings for six seconds before its media opens: the warm-up is
+    // over by the answer, and the third bad second warns at once.
+    await vi.advanceTimersByTimeAsync(6_000);
+    monitor.start({ connection: asConnection(connection) });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(events).toEqual(['+network-quality-high-rtt']);
+  });
+
   it('lasts five seconds at least', async () => {
     const { connection, events, seconds } = makeRig();
     await seconds(7);
@@ -353,6 +381,33 @@ describe('the volumes', () => {
     expect(contexts[0].closed).toBe(true);
   });
 
+  it('are measured from when the remote media arrives, before the samples start, as  measures them', async () => {
+    const monitor = new MediaMonitor();
+    monitors.push(monitor);
+    const volumes: number[][] = [];
+    const samples: CallSample[] = [];
+    monitor.on('volume', (...pair) => volumes.push(pair));
+    monitor.on('sample', (sample) => samples.push(sample));
+    const stream = {} as MediaStream;
+
+    // The early media of a call that still rings.
+    monitor.startVolumes(stream, stream);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(volumes.length).toBeGreaterThanOrEqual(3);
+    expect(samples).toEqual([]);
+
+    // The answer starts the samples, and keeps the one volume polling.
+    monitor.start({ connection: asConnection(new FakeConnection()), local: stream, remote: stream });
+    const before = volumes.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(samples).toHaveLength(1);
+    expect(volumes.length - before).toBeGreaterThanOrEqual(15);
+    expect(volumes.length - before).toBeLessThanOrEqual(25);
+
+    monitor.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('are done without where the browser refuses a context', async () => {
     vi.stubGlobal('AudioContext', class {
       constructor() {
@@ -411,6 +466,29 @@ describe('readStats()', () => {
     ]);
 
     expect(stats).toMatchObject({ packetsReceived: 5, bytesReceived: 3, jitter: 10 });
+  });
+
+  it('reads the addresses of the pair the transport in use has selected, with the old spelling of the remote one', async () => {
+    const stats = await read([
+      { id: 'T', type: 'transport', timestamp: 7, selectedCandidatePairId: 'P' },
+      { id: 'P', type: 'candidate-pair', timestamp: 7, localCandidateId: 'LC', remoteCandidateId: 'RC' },
+      { id: 'LC', type: 'local-candidate', timestamp: 7, address: '198.51.100.2' },
+      { id: 'RC', type: 'remote-candidate', timestamp: 7, ip: '203.0.113.7' },
+    ]);
+
+    expect(stats.localAddress).toBe('198.51.100.2');
+    expect(stats.remoteAddress).toBe('203.0.113.7');
+  });
+
+  it('reads no addresses while the transport last reported has selected no pair, as  reads none', async () => {
+    const stats = await read([
+      { id: 'T', type: 'transport', timestamp: 7, selectedCandidatePairId: 'P' },
+      { id: 'P', type: 'candidate-pair', timestamp: 7, localCandidateId: 'LC', remoteCandidateId: 'RC' },
+      { id: 'T2', type: 'transport', timestamp: 8 },
+    ]);
+
+    expect(stats.localAddress).toBeUndefined();
+    expect(stats.remoteAddress).toBeUndefined();
   });
 });
 

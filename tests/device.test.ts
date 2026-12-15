@@ -790,21 +790,36 @@ describe('updateToken()', () => {
     });
 
     expect(() => device.updateToken('not-a-token')).not.toThrow();
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
 
-    expect(errors).toEqual([31204]);
+    expect(errors).toEqual([20101]);
     expect(device.token).toBe(TOKEN);
     expect(device.identity).toBe('alice');
     expect(device.state).toBe('registered');
   });
 
-  it('does nothing with the token the device has, the expiry notice included', async () => {
-    const { device, transport, events } = await registered({}, tokenExpiringAt(NOW / 1000 + 60));
+  it('raises no error for a device that was destroyed meanwhile', async () => {
+    const { device, transport } = await registered();
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    vi.spyOn(transport, 'updateToken').mockImplementation(() => {
+      throw new Error('unreadable');
+    });
+
+    device.updateToken('not-a-token');
+    device.destroy();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('with the token the device has, gives the transport nothing to do', async () => {
+    const { device, transport } = await registered();
     const given = vi.spyOn(transport, 'updateToken');
-    device.on('tokenWillExpire', () => device.updateToken(device.token));
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    device.updateToken(device.token);
 
-    expect(events.filter((event) => event === 'tokenWillExpire')).toHaveLength(1);
     expect(given).not.toHaveBeenCalled();
   });
 
@@ -846,10 +861,11 @@ describe('updateOptions()', () => {
     expect(second.media.ignored).toBe(1);
   });
 
-  it('reschedules tokenWillExpire when tokenRefreshMs changes while registered', async () => {
-    const { device, events } = await registered({}, tokenExpiringAt(NOW / 1000 + 60));
+  it('gives tokenWillExpire another lead from the next connection on', async () => {
+    const { device, transport, events } = await registered({}, tokenExpiringAt(NOW / 1000 + 60));
 
     device.updateOptions({ tokenRefreshMs: 20_000 });
+    transport.emit('connected');
     await vi.advanceTimersByTimeAsync(39_999);
 
     expect(events).toEqual([]);
@@ -957,7 +973,7 @@ describe('tokenWillExpire', () => {
 
   it('splits long delays without firing early', async () => {
     const delay = 800 * HOUR;
-    const { events } = makeDevice({}, tokenExpiringAt((NOW + delay) / 1000));
+    const { events } = await registered({}, tokenExpiringAt((NOW + delay) / 1000));
     await vi.advanceTimersByTimeAsync(delay - 10001);
     expect(events).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
@@ -995,12 +1011,29 @@ describe('tokenWillExpire', () => {
     expect(made.events).toEqual(['tokenWillExpire']);
   });
 
-  it('also warns outgoing-only devices', async () => {
-    const { events } = unregistered();
+  it('warns a device that only places calls from its first call on', async () => {
+    const idle = unregistered();
+    const calling = unregistered();
+    await calling.device.connect();
 
     await vi.advanceTimersByTimeAsync(HOUR);
 
-    expect(events).toEqual(['tokenWillExpire']);
+    expect(idle.events).toEqual([]);
+    expect(calling.events).toEqual(['tokenWillExpire']);
+  });
+
+  it('counts from the first registration or call with a transport that does not report its connection', async () => {
+    const registers = unregistered();
+    registers.transport.reportsConnection = false;
+    await registers.device.register();
+    const calls = unregistered();
+    calls.transport.reportsConnection = false;
+    await calls.device.connect();
+
+    await vi.advanceTimersByTimeAsync(HOUR);
+
+    expect(registers.events).toContain('tokenWillExpire');
+    expect(calls.events).toEqual(['tokenWillExpire']);
   });
 
   it('continues after unregistering', async () => {
@@ -1267,6 +1300,7 @@ describe('the page being hidden', () => {
   it('keeps the expiry notice for when the page is back', async () => {
     const window = stubWindow();
     const made = makeDevice({}, tokenExpiringAt(Math.floor(Date.now() / 1000) + 60));
+    (await made.device.connect()).disconnect();
 
     window.hide(true);
     await vi.advanceTimersByTimeAsync(55_000);

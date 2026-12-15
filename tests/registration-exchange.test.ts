@@ -112,7 +112,7 @@ describe('a re-REGISTER with a new token that fails', () => {
     registrar.received.length = 0;
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(errors.map((error) => error.code)).toEqual([ErrorCode.AccessTokenExpired]);
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.AccessTokenExpiredVoice]);
     expect(registrar.received.filter((message) => message.method === 'REGISTER')).toEqual([]);
   });
 });

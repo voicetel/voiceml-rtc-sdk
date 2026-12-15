@@ -21,10 +21,24 @@ interface Track {
   stop(): void;
 }
 
+interface Stream {
+  getTracks(): Track[];
+  getAudioTracks(): Track[];
+  clone(): Stream;
+}
+
 const makeTrack = (id: string): Track => {
   const track: Track = { id, enabled: true, stopped: false, stop: () => (track.stopped = true) };
   return track;
 };
+
+// As a browser's stream: a clone carries new tracks of its own, which are
+// stopped without stopping the ones cloned from.
+const makeStream = (track: Track): Stream => ({
+  getTracks: () => [track],
+  getAudioTracks: () => [track],
+  clone: () => makeStream(makeTrack(`${track.id}-c`)),
+});
 
 let opened: Array<{ constraints: MediaStreamConstraints; track: Track }> = [];
 let refuseMicrophone: unknown;
@@ -45,7 +59,7 @@ beforeEach(() => {
         }
         const track = makeTrack(`track-${opened.length}`);
         opened.push({ constraints, track });
-        return { getTracks: () => [track], getAudioTracks: () => [track] };
+        return makeStream(track);
       },
     },
   });
@@ -159,6 +173,44 @@ describe('call quality', () => {
   });
 });
 
+describe('the warning of a lost ICE connectivity', () => {
+  it('is raised on the loss, without data, and cleared on the recovery, as  raises and clears it', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const warnings: unknown[][] = [];
+    const cleared: string[] = [];
+    call.on('warning', (...args: unknown[]) => warnings.push(args));
+    call.on('warning-cleared', (name) => cleared.push(name));
+    const pc = registrar.sdhs[0].fakePeerConnection;
+
+    pc.setIceConnectionState('disconnected');
+    expect(warnings).toEqual([['ice-connectivity-lost', undefined]]);
+    //  emits `reconnecting` only when a restart actually begins; a
+    // disconnection without the low-bytes evidence leaves the call open.
+    expect(call.status()).toBe('open');
+
+    pc.setIceConnectionState('connected');
+    expect(cleared).toEqual(['ice-connectivity-lost']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('is cleared after a failure that never raised it, as  clears it', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const warnings: string[] = [];
+    const cleared: string[] = [];
+    call.on('warning', (name) => warnings.push(name));
+    call.on('warning-cleared', (name) => cleared.push(name));
+    const pc = registrar.sdhs[0].fakePeerConnection;
+
+    pc.setIceConnectionState('failed');
+    expect(warnings).toEqual([]);
+
+    pc.setIceConnectionState('connected');
+    expect(cleared).toEqual(['ice-connectivity-lost']);
+  });
+});
+
 describe('device.audio', () => {
   it('is null where there are no media devices, or the transport cannot change them', () => {
     const custom = new Device('t', { transport: new FakeTransport() });
@@ -174,8 +226,11 @@ describe('device.audio', () => {
     await openCall(device).then((call) => call.disconnect());
     expect(offered).toEqual([{ audio: true, video: false }]);
 
+    // The selection is acquired at once, as  acquires: it does not
+    // wait for a call to need it.
     await device.audio!.setInputDevice('headset');
-    expect(opened).toEqual([]);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].constraints).toEqual({ audio: { deviceId: { exact: 'headset' } } });
     await openCall(device);
     expect(offered.at(-1)).toEqual({ audio: { deviceId: { exact: 'headset' } }, video: false });
   });
@@ -203,7 +258,13 @@ describe('device.audio', () => {
 
     expect(opened[0].constraints).toEqual({ audio: { deviceId: { exact: 'headset' } } });
     expect(used).toHaveLength(1);
-    expect(opened[0].track.enabled).toBe(false);
+    // The call is given a clone of the stream the selection holds: the
+    // clone is muted as the track it replaces was, and the selection's own
+    // track is left alone.
+    const sent = (used[0] as Stream).getAudioTracks();
+    expect(sent[0].enabled).toBe(false);
+    expect(sent[0].id).not.toBe(opened[0].track.id);
+    expect(opened[0].track.enabled).toBe(true);
     expect(call.status()).toBe('open');
   });
 
@@ -220,16 +281,41 @@ describe('device.audio', () => {
     expect(call.status()).toBe('open');
   });
 
-  it('closes a microphone that was opened for a call that ended meanwhile', async () => {
-    const { device, used } = makeRig();
+  it('keeps the microphone a selection holds when a call ends meanwhile', async () => {
+    const { device } = makeRig();
     const call = await openCall(device);
     const change = device.audio!.setInputDevice('headset');
     await vi.waitFor(() => expect(opened).toHaveLength(1));
     call.disconnect();
     await change;
 
-    expect(opened[0].track.stopped || used.length === 1).toBe(true);
-    expect(opened[0].track.stopped).toBe(used.length === 0);
+    // The stream belongs to the selection, not to the call: it outlives the
+    // call, and only the call's own clone is stopped as the call ends.
+    expect(opened[0].track.stopped).toBe(false);
+    expect(device.audio!.inputDevice?.deviceId).toBe('headset');
+    expect(device.audio!.inputStream).not.toBeNull();
+  });
+
+  it('refuses to unset the microphone while a call is in progress, and releases it after', async () => {
+    const { device } = makeRig();
+    await device.audio!.setInputDevice('headset');
+    const call = await openCall(device);
+
+    //  rejects a live unset: the calls in progress are not left
+    // without a microphone.
+    await expect(device.audio!.unsetInputDevice()).rejects.toMatchObject({
+      name: 'InvalidStateError',
+      message: 'Cannot unset input device while a call is in progress.',
+    });
+    expect(opened[0].track.stopped).toBe(false);
+    expect(device.audio!.inputDevice?.deviceId).toBe('headset');
+
+    call.disconnect();
+    await flush();
+    await device.audio!.unsetInputDevice();
+    expect(opened[0].track.stopped).toBe(true);
+    expect(device.audio!.inputDevice).toBeNull();
+    expect(device.audio!.inputStream).toBeNull();
   });
 
   it('plays a call on the speaker chosen, before it and during it', async () => {

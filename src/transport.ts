@@ -22,6 +22,18 @@ import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './
  * The events of a transport.
  */
 export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | 'callEndedPush' | 'wakeTimeout'> {
+  /**
+   * The connection to the platform is open, for the first time or again. The
+   * notice that the token will expire is counted from here. For a transport
+   * that does not raise it, it is counted from the first registration or call.
+   */
+  connected: () => void;
+  /**
+   * The identity is being registered again without having been asked for:
+   * after a connection that was lost, or with a new token. `registered` or
+   * `unregistered` follows.
+   */
+  registering: () => void;
   /** The identity is registered: the device can be reached for calls. */
   registered: () => void;
   /** The registration is gone: the connection dropped, or the platform ended it. */
@@ -92,6 +104,23 @@ export interface Transport extends Emitter<TransportEvents> {
   useInput?(constraints: MediaTrackConstraints): Promise<void>;
 
   /**
+   * Captures from this held stream from now on: calls in progress take a
+   * clone of it and change over, all of them or none, and later calls are
+   * given clones too. The acquisition is a promise: a call that starts
+   * while it runs waits for the selection instead of opening a microphone
+   * of its own. The stream belongs to the caller: what a call stops as it
+   * ends is its own clone, never the stream itself. A transport without it
+   * takes selections as useInput constraints, acquired per call.
+   */
+  useInputStream?(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void>;
+
+  /**
+   * Forgets the held stream: later calls capture afresh, with these
+   * constraints. Calls in progress keep the clones they have.
+   */
+  clearInput?(constraints: MediaTrackConstraints): Promise<void>;
+
+  /**
    * Plays on this device from now on, calls in progress included. An empty
    * string is the browser's default.
    */
@@ -146,8 +175,8 @@ export interface TransportCallEvents {
   reconnecting: (error: VoiceMLError) => void;
   /** The media connection is back. */
   reconnected: () => void;
-  /** A quality measure crossed a threshold. */
-  warning: (name: string, data: WarningData) => void;
+  /** A quality measure crossed a threshold, or the ICE connectivity was lost. */
+  warning: (name: string, data?: WarningData | undefined) => void;
   /** A quality measure is back within its threshold. */
   warningCleared: (name: string) => void;
   /** A sample of the call's media. */
