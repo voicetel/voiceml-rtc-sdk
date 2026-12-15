@@ -29,6 +29,8 @@ import type {
 
 export const DEFAULT_PUSH_WAKE_TIMEOUT_MS = 45_000;
 const ENDED_CALL_RETENTION_MS = 120_000;
+/** How long the first push-registration read may take before the device goes on without push. */
+const GET_REGISTRATION_TIMEOUT_MS = 10_000;
 
 export interface PushWakeEvents {
   /** Emitted when the device push registration changes (new token, rotation, or cleared). */
@@ -134,6 +136,25 @@ interface PendingWakeEntry {
   timer: ReturnType<typeof setTimeout>;
 }
 
+// A registration read that never settles would hang every register() and
+// connect() behind it: after the deadline the device goes on without push,
+// and the timer is let go when the read settles first.
+function withDeadline(promise: Promise<PushRegistration | null>): Promise<PushRegistration | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<PushRegistration | null>((resolve) => {
+    timer = setTimeout(() => {
+      timer = undefined;
+      resolve(null);
+    }, GET_REGISTRATION_TIMEOUT_MS);
+  });
+
+  return Promise.race([promise, deadline]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
+}
+
 export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly adapter: PushAdapter;
   private readonly onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
@@ -203,7 +224,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       // Keep subscriptions synchronous so callers can forward adapter events
       // immediately after start(), but turn host throws into promise rejections.
       this.subscribeAdapter();
-      initialRegistration = Promise.resolve().then(() => this.adapter.getRegistration());
+      initialRegistration = withDeadline(Promise.resolve().then(() => this.adapter.getRegistration()));
     } catch (error) {
       initialRegistration = Promise.reject(error);
     }
