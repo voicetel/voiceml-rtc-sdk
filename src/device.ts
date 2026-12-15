@@ -79,13 +79,14 @@ export interface DeviceOptions {
   allowIncomingWhileBusy?: boolean;
 
   /**
-   * The name of the application, for the records. Accepted as  takes
-   * it; the SDK sends no telemetry, so it is only logged at debug.
+   * The name of the application, included as publisher metadata with call
+   * feedback when the built-in transport is used. A custom transport decides
+   * its own publication behavior.
    */
   appName?: string;
 
   /**
-   * The version of the application, likewise for the records.
+   * The version of the application, included with `appName` in feedback metadata.
    */
   appVersion?: string;
 
@@ -198,7 +199,7 @@ function refreshLead(given: number | undefined): number {
 }
 
 /** The options of 's Device that are the transport's here. */
-const TRANSPORT_OPTIONS = ['codecPreferences', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
+const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
 
 /** The transport that was given, or the built-in one. */
 function transportOf(token: string, options: DeviceOptions | undefined): Transport {
@@ -695,9 +696,15 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /** The options of later calls that are the transport's to change. */
   private forwardTransportOptions(options: UpdateDeviceOptions): void {
-    const { codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
-    if (codecPreferences !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
-      this.transport.updateOptions?.({ codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs });
+    const { appName, appVersion, codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
+    const hasAppName = Object.prototype.hasOwnProperty.call(options, 'appName');
+    const hasAppVersion = Object.prototype.hasOwnProperty.call(options, 'appVersion');
+    if (hasAppName || hasAppVersion || codecPreferences !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
+      this.transport.updateOptions?.({
+        ...(hasAppName ? { appName } : {}),
+        ...(hasAppVersion ? { appVersion } : {}),
+        codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs,
+      });
     }
   }
 

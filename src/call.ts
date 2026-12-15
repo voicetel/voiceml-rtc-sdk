@@ -16,7 +16,7 @@ import { PublicEmitter, detached, runAll } from './emitter.js';
 import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
 import { CallDirection, CallStatus } from './types.js';
-import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, WarningData } from './types.js';
 
 const token = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
 const quoted = String.raw`"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[ -~])*"`;
@@ -138,8 +138,11 @@ export class Call extends PublicEmitter<CallEvents> {
     OneWayAudio: 'one-way-audio',
   } as const;
 
-  /** The scores a call can be rated with, as .Call.FeedbackScore numbers them. */
-  static readonly FeedbackScore = { One: 1, Two: 2, Three: 3, Four: 4, Five: 5 } as const;
+  /** The scores and reverse mappings of 's numeric FeedbackScore enum. */
+  static readonly FeedbackScore = {
+    1: 'One', 2: 'Two', 3: 'Three', 4: 'Four', 5: 'Five',
+    One: 1, Two: 2, Three: 3, Four: 4, Five: 5,
+  } as const;
 
   /** One placed from this device, or one placed to it. */
   readonly direction: CallDirection;
@@ -297,6 +300,35 @@ export class Call extends PublicEmitter<CallEvents> {
    */
   isMuted(): boolean {
     return this.media.isMuted();
+  }
+
+  /**
+   * Reports call-quality feedback. No score means the user declined. Invalid
+   * values throw at once; publication failures are logged by the transport and
+   * do not reject this Promise, as 's publisher does.
+   */
+  postFeedback(score?: FeedbackScore | null, issue?: FeedbackIssue | null): Promise<void> {
+    if (score === undefined || score === null) {
+      return this.publishFeedback(null, null);
+    }
+
+    if (!(Object.values(Call.FeedbackScore) as unknown[]).includes(score)) {
+      throw new InvalidArgumentError(`Feedback score must be one of: ${Object.values(Call.FeedbackScore)}`);
+    }
+
+    if (issue !== undefined && issue !== null && !Object.values(Call.FeedbackIssue).includes(issue)) {
+      throw new InvalidArgumentError(`Feedback issue must be one of: ${Object.values(Call.FeedbackIssue)}`);
+    }
+
+    return this.publishFeedback(score, issue);
+  }
+
+  private publishFeedback(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined): Promise<void> {
+    try {
+      return Promise.resolve(this.media.postFeedback?.(score, issue, this.direction)).catch(() => undefined);
+    } catch {
+      return Promise.resolve();
+    }
   }
 
   /**

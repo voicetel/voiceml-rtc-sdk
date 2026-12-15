@@ -78,6 +78,108 @@ describe('SipTransport construction and configuration', () => {
     expect(device.identity).toBe('alice');
   });
 
+  it('carries Device appName/appVersion in feedback publisher metadata', async () => {
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    vi.stubGlobal('fetch', fetch);
+    const registrar = new FakeRegistrar(DOMAIN);
+    registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    const device = new Device(TOKEN, {
+      appName: 'desk-phone', appVersion: '3.4.5',
+      sip: {
+        server: SERVER, domain: DOMAIN,
+        transportConstructor: registrar.transportConstructor(),
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    activeDevices.push(device);
+    await device.register();
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await waitForOpen(call);
+    await call.postFeedback(4, 'echo');
+
+    const options = (fetch.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(options.body)).publisher_metadata).toEqual({
+      app_name: 'desk-phone', app_version: '3.4.5',
+    });
+
+    device.updateOptions({ appName: 'desk-phone-next' });
+    await call.postFeedback(5, 'noisy-call');
+    const existing = (fetch.mock.calls[1] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(existing.body)).publisher_metadata).toEqual({
+      app_name: 'desk-phone', app_version: '3.4.5',
+    });
+
+    call.disconnect();
+    await vi.waitFor(() => expect(call.status()).toBe('closed'));
+    const later = await device.connect({ params: { To: 'client:carol' } });
+    await waitForOpen(later);
+    await later.postFeedback(5, 'noisy-call');
+    const updated = (fetch.mock.calls[2] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(updated.body)).publisher_metadata).toEqual({
+      app_name: 'desk-phone-next', app_version: '3.4.5',
+    });
+
+    device.updateOptions({ appVersion: undefined } as unknown as Parameters<Device['updateOptions']>[0]);
+    later.disconnect();
+    await vi.waitFor(() => expect(later.status()).toBe('closed'));
+    const withoutVersion = await device.connect({ params: { To: 'client:carol' } });
+    await waitForOpen(withoutVersion);
+    await withoutVersion.postFeedback(5, 'noisy-call');
+    const clearedVersion = (fetch.mock.calls[3] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(clearedVersion.body)).publisher_metadata).toEqual({ app_name: 'desk-phone-next' });
+
+    device.updateOptions({ appName: undefined } as unknown as Parameters<Device['updateOptions']>[0]);
+    withoutVersion.disconnect();
+    await vi.waitFor(() => expect(withoutVersion.status()).toBe('closed'));
+    const withoutMetadata = await device.connect({ params: { To: 'client:carol' } });
+    await waitForOpen(withoutMetadata);
+    await withoutMetadata.postFeedback(5, 'noisy-call');
+    const clearedAll = (fetch.mock.calls[4] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(clearedAll.body)).publisher_metadata).toEqual({});
+  });
+
+  it.each([['REGISTER', true], ['INVITE', false]] as const)('discovers EndpointEvents during %s and posts public Call feedback', async (_method, duringRegister) => {
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device, registrar } = track(makeRig());
+    if (duringRegister) registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    await device.register();
+    if (!duringRegister) registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await waitForOpen(call);
+    await call.postFeedback(5, 'one-way-audio');
+
+    expect(fetch).toHaveBeenCalledOnce();
+    const [url, options] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://reserved.example/v4/EndpointEvents');
+    const event = JSON.parse(String(options.body));
+    expect(event).toMatchObject({
+      group: 'feedback', name: 'received',
+      payload: { call_sid: call.parameters.CallSid, direction: 'OUTGOING', quality_score: 5, issue_name: 'one-way-audio' },
+    });
+  });
+
+  it('uses the same temporary connection ID on an outgoing INVITE and its early feedback', async () => {
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device, registrar } = track(makeRig());
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    await device.register();
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    expect(call.parameters.CallSid).toBeUndefined();
+
+    await call.postFeedback(2, 'audio-latency');
+    expect(fetch).toHaveBeenCalledOnce();
+    const options = (fetch.mock.calls[0] as unknown as [string, RequestInit])[1];
+    const event = JSON.parse(String(options.body));
+    const invite = registrar.received.find(message => message.method === 'INVITE');
+    expect(event.payload.temp_call_sid).toMatch(/^TJS[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+    expect(event.payload.temp_call_sid).toBe(headerOf(invite!, 'x-voiceml-outbound-connection-id'));
+    expect(event.payload.call_sid).toBeUndefined();
+  });
+
   it('offers PCMU before Opus on the wire when configured for  codec order', async () => {
     const { device, registrar } = track(makeRig({ codecPreferences: ['pcmu', 'opus'] }));
     await device.connect({ params: { To: 'client:bob' } });
@@ -200,6 +302,100 @@ describe('SipTransport registration and token digest auth', () => {
     const digest = parseDigestHeader(headerOf(authed!, 'authorization')!);
     expect(digest.username).toBe('custom_user');
     expect(digest.token).toBe(TOKEN);
+  });
+
+  it('clears feedback retries immediately when an identity change is deferred by a call', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device } = track(makeRig({
+      endpointEventsUrl: 'https://reserved.example/v4/EndpointEvents',
+    }));
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await waitForOpen(call);
+    await call.postFeedback(3, 'echo');
+    expect(fetch).toHaveBeenCalledOnce();
+
+    device.updateToken(tokenExpiringAt(FUTURE_EXP + 3600, 'bob', 'AC99999999999999999999999999999999'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(call.status()).toBe('open');
+  });
+
+  it('discovers events from the new identity INVITE after an offline connect', async () => {
+    vi.useFakeTimers();
+    const endpoint = 'https://reserved.example/v4/EndpointEvents';
+    const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device, registrar } = track(makeRig());
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.script.endpointEventsUrl = endpoint;
+
+    const connecting = device.connect({ params: { To: 'client:bob' } });
+    await vi.advanceTimersByTimeAsync(0);
+    device.updateToken(tokenExpiringAt(FUTURE_EXP + 3600, 'bob'));
+    await vi.advanceTimersByTimeAsync(0);
+    registrar.script.connectError = undefined;
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    const call = await connecting;
+    expect(call.status()).toBe('open');
+    const invite = registrar.received.find(message => message.method === 'INVITE' && headerOf(message, 'proxy-authorization'));
+    expect(parseDigestHeader(headerOf(invite!, 'proxy-authorization')!).username).toBe('bob');
+    await call.postFeedback(4, 'echo');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(endpoint);
+  });
+
+  it('clears feedback when a custom resolver cannot prove account continuity', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device } = track(makeRig({
+      endpointEventsUrl: 'https://reserved.example/v4/EndpointEvents',
+      credentials: token => ({ identity: 'custom_user', domain: DOMAIN, token }),
+    }, 'opaque-token-one'));
+    await device.register();
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await waitForOpen(call);
+    await call.postFeedback(3, 'echo');
+    expect(fetch).toHaveBeenCalledOnce();
+
+    device.updateToken('opaque-token-two');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a stale pre-change REGISTER endpoint across an A-B-A token sequence', async () => {
+    const oldEndpoint = 'https://reserved.example/v4/EndpointEvents';
+    const currentEndpoint = 'https://reserved.example/v4/EndpointEvents';
+    const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
+    vi.stubGlobal('fetch', fetch);
+    const { device, registrar } = track(makeRig());
+    let release!: () => void;
+    registrar.script.registerGate = new Promise<void>(resolve => { release = resolve; });
+    registrar.script.endpointEventsUrl = oldEndpoint;
+    let incoming!: Call;
+    device.on('incoming', call => { incoming = call; });
+
+    const registering = device.register();
+    await vi.waitFor(() => expect(registrar.received.some(message =>
+      message.method === 'REGISTER' && headerOf(message, 'authorization') !== undefined)).toBe(true));
+    device.updateToken(tokenExpiringAt(FUTURE_EXP + 3600, 'alice', 'AC99999999999999999999999999999999'));
+    device.updateToken(TOKEN);
+
+    registrar.sendIncomingInvite({ to: 'alice', endpointEventsUrl: currentEndpoint });
+    await flushMicrotasks();
+    expect(incoming).toBeDefined();
+    registrar.script.endpointEventsUrl = undefined;
+    release();
+    await registering;
+    await flushMicrotasks();
+    await incoming.postFeedback(4, 'echo');
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(currentEndpoint);
   });
 
   it('halts retries on 31205 and resumes automatically with updateToken()', async () => {
