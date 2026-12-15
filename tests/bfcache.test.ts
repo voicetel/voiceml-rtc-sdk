@@ -189,6 +189,31 @@ describe('a page that goes into the back/forward cache', () => {
     expect(events).toEqual(['registering', 'unregistered', 'registering', 'registered']);
   });
 
+  it('shows before the doomed opening socket settles, without a spurious error', async () => {
+    const sockets: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('WebSocket', class {
+      readonly close = vi.fn();
+      constructor() {
+        sockets.push(this);
+      }
+      addEventListener(): void {}
+    });
+    const { device, events } = open(new FakeRegistrar(DOMAIN), { transportConstructor: undefined });
+    void device.register().catch(() => undefined);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    // The page is hidden and shown again before the first socket ever opens:
+    // its close is the page's own act, not a fault, and one replacement socket
+    // is opened.
+    hide();
+    show();
+    await tick(1_000);
+
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+    expect(sockets).toHaveLength(2);
+    expect(device.state).toBe('registering');
+  });
+
   it('gives up a WebSocket that is still opening', async () => {
     const sockets: Array<{ close: ReturnType<typeof vi.fn> }> = [];
     vi.stubGlobal('WebSocket', class {
