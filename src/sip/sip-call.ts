@@ -398,6 +398,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * for the dialog there.
    */
   private signalling: 'up' | 'lost' | 'reopened' = 'up';
+  /** A signalling or media recovery has not raised its one `reconnected` yet. */
+  private recoveryPending = false;
   /** Counts the sockets lost: an offer sent on one gets no answer on another. */
   private signallingLosses = 0;
   private signallingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -727,6 +729,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.signalling = 'lost';
+    this.recoveryPending = true;
     this.signallingLosses += 1;
     clearTimeout(this.signallingTimer);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionDisconnected));
@@ -774,9 +777,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     clearTimeout(this.signallingTimer);
     this.signalling = 'up';
-    if (!this.reconnectingMedia) {
-      this.emit('reconnected');
-    }
+    this.maybeFinishRecovery();
   }
 
   // Both ends made an offer at once. Each waits a random time, and the one
@@ -831,6 +832,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    */
   private beginMediaReconnect(message: string): void {
     this.reconnectingMedia = true;
+    this.recoveryPending = true;
     this.mediaReconnectStart = Date.now();
     this.restartAttempts = 0;
     this.iceWarningCleared = false;
@@ -1136,14 +1138,28 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // failure that never raised it.
       this.emit('warningCleared', 'ice-connectivity-lost');
     }
-    if (this.reconnectingMedia) {
-      // 's `reconnected` waits for the signalling as well as the
-      // media, whichever comes back last.
-      this.reconnectingMedia = false;
-      if (this.signalling === 'up') {
-        this.emit('reconnected');
-      }
+    this.reconnectingMedia = false;
+    this.maybeFinishRecovery();
+  }
+
+  /**
+   * `reconnected` belongs to one recovery of signalling or media, and waits
+   * for both. A plain ICE disconnection may never have started an ICE restart,
+   * so its last state, not reconnectingMedia alone, holds the recovery open.
+   */
+  private maybeFinishRecovery(): void {
+    if (
+      !this.recoveryPending ||
+      this.hasEnded() ||
+      this.signalling !== 'up' ||
+      this.reconnectingMedia ||
+      this.lastMediaState === 'disconnected' ||
+      this.lastMediaState === 'failed'
+    ) {
+      return;
     }
+    this.recoveryPending = false;
+    this.emit('reconnected');
   }
 
   private failIceRestart(error: VoiceMLError): void {
@@ -1768,6 +1784,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private cleanupMediaHandlers(): void {
     this.initialInput.close();
+    this.recoveryPending = false;
     this.monitor.stop();
     this.clearIceRestart();
     this.cleanupIceListener();
