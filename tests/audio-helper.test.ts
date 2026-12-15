@@ -381,6 +381,27 @@ describe('AudioHelper', () => {
     expect(played[2].src).toBe('https://example.com/tone.mp3');
   });
 
+  it('fails the test when the sound never becomes playable, instead of hanging', async () => {
+    class DeadAudio {
+      oncanplay: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(readonly src: string) {
+        queueMicrotask(() => this.onerror?.());
+      }
+      async setSinkId(_id: string): Promise<void> {}
+      async play(): Promise<void> {}
+    }
+    vi.stubGlobal('Audio', DeadAudio);
+
+    const { helper, plug } = await makeRig();
+    await plug([MIC, SPEAKER]);
+    await helper.speakerDevices.set('speaker');
+
+    // A dead application-given URL rejects the test; it does not leave it pending.
+    await expect(helper.speakerDevices.test('https://example.com/dead.mp3')).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(helper.speakerDevices.test('https://example.com/dead.mp3')).rejects.toThrow('The test sound could not be loaded');
+  });
+
   it('refuses to test an empty collection', async () => {
     const { helper, plug } = await makeRig();
     await plug([MIC]);
