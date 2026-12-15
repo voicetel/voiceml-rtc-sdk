@@ -407,6 +407,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private reregisterQueued = false;
   /** How many calls of register() await the REGISTER under way: each reports its failure. */
   private registerCalls = 0;
+  /** The register() calls under way. */
+  private patientRegisters = 0;
+  /** Whoever waits for a connection, which the reconnect opens. */
+  private readonly connectionWaiters: Array<{ resolve: () => void; reject: (error: VoiceMLError) => void }> = [];
   private abandonRegister: ((error: VoiceMLError) => void) | undefined;
   /** The refusal of a token that had been replaced by then. */
   private staleRefusal: VoiceMLError | undefined;
@@ -758,8 +762,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.clearReconnectTimer();
     this.wantRegistered = true;
 
+    // Until its REGISTER is answered, the reconnect sends none of its own.
+    this.patientRegisters += 1;
     try {
-      await this.ensureConnected();
+      await this.connectPatiently();
       this.registerCalls += 1;
       try {
         await this.sendRegister();
@@ -774,6 +780,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
 
       throw error;
+    } finally {
+      this.patientRegisters -= 1;
     }
   }
 
@@ -988,6 +996,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.log.debug('The page may be cached: closing the connection');
     this.suspended = true;
     this.restoring = false;
+    this.abandonWaiters(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.'));
     this.reregisterQueued = false;
     this.clearReconnectTimer();
     void this.userAgent?.transport.disconnect().catch(() => undefined);
@@ -1023,6 +1032,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.clearReconnectTimer();
     this.detachBrowserListeners();
     this.abandonRegister?.(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
+    this.abandonWaiters(voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.'));
 
     const reg = this.registerer;
     this.registerer = undefined;
@@ -1085,7 +1095,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   private async placeOutgoingCall(call: SipTransportCall, params: Record<string, string>): Promise<void> {
     this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
-    await this.ensureConnected();
+    await this.connectPatiently();
 
     if (this.destroyed || !this.userAgent || !this.currentCredentials || !this.sip) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.');
@@ -1145,6 +1155,33 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  // Connects, and waits for a connection that cannot be opened yet, as
+  // 's SDK does for register() and connect(). Each attempt that fails
+  // raises its error, and the next follows the backoff. What the platform
+  // refuses, and what ends the transport, are thrown.
+  private async connectPatiently(): Promise<void> {
+    try {
+      await this.ensureConnected();
+      return;
+    } catch (error) {
+      const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+      if (this.destroyed || this.suspended || failure.code !== ErrorCode.SignalingConnectionClosed) {
+        throw failure;
+      }
+      this.emit('error', failure);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      this.connectionWaiters.push({ resolve, reject });
+      this.scheduleReconnect();
+    });
+  }
+
+  /** Lets down whoever waits for a connection, which will not come. */
+  private abandonWaiters(error: VoiceMLError): void {
+    for (const waiter of this.connectionWaiters.splice(0)) waiter.reject(error);
+  }
+
   private async openSocket(sip: SipModule, ua: UserAgent): Promise<void> {
     const restartCalls = ua.state === sip.UserAgentState.Started && this.calls.size > 0;
     if (!this.startPromise) {
@@ -1174,6 +1211,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.lostAt = undefined;
+    for (const waiter of this.connectionWaiters.splice(0)) waiter.resolve();
     this.liveness.start();
     this.sendUnsent();
     if (restartCalls) {
@@ -1575,7 +1613,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return false;
     }
 
-    return this.canRegister() || (!this.userAgent.isConnected() && this.callsNeedSocket());
+    return this.canRegister() || (!this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0));
   }
 
   private scheduleReconnect(): void {
@@ -1618,11 +1656,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.reconnecting = true;
     try {
       // A call needs the socket whatever the token is worth.
-      if (!this.callsNeedSocket()) {
+      if (!this.callsNeedSocket() && this.connectionWaiters.length === 0) {
         this.registrationPolicy.check(this.token);
       }
       await this.ensureConnected();
-      if (!this.destroyed && this.canRegister()) {
+      // A register() that waited for this sends its own.
+      if (!this.destroyed && this.canRegister() && this.patientRegisters === 0) {
         await this.restoreRegistration();
       } else {
         this.reconnectDelayMs = this.reconnectMinMs;
