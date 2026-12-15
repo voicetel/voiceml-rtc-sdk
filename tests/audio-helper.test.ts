@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError } from '../src/errors.js';
 import { AudioHelper } from '../src/media/audio-helper.js';
 import type { AudioSink } from '../src/media/audio-helper.js';
@@ -10,8 +10,10 @@ const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): Medi
 const MIC = device('audioinput', 'mic');
 const HEADSET = device('audioinput', 'headset');
 const SPEAKER = device('audiooutput', 'speaker');
+const DESK = device('audiooutput', 'desk');
 const CAMERA = device('videoinput', 'camera');
 const DEFAULT = device('audioinput', 'default');
+const DEFAULT_SPEAKER = device('audiooutput', 'default');
 
 class HeldTrack {
   stopped = false;
@@ -39,14 +41,14 @@ function heldStream(source: string): HeldStream {
   };
 }
 
-async function makeRig(outputSelection = true, holds = false) {
+async function makeRig(outputSelection = true, holds = false, initial?: MediaDeviceInfo[]) {
   class Element {}
   if (outputSelection) {
     Object.assign(Element.prototype, { setSinkId: () => undefined });
   }
   vi.stubGlobal('HTMLAudioElement', Element);
 
-  let devices = [MIC, HEADSET, SPEAKER, CAMERA];
+  let devices = initial ?? [MIC, HEADSET, SPEAKER, CAMERA];
   const listeners = new Set<() => void>();
   const streams: HeldStream[] = [];
   const getUserMedia = vi.fn(async (): Promise<HeldStream> => {
@@ -61,7 +63,7 @@ async function makeRig(outputSelection = true, holds = false) {
     ...(holds ? { getUserMedia } : {}),
   };
   const useInput = vi.fn<(constraints: MediaTrackConstraints) => Promise<void>>(async () => undefined);
-  const useOutput = vi.fn<(deviceId: string) => Promise<void>>(async () => undefined);
+  const useOutput = vi.fn<(deviceIds: readonly string[]) => Promise<void>>(async () => undefined);
   // As the SIP transport does it: the acquisition is awaited, and its
   // failure is the failure of the change.
   const useInputStream = vi.fn(async (acquisition: Promise<MediaStream>, _constraints: MediaTrackConstraints) => {
@@ -161,23 +163,128 @@ describe('AudioHelper', () => {
     expect(helper.inputDevice).toBe(HEADSET);
   });
 
-  it('plays on the speaker chosen', async () => {
+  it('takes the first speaker there is on the first reading, and the chosen one after', async () => {
     const { helper, useOutput } = await makeRig();
-    expect(helper.speakerDevices.get().size).toBe(0);
-    await helper.speakerDevices.set(['speaker']);
 
-    expect(useOutput).toHaveBeenCalledWith('speaker');
+    // With nothing chosen yet, the collection takes the default device or
+    // the first one there is, as 's does — the ringtone one too.
     expect([...helper.speakerDevices.get()]).toEqual([SPEAKER]);
+    expect([...helper.ringtoneDevices.get()]).toEqual([SPEAKER]);
+    expect(helper.outputDevice).toBe(SPEAKER);
+    expect(useOutput).toHaveBeenCalledWith(['speaker']);
+    expect(useOutput).toHaveBeenCalledTimes(1);
+
+    await helper.speakerDevices.set('speaker');
+    expect(useOutput).toHaveBeenCalledTimes(2);
     await expect(helper.speakerDevices.set([])).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(helper.speakerDevices.set([])).rejects.toThrow('Must specify at least one device to set');
     await expect(helper.speakerDevices.set('nowhere')).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(helper.speakerDevices.set('nowhere')).rejects.toThrow('Devices not found: nowhere');
+    expect([...helper.speakerDevices.get()]).toEqual([SPEAKER]);
+  });
+
+  it('prefers the device called default when a collection is empty', async () => {
+    const { helper, useOutput } = await makeRig(true, false, [MIC, DEFAULT_SPEAKER, SPEAKER, CAMERA]);
+
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+    expect([...helper.ringtoneDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+    expect(useOutput).toHaveBeenCalledWith(['default']);
   });
 
   it('says so where the browser gives no choice of speaker', async () => {
     const { helper, useOutput } = await makeRig(false);
 
     expect(helper.isOutputSelectionSupported).toBe(false);
+    expect(helper.speakerDevices.get().size).toBe(0);
     await expect(helper.speakerDevices.set('speaker')).rejects.toBeInstanceOf(NotSupportedError);
+    await expect(helper.speakerDevices.test()).rejects.toBeInstanceOf(NotSupportedError);
     expect(useOutput).not.toHaveBeenCalled();
+  });
+
+  it('keeps the speakers in force when the change fails, and takes several at once when it does not', async () => {
+    const { helper, useOutput, plug } = await makeRig();
+    await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
+    await helper.speakerDevices.set('desk');
+    expect([...helper.speakerDevices.get()]).toEqual([DESK]);
+
+    // The change comes first and the set follows it only once it succeeds:
+    // a failure leaves the set in force alone, as 's collection does.
+    useOutput.mockRejectedValueOnce(new Error('gone'));
+    await expect(helper.speakerDevices.set('speaker')).rejects.toBeDefined();
+    expect([...helper.speakerDevices.get()]).toEqual([DESK]);
+    expect(helper.outputDevice).toBe(DESK);
+
+    await helper.speakerDevices.set(['speaker', 'desk']);
+    expect(useOutput).toHaveBeenLastCalledWith(['speaker', 'desk']);
+    expect([...helper.speakerDevices.get()]).toEqual([SPEAKER, DESK]);
+    expect(helper.outputDevice).toBe(SPEAKER);
+  });
+
+  it('takes a speaker out of the collection, and the default in when none is left', async () => {
+    const { helper, useOutput } = await makeRig(true, false, [MIC, DEFAULT_SPEAKER, SPEAKER, CAMERA]);
+    await helper.speakerDevices.set(['speaker', 'default']);
+
+    expect(helper.speakerDevices.delete(SPEAKER)).toBe(true);
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+    expect(helper.speakerDevices.delete(SPEAKER)).toBe(false);
+    expect(helper.speakerDevices.delete(HEADSET)).toBe(false);
+
+    expect(helper.speakerDevices.delete(DEFAULT_SPEAKER)).toBe(true);
+    // None left: the default device takes the place of the one taken out.
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+    await settled();
+    expect(useOutput).toHaveBeenLastCalledWith(['default']);
+  });
+
+  it('keeps the ringtone collection to itself: nothing of the SDK plays on it', async () => {
+    const { helper, useOutput, plug } = await makeRig();
+    await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
+    await helper.ringtoneDevices.set('desk');
+
+    expect([...helper.ringtoneDevices.get()]).toEqual([DESK]);
+    expect([...helper.speakerDevices.get()]).toEqual([SPEAKER]);
+    expect(useOutput).not.toHaveBeenCalledWith(['desk']);
+    expect(helper.ringtoneDevices.delete(DESK)).toBe(true);
+    expect(useOutput).not.toHaveBeenCalledWith(['desk']);
+  });
+
+  it('plays a tone on every speaker in use, to tell them apart', async () => {
+    const played: Array<{ src: string; sink: string | undefined }> = [];
+    class StubAudio {
+      oncanplay: (() => void) | null = null;
+      sink: string | undefined;
+      constructor(readonly src: string) {
+        played.push(this);
+        queueMicrotask(() => this.oncanplay?.());
+      }
+      async setSinkId(id: string): Promise<void> {
+        this.sink = id;
+      }
+      async play(): Promise<void> {}
+    }
+    vi.stubGlobal('Audio', StubAudio);
+
+    const { helper, plug } = await makeRig();
+    await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
+    await helper.speakerDevices.set(['speaker', 'desk']);
+
+    await helper.speakerDevices.test();
+    expect(played).toHaveLength(2);
+    expect(played.map((each) => each.sink)).toEqual(['speaker', 'desk']);
+    // No network for a test tone: the default is one built in, as a data URL.
+    expect(played[0].src.startsWith('data:audio/wav;base64,')).toBe(true);
+
+    await helper.speakerDevices.test('https://example.com/tone.mp3');
+    expect(played).toHaveLength(4);
+    expect(played[2].src).toBe('https://example.com/tone.mp3');
+  });
+
+  it('refuses to test an empty collection', async () => {
+    const { helper, plug } = await makeRig();
+    await plug([MIC]);
+
+    await expect(helper.speakerDevices.test()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(helper.speakerDevices.test()).rejects.toThrow('No active output devices to test');
   });
 
   it('replaces a microphone taken out with the first one there is, a speaker with the default, and says which', async () => {
@@ -189,12 +296,28 @@ describe('AudioHelper', () => {
 
     expect(changes).toEqual([['headset', 'speaker']]);
     expect(helper.outputDevice).toBeNull();
-    expect(useOutput).toHaveBeenLastCalledWith('');
+    expect(helper.speakerDevices.get().size).toBe(0);
+    // No speaker is left to fall back to: the calls go back to the
+    // browser's default, an empty list.
+    expect(useOutput).toHaveBeenLastCalledWith([]);
     // The lost microphone is replaced by the default device or the first
     // one there is — the fallback  makes — chosen as an application
     // would choose it, not left to the browser.
     expect(helper.inputDevice).toBe(MIC);
     expect(useInput).toHaveBeenLastCalledWith({ deviceId: { exact: 'mic' } });
+  });
+
+  it('takes the default speaker when the chosen one is taken out', async () => {
+    const { helper, useOutput, changes, plug } = await makeRig(true, false, [MIC, DEFAULT_SPEAKER, SPEAKER, CAMERA]);
+    await helper.speakerDevices.set('speaker');
+    expect(useOutput).toHaveBeenLastCalledWith(['speaker']);
+
+    await plug([MIC, DEFAULT_SPEAKER, CAMERA]);
+
+    expect(changes).toEqual([['speaker']]);
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+    expect(useOutput).toHaveBeenLastCalledWith(['default']);
+    expect(helper.outputDevice).toBe(DEFAULT_SPEAKER);
   });
 
   it('raises deviceChange for devices that were added, and not when nothing changed', async () => {
@@ -375,5 +498,163 @@ describe('AudioHelper with a sink that holds streams', () => {
     helper.destroy();
 
     expect(streams[0].getTracks()[0].stopped).toBe(true);
+  });
+});
+
+describe('the input volume', () => {
+  class FakeSource {
+    disconnects = 0;
+    connect(): void {}
+    disconnect(): void {
+      this.disconnects += 1;
+    }
+  }
+
+  class FakeAnalyser {
+    fftSize = 0;
+    smoothingTimeConstant = 0;
+    frequencyBinCount = 4;
+    level = 128;
+    getByteFrequencyData(buffer: Uint8Array): void {
+      buffer.fill(this.level);
+    }
+  }
+
+  const contexts: Array<{ analyser: FakeAnalyser; sources: FakeSource[]; closed: boolean }> = [];
+
+  class FakeAudioContext {
+    state = 'running';
+    readonly analyser = new FakeAnalyser();
+    readonly sources: FakeSource[] = [];
+    closed = false;
+    constructor() {
+      contexts.push(this);
+    }
+    createAnalyser(): FakeAnalyser {
+      return this.analyser;
+    }
+    createMediaStreamSource(): FakeSource {
+      const source = new FakeSource();
+      this.sources.push(source);
+      return source;
+    }
+    async close(): Promise<void> {
+      this.closed = true;
+      this.state = 'closed';
+    }
+  }
+
+  let scheduled: Array<() => void> = [];
+
+  beforeEach(() => {
+    contexts.length = 0;
+    scheduled = [];
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void): number => scheduled.push(callback));
+  });
+
+  // Runs the frames asked for since the last run, and lets the events out.
+  const runFrame = async (): Promise<void> => {
+    const queue = scheduled;
+    scheduled = [];
+    queue.forEach((callback) => callback());
+    await settled();
+  };
+
+  it('says whether the browser can measure, and measures nothing where it cannot', async () => {
+    vi.stubGlobal('AudioContext', undefined);
+    const { helper } = await makeRig(true, true);
+    expect(helper.isVolumeSupported).toBe(false);
+    helper.on('inputVolume', () => undefined);
+    await helper.setInputDevice('headset');
+
+    expect(scheduled).toEqual([]);
+  });
+
+  it('measures the held stream while there is a listener, frame by frame', async () => {
+    const { helper } = await makeRig(true, true);
+    expect(helper.isVolumeSupported).toBe(true);
+    const volumes: number[] = [];
+    helper.on('inputVolume', (volume) => volumes.push(volume));
+
+    // No stream held yet: there is nothing to measure and no frame is asked for.
+    expect(scheduled).toEqual([]);
+    expect(contexts).toEqual([]);
+
+    await helper.setInputDevice('headset');
+    contexts[0].analyser.level = 64;
+    await runFrame();
+    expect(volumes).toEqual([64 / 255]);
+    await runFrame();
+    expect(volumes).toEqual([64 / 255, 64 / 255]);
+    // The measurement is made on the stream held, through a source of its own.
+    expect(contexts[0].sources).toHaveLength(1);
+  });
+
+  it('measures nothing while there is no listener', async () => {
+    const { helper } = await makeRig(true, true);
+    await helper.setInputDevice('headset');
+
+    expect(scheduled).toEqual([]);
+    expect(contexts).toEqual([]);
+  });
+
+  it('stops measuring when the last listener goes', async () => {
+    const { helper } = await makeRig(true, true);
+    const volumes: number[] = [];
+    const listener = (volume: number): void => {
+      volumes.push(volume);
+    };
+    helper.on('inputVolume', listener);
+    await helper.setInputDevice('headset');
+    await runFrame();
+    expect(volumes).toHaveLength(1);
+
+    helper.off('inputVolume', listener);
+    // The frame in flight finds the polling stopped and asks for no more.
+    await runFrame();
+    expect(volumes).toHaveLength(1);
+    expect(scheduled).toEqual([]);
+    expect(contexts[0].sources[0].disconnects).toBe(1);
+  });
+
+  it('stops after a once-listener has fired', async () => {
+    const { helper } = await makeRig(true, true);
+    const volumes: number[] = [];
+    helper.once('inputVolume', (volume) => volumes.push(volume));
+    await helper.setInputDevice('headset');
+
+    await runFrame();
+    expect(volumes).toHaveLength(1);
+    await runFrame();
+    expect(volumes).toHaveLength(1);
+    expect(scheduled).toEqual([]);
+  });
+
+  it('follows the stream held: a new selection is measured, an unset stops it', async () => {
+    const { helper } = await makeRig(true, true);
+    helper.on('inputVolume', () => undefined);
+    await helper.setInputDevice('headset');
+    expect(contexts[0].sources).toHaveLength(1);
+
+    await helper.setInputDevice('mic');
+    expect(contexts[0].sources).toHaveLength(2);
+    expect(contexts[0].sources[0].disconnects).toBe(1);
+
+    await helper.unsetInputDevice();
+    expect(contexts[0].sources[1].disconnects).toBe(1);
+    await runFrame();
+    expect(scheduled).toEqual([]);
+  });
+
+  it('lets go of the measurement when destroyed', async () => {
+    const { helper } = await makeRig(true, true);
+    helper.on('inputVolume', () => undefined);
+    await helper.setInputDevice('headset');
+
+    helper.destroy();
+    expect(contexts[0].closed).toBe(true);
+    await runFrame();
+    expect(scheduled).toEqual([]);
   });
 });
