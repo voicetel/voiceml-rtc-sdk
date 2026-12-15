@@ -94,8 +94,12 @@ beforeEach(() => {
           speaker.paused = true;
         },
         setSinkId: async (id: string) => {
-          if (sinkGates.has(id)) {
-            await sinkGates.get(id)!.promise;
+          const gate = sinkGates.get(id);
+          if (gate) {
+            // One shot: only the first element choosing this id is held, so a
+            // later element wired on the same device is not delayed by it.
+            sinkGates.delete(id);
+            await gate.promise;
           }
           if (speaker.refuse === id) {
             throw new DOMException('gone', 'NotFoundError');
@@ -299,5 +303,25 @@ describe('changing the speaker', () => {
     expect(speakers).toHaveLength(2);
     expect(speakers.map(({ device }) => device)).toEqual(['desk', 'shelf']);
     expect(speakers.map(({ paused }) => paused)).toEqual([false, true]);
+  });
+
+  it('wires a call accepted during a speaker change on the new device', async () => {
+    await openCalls(1);
+    const gate = deferred();
+    sinkGates.set('headset', gate);
+
+    // The first call's setSinkId is held; before it resolves, a second call is
+    // accepted and wired. It must start on the new device, not the old one.
+    const change = transport.useOutputs(['headset']);
+    await flushMicrotasks();
+
+    await openCalls(1);
+    await flushMicrotasks();
+
+    gate.resolve();
+    await expect(change).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    expect(speakers.map(({ device }) => device)).toEqual(['headset', 'headset']);
   });
 });
