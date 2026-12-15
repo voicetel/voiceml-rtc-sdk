@@ -185,7 +185,9 @@ describe('the warning of a lost ICE connectivity', () => {
     const pc = registrar.sdhs[0].fakePeerConnection;
 
     pc.setIceConnectionState('disconnected');
-    expect(warnings).toEqual([['ice-connectivity-lost', undefined]]);
+    // A single argument, exactly as  emits it: no undefined second
+    // one. The clearing below is single-argument for the same reason.
+    expect(warnings).toEqual([['ice-connectivity-lost']]);
     //  emits `reconnecting` only when a restart actually begins; a
     // disconnection without the low-bytes evidence leaves the call open.
     expect(call.status()).toBe('open');

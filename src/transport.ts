@@ -210,8 +210,13 @@ export interface TransportCallEvents {
   reconnected: () => void;
   /** A quality measure crossed a threshold, or the ICE connectivity was lost. */
   warning: (name: string, data?: WarningData | undefined) => void;
-  /** A quality measure is back within its threshold. */
-  warningCleared: (name: string) => void;
+  /**
+   * A quality measure is back within its threshold, or the ICE connectivity
+   * is back. The clearing of a quality warning carries `null` as its second
+   * argument, as 's does; the clearing of a lost connectivity carries
+   * no second argument, as 's does not.
+   */
+  warningCleared: (name: string, data?: WarningData | null) => void;
   /** A sample of the call's media. */
   sample: (sample: CallSample) => void;
   /** The input and output volumes, as fractions of the maximum. */
