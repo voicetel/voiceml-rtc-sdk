@@ -369,6 +369,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly maxAverageBitrate: number | undefined;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
+  /** The stream an application selection holds; calls are given clones of it. */
+  private selectedInput: MediaStream | undefined;
   /** Initial acquisition waits for this, then reads inputConstraints afresh. */
   private inputChange: Promise<void> = Promise.resolve();
   private outputDeviceId = '';
@@ -932,13 +934,75 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw asVoiceMLError(stuck.reason, ErrorCode.MediaConnectionFailed);
     }
 
+    this.selectedInput = undefined;
     this.inputConstraints = constraints;
+  }
+
+  /**
+   * Captures from this held stream from now on: every call in progress takes
+   * a clone of it before any changes over, and those that changed go back
+   * when another cannot. The stream belongs to the caller: what a call stops
+   * as it ends is its own clone. Later calls are given clones too. The
+   * acquisition is a promise: a call that starts while it runs waits for the
+   * selection instead of opening a microphone of its own.
+   */
+  async useInputStream(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void> {
+    const change = this.changeInputStream(acquisition, constraints);
+    this.inputChange = change.catch(() => undefined);
+    await change;
+  }
+
+  private async changeInputStream(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void> {
+    const calls = [...this.calls];
+    const previous = this.selectedInput;
+    const stream = await acquisition;
+    const opened = await Promise.allSettled(calls.map((call) => call.openHeldInput(stream)));
+    const failed = opened.find((each) => each.status === 'rejected');
+    if (failed) {
+      opened.forEach((each) => each.status === 'fulfilled' && each.value.discard());
+      throw asVoiceMLError(failed.reason, ErrorCode.MediaConnectionFailed);
+    }
+
+    const changed = await Promise.allSettled(opened.map((each) => (each.status === 'fulfilled' ? each.value.use() : undefined)));
+    const stuck = changed.find((each) => each.status === 'rejected');
+    if (stuck) {
+      await Promise.all(
+        calls
+          .filter((_, i) => changed[i].status === 'fulfilled')
+          .map((call) => (previous ? this.restoreHeldInput(call, previous) : this.restoreInput(call))),
+      );
+      throw asVoiceMLError(stuck.reason, ErrorCode.MediaConnectionFailed);
+    }
+
+    this.selectedInput = stream;
+    this.inputConstraints = constraints;
+  }
+
+  /** Forgets the held stream: later calls capture afresh. Calls in progress keep their clones. */
+  async clearInput(constraints: MediaTrackConstraints): Promise<void> {
+    const change = (async () => {
+      this.selectedInput = undefined;
+      this.inputConstraints = constraints;
+    })();
+    this.inputChange = change.catch(() => undefined);
+    await change;
   }
 
   // The microphone the call had is closed by now, so it is opened again.
   private async restoreInput(call: SipTransportCall): Promise<void> {
     try {
       const previous = await call.openInput(this.inputConstraints);
+      await previous.use();
+    } catch (error) {
+      this.log.warn(`A call could not go back to its microphone: ${asVoiceMLError(error).message}`);
+    }
+  }
+
+  // The clone the call had is closed by now, so it takes one of the stream
+  // it had before.
+  private async restoreHeldInput(call: SipTransportCall, stream: MediaStream): Promise<void> {
+    try {
+      const previous = await call.openHeldInput(stream);
       await previous.use();
     } catch (error) {
       this.log.warn(`A call could not go back to its microphone: ${asVoiceMLError(error).message}`);
@@ -1253,7 +1317,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (!call) {
       return Promise.reject(new Error('The call that owns this media session is gone.'));
     }
-    return call.acquireInitialMedia(constraints, handler);
+    return call.acquireInitialMedia(constraints, handler, () => this.selectedInput);
   }
 
   private createUserAgent(sip: SipModule): void {

@@ -147,7 +147,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, `tokenRefreshMs` |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
-| `audio` | accessor | Microphones and speakers: which there are, which is used, and the capture constraints. `null` without media devices |
+| `audio` | accessor | Microphones and speakers: which there are, which is used, and the capture constraints. The chosen microphone is acquired at once and retained across calls, as 's is. `null` without media devices |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `tokenWillExpire`, `error` | event | Typed lifecycle and error notifications |
 
 ### `Call`
@@ -320,7 +320,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 | `Device` members | `edge`, `home` | |
 | `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
-| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `inputStream`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
+| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
 
 ### Sounds
 

@@ -667,6 +667,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
     return new AudioHelper(devices, {
       useInput: (constraints) => transport.useInput!(constraints),
       useOutput: (deviceId) => transport.useOutput!(deviceId),
+      useInputStream: transport.useInputStream
+        ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
+        : undefined,
+      clearInput: transport.clearInput ? (constraints) => transport.clearInput!(constraints) : undefined,
+      busy: () => this.isBusy,
     });
   }
 
