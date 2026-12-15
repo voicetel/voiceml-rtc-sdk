@@ -497,4 +497,30 @@ describe('an answer sip.js keeps to itself', () => {
     expect(device.state).toBe('registered');
     expect(headerOf(registers(registrar).at(-1)!, 'contact')).toContain('expires=300');
   });
+
+  it('reconnects at the minimum delay when resumed after the backoff grew', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, transport } = makeRig({ reconnectMinMs: 100, reconnectMaxMs: 800, reconnectJitter: false });
+    await device.register();
+    registrar.script.connectError = new Error('offline');
+    registrar.dropConnection();
+    await flush();
+
+    // The backoff grows through three failed reconnects: 100, 200, 400 ms.
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(400);
+    await flush();
+
+    // Suspend and resume: the next reconnect must fire at the minimum delay,
+    // not at the grown maximum.
+    const connections = registrar.connectCount;
+    transport.suspend();
+    transport.resume();
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(registrar.connectCount).toBe(connections);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrar.connectCount).toBe(connections + 1);
+  });
 });

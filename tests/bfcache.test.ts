@@ -129,7 +129,9 @@ describe('a page that goes into the back/forward cache', () => {
     expect(events).toEqual(['unregistered', 'registering', `error ${ErrorCode.SignalingConnectionClosed}`]);
 
     registrar.script.connectError = undefined;
-    await tick(1_000);
+    // The failed register() grew the backoff from its minimum, so the retry
+    // waits one doubled delay.
+    await tick(2_000);
     expect(device.state).toBe('registered');
   });
 
