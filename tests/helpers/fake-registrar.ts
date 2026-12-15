@@ -360,6 +360,10 @@ export interface RegistrarScript {
   connectError?: Error | undefined;
   /** Hold the close event and disconnect resolution until this resolves. */
   disconnectBarrier?: Promise<void> | undefined;
+  /** If set, carry the EndpointEvents URL on every final response. */
+  endpointEventsUrl?: string | undefined;
+  /** Hold the next authenticated REGISTER response until this resolves. */
+  registerGate?: Promise<void> | undefined;
   /** While set, connect() waits for this gate; disconnect rejects the wait, as sip.js rejects a pending connect. */
   connectGate?: Promise<void> | undefined;
   /** Require digest auth challenge on REGISTER (default true). */
@@ -502,6 +506,7 @@ export class FakeRegistrar {
     accountSid?: string;
     customParams?: Record<string, string>;
     callerVerified?: boolean;
+    endpointEventsUrl?: string;
     sdp?: string;
   } = {}): string {
     const callId = `in-call-${Math.random().toString(16).slice(2, 10)}`;
@@ -530,6 +535,9 @@ export class FakeRegistrar {
     }
     if (options.accountSid) {
       lines.push(`X-Twilio-AccountSid: ${options.accountSid}`);
+    }
+    if (options.endpointEventsUrl) {
+      lines.push(`X-VoiceML-Endpoint-Events: ${options.endpointEventsUrl}`);
     }
     if (options.callerVerified !== undefined) {
       lines.push(`X-Twilio-VerStat: ${options.callerVerified ? 'TN-Validation-Passed-A' : 'TN-Validation-Passed-C'}`);
@@ -756,18 +764,30 @@ export class FakeRegistrar {
       return;
     }
 
-    if (this.script.registerReject) {
-      const { status, reason, errorCode } = this.script.registerReject;
-      const extra = errorCode !== undefined ? [`X-Twilio-Error: ${errorCode}`] : [];
-      this.reply(msg, status, reason, extra);
-      return;
-    }
+    // Capture the old exchange's metadata before its response is delayed. The
+    // gate is one-shot so the replacement registration can complete normally.
+    const endpointEventsUrl = this.script.endpointEventsUrl;
+    const gate = this.script.registerGate;
+    this.script.registerGate = undefined;
+    const answer = (): void => {
+      if (this.script.registerReject) {
+        const { status, reason, errorCode } = this.script.registerReject;
+        const extra = errorCode !== undefined ? [`X-Twilio-Error: ${errorCode}`] : [];
+        this.reply(msg, status, reason, extra);
+        return;
+      }
 
-    const expires = headerOf(msg, 'expires') ?? '600';
-    const contact = headerOf(msg, 'contact') ?? `<${this.lastContact}>`;
-    const contactHeader = contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
-    this.bind(headerOf(msg, 'to') ?? '', contactHeader);
-    this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`]);
+      const expires = headerOf(msg, 'expires') ?? '600';
+      const contact = headerOf(msg, 'contact') ?? `<${this.lastContact}>`;
+      const contactHeader = contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
+      this.bind(headerOf(msg, 'to') ?? '', contactHeader);
+      this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
+    };
+    if (gate) {
+      void gate.then(answer);
+    } else {
+      answer();
+    }
   }
 
   private bind(to: string, contact: string): void {
@@ -906,6 +926,7 @@ export class FakeRegistrar {
     extraHeaders: string[] = [],
     body = '',
     toTag?: string,
+    endpointEventsUrl = this.script.endpointEventsUrl,
   ): void {
     const via = req.headers.via ?? [];
     const from = headerOf(req, 'from') ?? '';
@@ -922,6 +943,9 @@ export class FakeRegistrar {
       `Call-ID: ${callId}`,
       `CSeq: ${cseq}`,
       ...extraHeaders,
+      ...(endpointEventsUrl && status >= 200 && status < 300
+        ? [`X-VoiceML-Endpoint-Events: ${endpointEventsUrl}`]
+        : []),
     ];
 
     if (body) {
