@@ -171,7 +171,9 @@ describe('the warning of a lost ICE connectivity', () => {
 
     pc.setIceConnectionState('disconnected');
     expect(warnings).toEqual([['ice-connectivity-lost', undefined]]);
-    expect(call.status()).toBe('reconnecting');
+    //  emits `reconnecting` only when a restart actually begins; a
+    // disconnection without the low-bytes evidence leaves the call open.
+    expect(call.status()).toBe('open');
 
     pc.setIceConnectionState('connected');
     expect(cleared).toEqual(['ice-connectivity-lost']);

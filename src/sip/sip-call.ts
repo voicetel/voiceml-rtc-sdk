@@ -402,8 +402,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * disconnected and failed count, and a repeat changes nothing.
    */
   private lastMediaState: 'connected' | 'disconnected' | 'failed' | undefined;
-  /** Whether the recovery has cleared the connectivity warning already. */
-  private iceWarningCleared = false;
+  /**
+   * Whether the connectivity warning is clear: nothing is waiting to be
+   * cleared until a warning is raised on a disconnection, or a
+   * reconnection begins —  clears the warning after a failure that
+   * never raised it, too.
+   */
+  private iceWarningCleared = true;
   /** Whether an offer of ours is being made, and is not sent yet. */
   private makingOffer = false;
   private iceRestartTimer: ReturnType<typeof setTimeout> | undefined;
@@ -778,6 +783,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     } else if (mapped === 'disconnected') {
       //  warns of the lost connectivity on the transition itself,
       // with no data, whichever way it began.
+      this.iceWarningCleared = false;
       this.emit('warning', 'ice-connectivity-lost');
       this.onMediaDisconnected();
     } else {
@@ -786,13 +792,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private onMediaDisconnected(): void {
-    if (!this.reconnectingMedia) {
-      this.beginMediaReconnect('ICE disconnected');
-    }
-    //  restarts a disconnected connectivity only with evidence that
-    // the media has actually stopped: a low-bytes warning in force. Without
-    // it the call waits — the connectivity returns, or the browser fails it,
-    // which does start a restart, or the statistics bring the evidence.
+    //  emits `reconnecting` only when a restart actually begins, and
+    // restarts a disconnected connectivity only with evidence that the
+    // media has actually stopped: a low-bytes warning in force. Without it
+    // the call stays open and waits — the connectivity returns, or the
+    // browser fails it, which does start a restart, or the statistics
+    // bring the evidence, which does too.
     if (this.hasLowBytesEvidence()) {
       void this.restartIce();
     }
@@ -974,10 +979,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (this.closedEmitted || this.locallyEnded) {
       return;
     }
-    if (this.reconnectingMedia && !this.iceWarningCleared) {
+    if (!this.iceWarningCleared) {
       this.iceWarningCleared = true;
-      //  clears the warning on the recovery, also after a failure
-      // that never raised it.
+      //  clears the warning on the recovery — on the recovery of a
+      // disconnection that never became a reconnection, and after a
+      // failure that never raised it.
       this.emit('warningCleared', 'ice-connectivity-lost');
     }
     if (this.reconnectingMedia) {

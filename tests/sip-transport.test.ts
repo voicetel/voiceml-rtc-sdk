@@ -670,7 +670,7 @@ describe('SipTransport media controls: mute, DTMF, SIP MESSAGE and ICE reconnect
     call.on('reconnecting', (err) => states.push(`reconnecting:${err.code}`));
     call.on('reconnected', () => states.push('reconnected'));
 
-    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
+    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     expect(call.status()).toBe('reconnecting');
 
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
