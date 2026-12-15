@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
 import type { ParsedSipMessage } from './helpers/fake-registrar.js';
 import { FakeRegistrar, headerOf, parseDigestHeader } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
@@ -11,6 +12,7 @@ import { tokenExpiringAt } from './helpers/fake-transport.js';
 const DOMAIN = 'client.vml.voice.tel';
 const TARGET = { params: { To: '+15555550100' } };
 const devices: Device[] = [];
+const transports: SipTransport[] = [];
 
 const tokenFor = (identity: string, seconds = 3600): string =>
   tokenExpiringAt(Math.floor(Date.now() / 1000) + seconds, identity);
@@ -62,6 +64,9 @@ afterEach(() => {
   for (const device of devices.splice(0)) {
     device.destroy();
   }
+  for (const transport of transports.splice(0)) {
+    transport.destroy();
+  }
   vi.useRealTimers();
 });
 
@@ -96,6 +101,67 @@ describe('an identity update during an offline connect', () => {
     const call = await connecting;
     expect(call.status()).toBe('open');
     expect(inviteIdentity(registrar.received)[0]).toEqual({ from: 'bob', digest: 'bob' });
+  });
+});
+
+describe("an identity update while a pending register's first open is in flight", () => {
+  it('does not restart the retired agent, and the next register is the new identity', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const transport = new SipTransport({
+      domain: DOMAIN,
+      reconnectMinMs: 1_000,
+      reconnectJitter: false,
+      transportConstructor: registrar.transportConstructor(),
+      sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+    });
+    transports.push(transport);
+    // A standalone transport takes its token the way a Device hands it over.
+    transport.updateToken(tokenFor('alice'));
+
+    let releaseGate!: () => void;
+    registrar.script.connectGate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    // The transport loads sip.js dynamically; warm it so the open below is
+    // reachable within flushed microtasks under the fake timers.
+    await import('sip.js');
+
+    // register()'s first open hangs in CONNECTING — a long window on a
+    // dropped network. No connection waiter exists yet: those appear only
+    // after a failed attempt.
+    const registering = transport.register();
+    registering.catch(() => undefined);
+    for (let i = 0; i < 100 && registrar.connectCount === 0; i += 1) {
+      await tick(10);
+    }
+    expect(registrar.connectCount).toBe(1);
+
+    // Nothing needs the socket any more: unregister, then switch identity.
+    // changeIdentity has no registration, no waiter, no call and no queued
+    // termination, so it installs no replacement open.
+    await transport.unregister();
+    transport.updateToken(tokenFor('bob'));
+
+    // Retiring the old agent stops it, which rejects the hanging open. Its
+    // stale caller must not restart the retired agent: that socket would
+    // outlive every bookkeeping, even destroy(), which stops only the
+    // current agent's one.
+    await tick(1_000);
+    expect(registrar.connectCount).toBe(1);
+    await expect(registering).rejects.toThrow('Transport is not available.');
+
+    // With connectivity back, a fresh register opens the new agent's socket
+    // exactly once and authenticates as the new identity.
+    registrar.script.connectGate = undefined;
+    releaseGate();
+    await transport.register();
+    await tick();
+    expect(registrar.connectCount).toBe(2);
+    const authenticated = registrar.received.filter(
+      (message) => message.method === 'REGISTER' && headerOf(message, 'authorization') !== undefined,
+    );
+    expect(parseDigestHeader(headerOf(authenticated.at(-1)!, 'authorization')!).username).toBe('bob');
   });
 });
 
