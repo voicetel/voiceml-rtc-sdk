@@ -14,6 +14,8 @@ const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
 let heard: string[];
 let elements: FakeAudio[];
 let refuse: Error | undefined;
+let deferPlays: boolean;
+let pendingPlays: Array<() => void>;
 
 class FakeAudio {
   muted = false;
@@ -28,6 +30,9 @@ class FakeAudio {
     this.sinkId = id;
   }
   async play(): Promise<void> {
+    if (deferPlays && !this.muted) {
+      await new Promise<void>((resolve) => pendingPlays.push(resolve));
+    }
     if (refuse && !this.muted) throw refuse;
     this.paused = false;
     if (!this.muted) heard.push(`play ${nameOf(this)}${this.loop ? ' looped' : ''}`);
@@ -48,6 +53,8 @@ function nameOf(element: FakeAudio): string {
 let tones: number[][];
 let constructions: number;
 let resumptions: number;
+let gains: Array<{ disconnected: boolean }>;
+let oscillators: Array<{ stopTimes: number[]; disconnected: boolean; end: () => void }>;
 const contexts: FakeAudioContext[] = [];
 
 class FakeAudioContext {
@@ -64,12 +71,26 @@ class FakeAudioContext {
   }
   createGain() {
     tones.push([]);
-    return { gain: { value: 1 }, connect: () => undefined, disconnect: () => undefined };
+    const state = { disconnected: false };
+    gains.push(state);
+    return { gain: { value: 1 }, connect: () => undefined, disconnect: () => { state.disconnected = true; } };
   }
   createOscillator() {
     const pair = tones.at(-1)!;
+    let ended = (): void => undefined;
+    const state = { stopTimes: [] as number[], disconnected: false, end: () => ended() };
+    oscillators.push(state);
     const frequency = { set value(hertz: number) { pair.push(hertz); } };
-    return { frequency, connect: () => undefined, start: () => undefined, stop: () => undefined, addEventListener: () => undefined };
+    return {
+      frequency,
+      connect: () => undefined,
+      disconnect: () => { state.disconnected = true; },
+      start: () => undefined,
+      stop: (when = this.currentTime) => { state.stopTimes.push(when); },
+      addEventListener: (name: string, listener: () => void) => {
+        if (name === 'ended') ended = listener;
+      },
+    };
   }
 }
 
@@ -82,6 +103,10 @@ beforeEach(() => {
   tones = [];
   constructions = 0;
   resumptions = 0;
+  gains = [];
+  oscillators = [];
+  deferPlays = false;
+  pendingPlays = [];
   contexts.forEach((context) => {
     context.state = 'suspended';
   });
@@ -190,6 +215,27 @@ describe('an incoming call', () => {
     await second.place();
     await tick();
     expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+  });
+
+  it('keeps a new ring playing when an older pending play resolves after it', async () => {
+    const { device, arrive } = await makeRig();
+    deferPlays = true;
+    const first = await arrive();
+    first.call.reject();
+    await arrive();
+    expect(pendingPlays).toHaveLength(2);
+    const [old, current] = pendingPlays;
+
+    current();
+    await tick();
+    const ringtone = elements.find((element) => nameOf(element) === 'incoming')!;
+    expect(ringtone.paused).toBe(false);
+    old();
+    await tick();
+
+    expect(ringtone.paused).toBe(false);
+    device.destroy();
+    expect(ringtone.paused).toBe(true);
   });
 
   it('goes on ringing while another one is still arriving', async () => {
@@ -337,6 +383,113 @@ describe('a call that is placed', () => {
     await tick(200);
     expect(heard).toEqual(['play /five.mp3']);
     expect(media.digits).toEqual(['1#w*5']);
+  });
+
+  it('cancels delayed digits and their timers when the device is destroyed', async () => {
+    const { device, place, open } = await makeRig({ sounds: { dtmf5: '/five.mp3' } });
+    const { call, media } = await place();
+    await open(media);
+    call.sendDigits('1#w*5');
+    const tonesAtDestroy = tones.length;
+
+    device.destroy();
+    heard.length = 0;
+
+    expect(vi.getTimerCount()).toBe(0);
+    await tick(2_000);
+    expect(tones).toHaveLength(tonesAtDestroy);
+    expect(heard).toEqual([]);
+    expect(media.digits).toEqual(['1#w*5']);
+  });
+
+  it.each<[string, DeviceOptions, string, string]>([
+    ['built-in', {}, 'outgoing', 'disconnect'],
+    ['application', { sounds: { outgoing: '/outgoing.mp3', disconnect: '/disconnect.mp3' } }, '/outgoing.mp3', '/disconnect.mp3'],
+  ])('stops in-flight %s outgoing and disconnect sounds when the device is destroyed', async (_, options, outgoing, disconnect) => {
+    const { device, place, open } = await makeRig(options);
+    const { media } = await place();
+    await open(media);
+
+    device.destroy();
+
+    expect(heard).toEqual([`play ${outgoing}`, `play ${disconnect}`, `stop ${outgoing}`, `stop ${disconnect}`]);
+    expect(elements.every(({ paused }) => paused)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each<[string, DeviceOptions, string]>([
+    ['an application digit URL', { sounds: { dtmf1: '/one.mp3' } }, '/one.mp3'],
+    ['the audio-element digit fallback', { disableAudioContextSounds: true }, 'digit'],
+  ])('stops %s when the device is destroyed', async (_, options, name) => {
+    const { device, place, open } = await makeRig(options);
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+    call.sendDigits('1');
+    await tick();
+    const digit = elements.at(-1)!;
+    expect(digit.paused).toBe(false);
+
+    device.destroy();
+
+    expect(digit.paused).toBe(true);
+    expect(heard).toContain(`stop ${name}`);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not let a pending play restart an element after the device is destroyed', async () => {
+    const { device, place, open } = await makeRig({ sounds: { outgoing: '/outgoing.mp3' } });
+    const { media } = await place();
+    deferPlays = true;
+    await open(media);
+    expect(pendingPlays).toHaveLength(1);
+
+    device.destroy();
+    expect(pendingPlays).toHaveLength(2);
+    pendingPlays.splice(0).forEach((resolve) => resolve());
+    await tick();
+
+    expect(elements.every(({ paused }) => paused)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops live digit oscillators without closing the shared AudioContext', async () => {
+    const { device, place, open } = await makeRig();
+    const { call, media } = await place();
+    await open(media);
+    call.sendDigits('1');
+    const live = oscillators.slice(-2);
+    expect(live).toHaveLength(2);
+    const gain = gains.at(-1)!;
+    const context = Device.audioContext;
+
+    device.destroy();
+
+    expect(live.every((oscillator) => oscillator.stopTimes.includes(0) && oscillator.disconnected)).toBe(true);
+    expect(gain.disconnected).toBe(true);
+    expect(Device.audioContext).toBe(context);
+
+    const next = await makeRig();
+    const placed = await next.place();
+    await next.open(placed.media);
+    placed.call.sendDigits('2');
+    expect(tones.at(-1)).toEqual([1360, 720]);
+  });
+
+  it('releases digit nodes when they end and does not stop them again at destroy', async () => {
+    const { device, place, open } = await makeRig();
+    const { call, media } = await place();
+    await open(media);
+    call.sendDigits('1');
+    const live = oscillators.slice(-2);
+    const gain = gains.at(-1)!;
+
+    live[0].end();
+
+    expect(live.every(({ disconnected }) => disconnected)).toBe(true);
+    expect(gain.disconnected).toBe(true);
+    device.destroy();
+    expect(live.map(({ stopTimes }) => stopTimes)).toEqual([[0.1], [0.1]]);
   });
 });
 
