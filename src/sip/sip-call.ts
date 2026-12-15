@@ -337,6 +337,18 @@ function pause(ms: number): Promise<void> {
   });
 }
 
+// sip.js 0.21.2 uses these alone for an offer that meets another transaction.
+// Everything else an SDH or WebRTC rejects with is a local media failure.
+const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
+  'Reinvite in progress. Please wait until complete, then try again.',
+  'There is an ongoing re-INVITE client transaction.',
+  'There is an ongoing re-INVITE server transaction.',
+]);
+
+function isOfferTransactionConflict(error: unknown): boolean {
+  return error instanceof Error && OFFER_TRANSACTION_CONFLICTS.has(error.message);
+}
+
 export class SipTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
   readonly parameters: Record<string, string>;
   readonly customParameters: Map<string, string>;
@@ -1062,8 +1074,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     const losses = this.signallingLosses;
     this.offerPending = true;
-    const answered = await this.exchangeOffer(session, iceRestart);
-    this.offerPending = false;
+    let answered: number;
+    try {
+      answered = await this.exchangeOffer(session, iceRestart);
+    } catch (error) {
+      // A local offer was never sent. Its browser/SDH failure is the reason
+      // the call ends, not a synthetic glare that could be retried forever.
+      this.fail(asVoiceMLError(error, ErrorCode.MediaConnectionFailed));
+      return 500;
+    } finally {
+      this.offerPending = false;
+    }
     const status = answered === 408 && losses !== this.signallingLosses ? 491 : answered;
     this.settleSignalling(losses === this.signallingLosses ? status : 491);
     return status;
@@ -1090,7 +1111,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           })
           .catch(reject);
       });
-    } catch {
+    } catch (error) {
+      if (!isOfferTransactionConflict(error)) {
+        throw error;
+      }
       status = 491;
     } finally {
       this.makingOffer = false;
