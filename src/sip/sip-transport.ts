@@ -1179,9 +1179,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   resume(): boolean {
     this.suspended = false;
-    // register() takes the place of this retry, and puts it back if it fails.
-    this.scheduleReconnect();
+    // Reset the backoff before the retry reads it, so the wake itself is
+    // prompt; register() takes the place of this retry, and puts it back if
+    // it fails.
     this.reconnectDelayMs = this.reconnectMinMs;
+    this.scheduleReconnect();
 
     return this.canRegister();
   }
@@ -1459,14 +1461,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   // Closes a socket the platform does not answer on. The browser may take
-  // its time over that: sip.js calls the connection closed at once, and
-  // opens another without waiting. As with 's SDK it is no error: the
-  // device is unregistered until the next connection.
+  // its time over that, or never report the close at all (a NAT forgot the
+  // connection), so the reconnect is scheduled here rather than left to the
+  // close event. The fault is kept for the disconnect to report, and cleared
+  // when it is consumed.
   private giveUpSocket(): void {
     this.log.warn('The platform does not answer: opening another connection');
     this.socketFault = new Error('The platform does not answer on the connection.');
     void this.userAgent?.transport.disconnect().catch(() => undefined);
-    this.socketFault = undefined;
+    this.scheduleReconnect();
   }
 
   private acquireInitialMedia(
@@ -1808,6 +1811,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private onTransportDisconnect(error: Error | undefined, broken: boolean): void {
+    // The give-up reason, if any, was read into `error` by the caller: a
+    // later, unrelated disconnect must not report it again.
+    this.socketFault = undefined;
     this.liveness.stop();
     this.lostAt ??= Date.now();
     this.log.warn(`Disconnected${error ? `: ${error.message}` : ''}`);

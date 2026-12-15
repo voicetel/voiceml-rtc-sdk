@@ -170,6 +170,25 @@ describe('a socket on which the platform stops answering', () => {
     await tick(1_000);
     expect(device.state).toBe('registered');
   });
+
+  it('opens another connection when the close event never comes', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    goSilent(registrar);
+
+    // A NAT forgot the connection: the close handshake gets no answer, so the
+    // browser's close event never fires. The transport still marks itself
+    // closed, but onDisconnect is never delivered.
+    registrar.activeTransport!.onDisconnect = undefined;
+
+    await tick(15_000);
+
+    // The give-up scheduled the reconnect itself, without waiting for a close
+    // event that is not coming.
+    await tick(1_000);
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+  });
 });
 
 describe('a socket on which the platform answers', () => {
