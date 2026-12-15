@@ -33,7 +33,7 @@ is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
 | Registration, the signalling connection, the token | `Device` | — |
 | A token that was refused for a call | `Device` with the call, then the `Call` | `error`, then `disconnect` |
 | A call that the far side ended with an error | `Call` | `error`, then `disconnect` |
-| The media of a call: `accept()` failed, or the connection was lost for good (`53405`) | `Call` | `disconnect`, then `error` |
+| The media of a call: `accept()` failed, or the connection was lost for good (`31003`, `53405`) | `Call` | `disconnect`, then `error` |
 | A digit or message that was not sent, or audio the browser would not play | `Call` | `error` alone, the call goes on |
 
 By the time `disconnect` is raised the device has let go of the call:
