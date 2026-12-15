@@ -194,6 +194,8 @@ export interface FakeMediaTrack {
 
 export class FakePeerConnection {
   iceConnectionState: RTCIceConnectionState = 'new';
+  connectionState: RTCPeerConnectionState = 'new';
+  iceGatheringState: RTCIceGatheringState = 'new';
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly senders: Array<{ track: FakeMediaTrack | null }>;
 
@@ -218,17 +220,33 @@ export class FakePeerConnection {
     return this.senders;
   }
 
-  setIceConnectionState(state: RTCIceConnectionState): void {
-    this.iceConnectionState = state;
-    for (const listener of [...(this.listeners.get('iceconnectionstatechange') ?? [])]) {
+  private dispatch(event: string): void {
+    for (const listener of [...(this.listeners.get(event) ?? [])]) {
       listener();
     }
   }
 
+  setIceConnectionState(state: RTCIceConnectionState): void {
+    this.iceConnectionState = state;
+    this.dispatch('iceconnectionstatechange');
+  }
+
+  setConnectionState(state: RTCPeerConnectionState): void {
+    this.connectionState = state;
+    this.dispatch('connectionstatechange');
+  }
+
+  setIceGatheringState(state: RTCIceGatheringState): void {
+    this.iceGatheringState = state;
+    this.dispatch('icegatheringstatechange');
+  }
+
+  emitIceCandidate(): void {
+    this.dispatch('icecandidate');
+  }
+
   addRemoteTrack(): void {
-    for (const listener of [...(this.listeners.get('track') ?? [])]) {
-      listener();
-    }
+    this.dispatch('track');
   }
 }
 
