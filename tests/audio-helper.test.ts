@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
+import { Device } from '../src/device.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError } from '../src/errors.js';
 import { AudioHelper } from '../src/media/audio-helper.js';
 import type { AudioSink } from '../src/media/audio-helper.js';
-import { settled } from './helpers/fake-transport.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
+import { FakeRegistrar } from './helpers/fake-registrar.js';
+import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
 
 const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): MediaDeviceInfo =>
   ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;
@@ -14,6 +18,19 @@ const DESK = device('audiooutput', 'desk');
 const CAMERA = device('videoinput', 'camera');
 const DEFAULT = device('audioinput', 'default');
 const DEFAULT_SPEAKER = device('audiooutput', 'default');
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
 
 class HeldTrack {
   stopped = false;
@@ -32,12 +49,12 @@ interface HeldStream {
 
 // As a browser's stream: a clone carries new tracks of its own, which are
 // stopped without stopping the ones cloned from.
-function heldStream(source: string): HeldStream {
-  const track = new HeldTrack(source);
+function heldStream(source: string, trackCount = 1): HeldStream {
+  const tracks = Array.from({ length: trackCount }, (_, index) => new HeldTrack(index === 0 ? source : `${source}-${index}`));
   return {
-    getTracks: () => [track],
-    getAudioTracks: () => [track],
-    clone: () => heldStream(`${source}-c`),
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks,
+    clone: () => heldStream(`${source}-c`, trackCount),
   };
 }
 
@@ -499,6 +516,67 @@ describe('AudioHelper with a sink that holds streams', () => {
 
     expect(streams[0].getTracks()[0].stopped).toBe(true);
   });
+
+  it('rejects a selection made after repeated destroy without opening a microphone', async () => {
+    const { helper, getUserMedia } = await makeRig(true, true);
+    helper.destroy();
+    helper.destroy();
+
+    await expect(helper.setInputDevice('headset')).rejects.toBeInstanceOf(InvalidStateError);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+  });
+});
+
+describe('selection destroyed while a call is in progress', () => {
+  it.each(['outgoing', 'incoming'] as const)('stops and does not retain the late result of an %s call selection', async (direction) => {
+    const domain = 'client.vml.voice.tel';
+    const pending = deferred<HeldStream>();
+    const getUserMedia = vi.fn(() => pending.promise);
+    vi.stubGlobal('navigator', {
+      userAgent: '',
+      mediaDevices: {
+        enumerateDevices: async () => [HEADSET, SPEAKER],
+        getUserMedia,
+      },
+    });
+    const registrar = new FakeRegistrar(domain);
+    const transport = new SipTransport({
+      domain,
+      transportConstructor: registrar.transportConstructor(),
+      sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+    });
+    const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), { transport });
+    const audio = device.audio!;
+    let call: Call;
+    if (direction === 'outgoing') {
+      call = await device.connect({ params: { To: 'client:bob' } });
+    } else {
+      await device.register();
+      let incoming: Call | undefined;
+      device.on('incoming', (arrived) => (incoming = arrived));
+      registrar.sendIncomingInvite();
+      await vi.waitFor(() => expect(incoming).toBeDefined());
+      incoming!.accept();
+      call = incoming!;
+    }
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+
+    const selection = audio.setInputDevice('headset');
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce());
+    device.destroy();
+    device.destroy();
+    const late = heldStream(`late-${direction}`, 2);
+    pending.resolve(late);
+
+    await expect(selection).rejects.toBeInstanceOf(InvalidStateError);
+    expect(late.getTracks().map((track) => track.stopped)).toEqual([true, true]);
+    expect(audio.inputDevice).toBeNull();
+    expect(audio.inputStream).toBeNull();
+    expect((transport as unknown as { selectedInput?: MediaStream }).selectedInput).toBeUndefined();
+    expect(call.status()).toBe('closed');
+  });
 });
 
 describe('the input volume', () => {
@@ -655,6 +733,35 @@ describe('the input volume', () => {
     helper.destroy();
     expect(contexts[0].closed).toBe(true);
     await runFrame();
+    expect(scheduled).toEqual([]);
+  });
+
+  it('stops every late track, retains no selection generation and starts no polling after destroy', async () => {
+    const { helper, getUserMedia, useInputStream } = await makeRig(true, true);
+    const pending = deferred<HeldStream>();
+    getUserMedia.mockReturnValueOnce(pending.promise);
+    const retained: MediaStream[] = [];
+    useInputStream.mockImplementation(async (acquisition) => {
+      retained.push(await acquisition);
+    });
+    helper.on('inputVolume', () => undefined);
+
+    const first = helper.setInputDevice('headset');
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce());
+    const second = helper.setInputDevice('mic');
+    helper.destroy();
+    helper.destroy();
+    const late = heldStream('late', 2);
+    pending.resolve(late);
+
+    await expect(first).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(second).rejects.toBeInstanceOf(InvalidStateError);
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(late.getTracks().map((track) => track.stopped)).toEqual([true, true]);
+    expect(retained).toEqual([]);
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(contexts).toEqual([]);
     expect(scheduled).toEqual([]);
   });
 });
