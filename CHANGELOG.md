@@ -39,6 +39,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `call.accept()` and `device.connect()` take `rtcConfiguration` and `rtcConstraints`, as 's do, for the media of that call alone. Of the constraints `audio` counts, and it takes the place of `device.audio.setAudioConstraints()`; a microphone chosen with `setInputDevice()` is used as it is. A configuration the browser refuses fails the call with `UnknownError` (31000). A `Transport` is given them as an optional argument of `connect()` and of a call's `accept()`.
+- `device.connect({ connectToken })` rejects with a `NotSupportedError`. It placed a new call before.
 - `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
 - `device.audio.inputStream`: the stream the chosen microphone holds, or `null` where none is chosen.
 - The call's `warning` raises `ice-connectivity-lost` when its ICE connection is lost, without data as in 's SDK, and `warning-cleared` follows when the media recovers.
