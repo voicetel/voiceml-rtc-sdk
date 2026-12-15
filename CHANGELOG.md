@@ -56,6 +56,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A call whose media failed here for good — the ICE retry budget ran out, or a browser that cannot show a restart finish failed the media — now raises `disconnect` before its `error` (31003), the order 's SDK uses for its `MEDIA_DISCONNECT_ERROR`. An error the far side sent, a timeout included, is still raised first.
 - A speaker change that fails while a call is being accepted during it no longer leaves that call on a device of the refused selection: the rollback now reaches every live call, not only those the change started with, and an element whose sink could not be chosen is paused and detached like one that was abandoned.
 - A page restored from the back/forward cache while its old socket was still closing now waits for that intentional close before registering again. A delayed close no longer raises a spurious 31005, repeats the lifecycle or opens duplicate replacements; a socket still opening is still replaced without waiting for it.
 - A call that was answered on this device no longer raises `callEndedPush` when the platform tells the devices it woke that the call was answered.

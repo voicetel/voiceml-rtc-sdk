@@ -19,7 +19,7 @@ import type {
 import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
-import type { TransportCall, TransportCallEvents } from '../transport.js';
+import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallMessage, CallerInfo, Codec } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import { isClientIdentity } from '../token.js';
@@ -401,8 +401,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly clientTarget: boolean;
   private openEmitted = false;
   private pendingDisconnect = false;
-  /** How the far side ended the call, when its final response carried the reason. */
-  private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
+  /**
+   * How the call ended, when the reason is known: how the far side ended it,
+   * or a fatal failure of the media here, marked as one.
+   */
+  private pendingEnd: TransportCallEnd | undefined;
   private reconnectingMedia = false;
   /**
    * The signalling of an established call, kept apart from its media: `lost`
@@ -907,6 +910,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (Date.now() - this.mediaReconnectStart > MEDIA_RECONNECT_BUDGET_MS) {
       this.failIceRestart(
         voiceMLError(ErrorCode.ConnectionTimeout, 'The media did not return: the ICE retries are exhausted.'),
+        true,
       );
       return;
     }
@@ -970,7 +974,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // it cannot tell whether one finished, and does not retry what it
     // cannot see. Its fatal branch is code 31003 with the call ended.
     if (!canObserveIceRestart()) {
-      this.fail(voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'));
+      this.fail(
+        voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'),
+        true,
+      );
       return;
     }
     if (this.reconnectingMedia) {
@@ -1200,17 +1207,21 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.emit('reconnected');
   }
 
-  private failIceRestart(error: VoiceMLError): void {
+  private failIceRestart(error: VoiceMLError, localMediaFailure?: boolean): void {
     this.clearIceRestart();
-    this.fail(error);
+    this.fail(error, localMediaFailure);
   }
 
-  // Ends the call at both ends, for a reason found here.
-  private fail(error: VoiceMLError): void {
+  // Ends the call at both ends, for a reason found here. A fatal failure of
+  // the media on this side travels marked as one, so the Call ends it the
+  // way  ends its MEDIA_DISCONNECT_ERROR: disconnect, then error.
+  private fail(error: VoiceMLError, localMediaFailure?: boolean): void {
     if (this.hasEnded()) {
       return;
     }
-    this.pendingEnd = { cause: 'hangup', error };
+    this.pendingEnd = localMediaFailure
+      ? { cause: 'hangup', error, localMediaFailure: true }
+      : { cause: 'hangup', error };
     this.disconnect();
     this.emitClosed(this.pendingEnd);
   }
@@ -1937,7 +1948,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
-  private emitClosed(end: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined }): void {
+  private emitClosed(end: TransportCallEnd): void {
     if (this.closedEmitted) {
       return;
     }

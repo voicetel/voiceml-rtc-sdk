@@ -183,8 +183,14 @@ export interface Transport extends Emitter<TransportEvents> {
  * - `cancel`: the caller gave up on a call this device had not answered.
  * - `hangup`: the call ended after it was answered, with the error that
  *   ended it when one did: declined, busy, not answered, failed.
+ *   `localMediaFailure` marks the media failing here for good — 's
+ *   `MEDIA_DISCONNECT_ERROR` — whose error the `Call` raises after
+ *   `disconnect`, unlike one the far side sent. The code alone cannot say
+ *   this: a far-side timeout carries 31003 too, and is told first.
  */
-export type TransportCallEnd = { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined };
+export type TransportCallEnd =
+  | { cause: 'cancel' }
+  | { cause: 'hangup'; error?: VoiceMLError | undefined; localMediaFailure?: true | undefined };
 
 /**
  * The events of a transport call.
