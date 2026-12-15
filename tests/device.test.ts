@@ -1435,6 +1435,27 @@ describe('the statics', () => {
     expect(Device.audioContext).toBeUndefined();
   });
 
+  it.each([
+    ['maybe', 'ogg'],
+    ['probably', 'ogg'],
+    ['', 'mp3'],
+    ['no', 'mp3'],
+  ] as const)('chooses the sound extension the browser supports: %s → %s', (answer, expected) => {
+    const canPlayType = vi.fn().mockReturnValue(answer);
+    vi.stubGlobal('document', { createElement: () => ({ canPlayType }) });
+
+    expect(Device.extension).toBe(expected);
+    expect(canPlayType).toHaveBeenCalledWith("audio/ogg;codecs='vorbis'");
+  });
+
+  it('falls back to mp3 when the browser cannot answer the sound probe', () => {
+    vi.stubGlobal('document', {
+      createElement: () => ({ canPlayType: () => { throw new Error('no media probe'); } }),
+    });
+
+    expect(Device.extension).toBe('mp3');
+  });
+
   it('is not supported where there is no browser', () => {
     expect(Device.isSupported).toBe(false);
   });

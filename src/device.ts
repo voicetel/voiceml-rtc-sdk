@@ -274,12 +274,17 @@ export class Device extends PublicEmitter<DeviceEvents> {
   /** The version of this package. */
   static readonly version = VERSION;
 
-  /**
-   * The format of sound files 's SDK would choose, kept for code that
-   * reads it. The sounds of this SDK are not files.
-   */
+  /** The extension of a sound file this browser can play. */
   static get extension(): 'mp3' | 'ogg' {
-    return 'ogg';
+    if (typeof document === 'undefined') {
+      return 'ogg';
+    }
+
+    try {
+      return document.createElement('audio').canPlayType("audio/ogg;codecs='vorbis'").replace(/no/, '') ? 'ogg' : 'mp3';
+    } catch {
+      return 'mp3';
+    }
   }
 
   /**
