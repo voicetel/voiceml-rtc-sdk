@@ -44,6 +44,7 @@ class Microphone {
 interface Speaker {
   device: string;
   refuse: string | undefined;
+  paused: boolean;
 }
 
 let transport: SipTransport;
@@ -72,11 +73,13 @@ beforeEach(() => {
   });
   vi.stubGlobal('document', {
     createElement: () => {
-      const speaker: Speaker = { device: '', refuse: undefined };
+      const speaker: Speaker = { device: '', refuse: undefined, paused: false };
       speakers.push(speaker);
       return {
         play: async () => undefined,
-        pause: () => undefined,
+        pause: () => {
+          speaker.paused = true;
+        },
         setSinkId: async (id: string) => {
           if (speaker.refuse === id) {
             throw new DOMException('gone', 'NotFoundError');
@@ -212,5 +215,49 @@ describe('changing the speaker', () => {
     call.disconnect();
 
     await expect(change).resolves.toBeUndefined();
+  });
+
+  it('plays every call on several devices at once, and later calls the same', async () => {
+    await openCalls(2);
+
+    await transport.useOutputs(['desk', 'shelf']);
+
+    // Each call plays the first device on the element it has, and the
+    // second on an element of its own.
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'desk', 'shelf', 'shelf']);
+
+    await openCalls(1);
+    await flushMicrotasks();
+    expect(speakers.slice(4).map(({ device }) => device)).toEqual(['desk', 'shelf']);
+  });
+
+  it('takes every call back when one cannot take the set', async () => {
+    await openCalls(2);
+    await transport.useOutput('desk');
+    speakers[1].refuse = 'shelf';
+
+    await expect(transport.useOutputs(['shelf', 'desk'])).rejects.toMatchObject({
+      code: ErrorCode.MediaConnectionFailed,
+      name: 'PlaybackError',
+      originalError: { name: 'NotFoundError' },
+    });
+
+    // The call that could change went back to the device in force, and the
+    // element it had made for the second one is closed.
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'desk', 'desk']);
+    expect(speakers.map(({ paused }) => paused)).toEqual([false, false, true]);
+
+    await openCalls(1);
+    await flushMicrotasks();
+    expect(speakers[3].device).toBe('desk');
+  });
+
+  it("closes a call's extra elements as it ends", async () => {
+    const [call] = await openCalls(1);
+    await transport.useOutputs(['desk', 'shelf']);
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'shelf']);
+
+    call.disconnect();
+    await vi.waitFor(() => expect(speakers.map(({ paused }) => paused)).toEqual([true, true]));
   });
 });
