@@ -500,7 +500,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
       this.emit('warning', name, data);
     });
-    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name));
+    // 's listeners get (name, null) for the clearing of a quality
+    // warning: its second argument is the data of a raising, and null of a
+    // clearing. The connectivity clear below stays single-argument, as
+    // 's is.
+    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name, null));
     this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
 
