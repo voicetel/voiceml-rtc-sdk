@@ -3,20 +3,22 @@
 // A browser goes on calling a WebSocket open long after the other end is
 // gone: after a sleep, a change of network, or a NAT that forgot the
 // connection. Nothing arrives on it, calls included, and nothing says so.
-// So the platform is asked, at an interval and whenever the page wakes, and
-// a socket on which no answer comes is given up.
+//
+// 's platform sends a heartbeat, and its SDK gives up a socket on which
+// nothing came for 15 seconds. This platform sends none, so it is asked, once
+// nothing has come for a while and whenever the page wakes, and a socket on
+// which nothing comes back is given up. With the usual interval that is the
+// same 15 seconds. Whatever arrives counts as a sign of life.
 
-/** How long an answer may take when the page wakes, where a dead socket is likely. */
-export const WAKE_ANSWER_MS = 5_000;
-/** How long one may take otherwise: a slow network is not a dead one. */
-const USUAL_ANSWER_MS = 10_000;
+/** How long the platform may take to answer. */
+const ANSWER_MS = 5_000;
 
 export interface LivenessOptions {
-  /** How long after an answer the next question is asked. Zero: only when check() asks. */
+  /** How long nothing arrives before the platform is asked. Zero: only when check() asks. */
   intervalMs: number;
-  /** Asks the platform, and calls back with whatever it answers. */
-  ask(answered: () => void): void;
-  /** No answer came in time. */
+  /** Asks the platform something it answers. */
+  ask(): void;
+  /** Nothing came in time. */
   silent(): void;
 }
 
@@ -24,62 +26,48 @@ export class Liveness {
   private running = false;
   /** The next question, or the deadline of the one that was asked. */
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private deadline: number | undefined;
-  private asked = 0;
+  private asking = false;
 
   constructor(private readonly options: LivenessOptions) {}
 
   /** There is a socket. */
   start(): void {
-    this.stop();
     this.running = true;
-    this.waitToAsk();
+    this.heard();
   }
 
-  /** There is none. An answer still to come is to a question forgotten. */
+  /** There is none. */
   stop(): void {
     this.running = false;
-    this.asked += 1;
-    this.deadline = undefined;
+    this.asking = false;
     clearTimeout(this.timer);
   }
 
-  /** Asks now. A question that waits for its answer is not asked again, but may have less time left. */
-  check(answerMs = USUAL_ANSWER_MS): void {
+  /** Something arrived on the socket. */
+  heard(): void {
     if (!this.running) {
       return;
     }
 
-    const deadline = Date.now() + answerMs;
-    const waiting = this.deadline !== undefined;
-    if (this.deadline !== undefined && this.deadline <= deadline) {
-      return;
-    }
-
-    this.deadline = deadline;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.stop();
-      this.options.silent();
-    }, answerMs);
-
-    if (!waiting) {
-      this.asked += 1;
-      const question = this.asked;
-      this.options.ask(() => {
-        if (question === this.asked) {
-          this.waitToAsk();
-        }
-      });
-    }
-  }
-
-  private waitToAsk(): void {
-    this.asked += 1;
-    this.deadline = undefined;
+    this.asking = false;
     clearTimeout(this.timer);
     if (this.options.intervalMs > 0) {
       this.timer = setTimeout(() => this.check(), this.options.intervalMs);
     }
+  }
+
+  /** Asks now, unless a question waits for its answer already. */
+  check(): void {
+    if (!this.running || this.asking) {
+      return;
+    }
+
+    this.asking = true;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.stop();
+      this.options.silent();
+    }, ANSWER_MS);
+    this.options.ask();
   }
 }

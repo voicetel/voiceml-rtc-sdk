@@ -3,7 +3,7 @@
 // this SDK does not play, and without audio processors.
 
 import { PublicEmitter, detached } from '../emitter.js';
-import { InvalidArgumentError, NotSupportedError, asVoiceMLError } from '../errors.js';
+import { InvalidArgumentError, InvalidStateError, NotSupportedError, asVoiceMLError } from '../errors.js';
 
 export interface AudioHelperEvents {
   /** Devices were plugged in or taken out. Given the ones in use that are gone. */
@@ -19,6 +19,17 @@ export interface AudioSink {
   useInput(constraints: MediaTrackConstraints): Promise<void>;
   /** Plays on this device from now on. An empty string is the default one. */
   useOutput(deviceId: string): Promise<void>;
+  /**
+   * Captures from this held stream from now on: the calls in progress take
+   * clones of it and change over, and later calls are given clones too. A
+   * sink without it takes a selection as useInput constraints instead,
+   * acquired per call and not held.
+   */
+  useInputStream?: ((acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints) => Promise<void>) | undefined;
+  /** Forgets the held stream: later calls capture afresh, with these constraints. */
+  clearInput?: ((constraints: MediaTrackConstraints) => Promise<void>) | undefined;
+  /** Whether a call is in progress, one that is still connecting included. */
+  busy?: (() => boolean) | undefined;
 }
 
 /**
@@ -50,6 +61,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private input: MediaDeviceInfo | null = null;
   private output: MediaDeviceInfo | null = null;
   private constraints: MediaTrackConstraints | null = null;
+  /**
+   * The stream the selected microphone holds, acquired at the selection and
+   * retained across calls, as 's is: it is not released automatically,
+   * and only `unsetInputDevice` or a later selection lets it go.
+   */
+  private selectedStream: MediaStream | null = null;
   private last: Promise<unknown> = Promise.resolve();
   private destroyed = false;
   private readonly onDeviceChange = (): void => void this.refresh();
@@ -75,6 +92,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return this.input;
   }
 
+  /** The stream the chosen microphone holds, or null: nothing is chosen. */
+  get inputStream(): MediaStream | null {
+    return this.selectedStream;
+  }
+
   /** The speaker that was chosen, or null: the browser's default. */
   get outputDevice(): MediaDeviceInfo | null {
     return this.output;
@@ -91,37 +113,127 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   /**
-   * Captures from a microphone: the calls in progress change over to it, and
-   * later ones start with it. Rejects when there is no such device, or when
-   * it cannot be opened, and the one in use stays.
+   * Captures from a microphone, acquired at once — with no call at all, as
+   *  acquires: the calls in progress change over to it, and later ones
+   * start with it. The stream is retained across calls and is not released
+   * automatically; `unsetInputDevice` releases it. Rejects when there is no
+   * such device, or when it cannot be opened, and the one in use stays.
    */
   setInputDevice(deviceId: string): Promise<void> {
-    return this.inTurn(async () => {
-      if (typeof deviceId !== 'string' || deviceId === '') {
-        throw new InvalidArgumentError('Must specify the device to set');
-      }
-
-      const device = await this.find(this.availableInputDevices, deviceId);
-      await this.changeInput(device, this.constraints);
-    });
+    return this.inTurn(() => this.select(deviceId, false));
   }
 
-  /** Goes back to the browser's default microphone. */
+  /**
+   * Goes back to the browser's default microphone, releasing the chosen
+   * one. While the device is busy — a call that is still connecting
+   * included — it rejects with InvalidStateError, as 's does. With
+   * nothing chosen it is a no-op.
+   */
   unsetInputDevice(): Promise<void> {
-    return this.inTurn(() => this.changeInput(null, this.constraints));
+    return this.inTurn(async () => {
+      if (!this.input) {
+        return;
+      }
+      if (this.sink.busy?.()) {
+        throw new InvalidStateError('Cannot unset input device while a call is in progress.');
+      }
+      const previous = this.selectedStream;
+      const constraints = this.constraintsFor(null, this.constraints);
+      if (this.sink.clearInput) {
+        await this.sink.clearInput(constraints);
+      } else {
+        await this.sink.useInput(constraints);
+      }
+      this.input = null;
+      this.selectedStream = null;
+      if (previous) {
+        stop(previous);
+      }
+    });
   }
 
   /**
    * Sets constraints on the capture, such as `echoCancellation`. A device ID
-   * in them is replaced by that of the microphone chosen, if one is.
+   * in them is replaced by that of the microphone chosen, if one is. A
+   * chosen microphone is reacquired with them, as 's is.
    */
   setAudioConstraints(constraints: MediaTrackConstraints): Promise<void> {
-    return this.inTurn(() => this.changeInput(this.input, { ...constraints }));
+    return this.inTurn(() => this.constrain({ ...constraints }));
   }
 
-  /** Takes the constraints off. */
+  /** Takes the constraints off, reacquiring a chosen microphone without them. */
   unsetAudioConstraints(): Promise<void> {
-    return this.inTurn(() => this.changeInput(this.input, null));
+    return this.inTurn(() => this.constrain(null));
+  }
+
+  private async constrain(constraints: MediaTrackConstraints | null): Promise<void> {
+    if (this.input && this.selectedStream) {
+      const previous = this.constraints;
+      this.constraints = constraints;
+      try {
+        await this.select(this.input.deviceId, true);
+      } catch (error) {
+        this.constraints = previous;
+        throw error;
+      }
+      return;
+    }
+    await this.changeInput(this.input, constraints);
+  }
+
+  /**
+   * Chooses a microphone and holds its stream. The acquisition comes first:
+   * a failure leaves the microphone in use open, even when the same device
+   * is being reacquired and the browser might hand back the very track it
+   * already holds.
+   */
+  private async select(deviceId: string, force: boolean): Promise<void> {
+    if (typeof deviceId !== 'string' || deviceId === '') {
+      throw new InvalidArgumentError('Must specify the device to set');
+    }
+
+    const device = await this.find(this.availableInputDevices, deviceId);
+    const sameDevice = this.input !== null && this.input.deviceId === deviceId;
+    if (typeof this.sink.useInputStream === 'function') {
+      if (!sameDevice || !this.selectedStream || force) {
+        await this.acquireHeld(device);
+      }
+      return;
+    }
+    if (!sameDevice || force) {
+      await this.changeInput(device, this.constraints);
+    }
+  }
+
+  /** Opens the chosen microphone, hands the calls clones of it, and holds it. */
+  private async acquireHeld(device: MediaDeviceInfo): Promise<void> {
+    const constraints = this.constraintsFor(device, this.constraints);
+    // The acquisition itself is handed to the sink, not its result: a call
+    // that starts while it runs waits for the selection instead of opening
+    // a microphone of its own that is stale the moment this one lands.
+    const acquisition = this.media.getUserMedia({
+      audio: Object.keys(constraints).length > 0 ? constraints : true,
+    });
+    // A sink that never looks at the acquisition must not turn its failure
+    // into an unhandled rejection.
+    acquisition.catch(() => undefined);
+    try {
+      await this.sink.useInputStream!(acquisition, constraints);
+    } catch (error) {
+      const stream = await acquisition.catch(() => undefined);
+      if (stream) {
+        stop(stream);
+      }
+      throw error;
+    }
+
+    const stream = await acquisition;
+    const previous = this.selectedStream;
+    this.selectedStream = stream;
+    this.input = device;
+    if (previous && previous !== stream && !sharesTrack(previous, stream)) {
+      stop(previous);
+    }
   }
 
   /** Reads the devices again. A browser names them only once the page may use the microphone. */
@@ -145,9 +257,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const lost: MediaDeviceInfo[] = [];
     if (this.input && !this.availableInputDevices.has(this.input.deviceId)) {
       lost.push(this.input);
-      await this.unsetInputDevice().catch(() => {
-        this.input = null;
-      });
+      await this.dropLostInput();
     }
     if (this.output && !this.availableOutputDevices.has(this.output.deviceId)) {
       lost.push(this.output);
@@ -156,8 +266,69 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
 
     if (changed && !this.destroyed) {
+      this.reacquireAfterChange();
       detached(() => this.emit('deviceChange', lost));
     }
+  }
+
+  /**
+   * The chosen microphone was taken out: what it held is let go, and the
+   * default device or the first one there is takes its place, acquired at
+   * once — the fallback 's `_removeLostInput` makes.
+   */
+  private async dropLostInput(): Promise<void> {
+    const previous = this.selectedStream;
+    this.input = null;
+    this.selectedStream = null;
+    if (previous) {
+      stop(previous);
+    }
+    await this.inTurn(async () => {
+      const constraints = this.constraintsFor(null, this.constraints);
+      if (this.sink.clearInput) {
+        await this.sink.clearInput(constraints);
+      } else {
+        await this.sink.useInput(constraints);
+      }
+    }).catch(() => undefined);
+
+    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    if (fallback) {
+      //  kicks the fallback selection off without waiting for it: the
+      // deviceChange event is raised while the new microphone is opening.
+      this.setInputDevice(fallback.deviceId).catch(() => undefined);
+    }
+  }
+
+  /**
+   * The device behind `default` may have changed before a track of the
+   * microphone in use ends — waiting for `ended` can take seconds, 's
+   * SDK found. So a device change reacquires: the chosen default forcibly,
+   * and the default a call is capturing while nothing is chosen.
+   */
+  private reacquireAfterChange(): void {
+    const onDefault = this.input !== null && this.input.deviceId === 'default';
+    const implicitDefault =
+      this.input === null && this.sink.busy?.() === true && this.availableInputDevices.has('default');
+    if (!onDefault && !implicitDefault) {
+      return;
+    }
+
+    // A getUserMedia in the very execution context of the devicechange event
+    // fails silently, 's SDK found: the reacquisition goes in a
+    // macrotask of its own.
+    setTimeout(() => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.selectedStream && this.input !== null && this.input.deviceId === 'default') {
+        void this.inTurn(() => this.select('default', true)).catch(() => undefined);
+        return;
+      }
+      const device = this.input !== null && this.input.deviceId === 'default' ? this.input : null;
+      const constraints = this.constraintsFor(device, this.constraints);
+      void this.inTurn(() => this.sink.useInput(constraints)).catch(() => undefined);
+    }, 0);
   }
 
   /** Lets go of the browser's events. The Device does this as it is destroyed. */
@@ -165,6 +336,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.destroyed = true;
     this.media.removeEventListener?.('devicechange', this.onDeviceChange);
     this.removeAllListeners();
+    const held = this.selectedStream;
+    this.selectedStream = null;
+    if (held) {
+      stop(held);
+    }
   }
 
   private setOutput(deviceId: string | string[]): Promise<void> {
@@ -213,12 +389,26 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   // that the last one asked for is the one that stays.
   private inTurn(change: () => Promise<void>): Promise<void> {
     const turn = this.last.then(change).catch((error: unknown) => {
-      const misused = error instanceof InvalidArgumentError || error instanceof NotSupportedError;
+      const misused =
+        error instanceof InvalidArgumentError || error instanceof InvalidStateError || error instanceof NotSupportedError;
       throw misused ? error : asVoiceMLError(error);
     });
     this.last = turn.catch(() => undefined);
     return turn;
   }
+}
+
+// Closes every track of a stream.
+function stop(stream: MediaStream): void {
+  stream.getTracks().forEach((track) => track.stop());
+}
+
+// Whether the two streams carry one and the same track: a reacquisition of
+// the same device may hand back the very track that is in use, which must
+// not be stopped as the old one.
+function sharesTrack(one: MediaStream, other: MediaStream): boolean {
+  const tracks = new Set(one.getTracks());
+  return other.getTracks().some((track) => tracks.has(track));
 }
 
 // Replaces the devices of a kind, and says whether that changed any.

@@ -23,6 +23,7 @@ export class InitialInput {
   private closed = false;
   private replaced = false;
   private guarded: MediaHandler | undefined;
+  private held: (() => MediaStream | undefined) | undefined;
   private readonly tickets = new WeakMap<MediaStream, number>();
 
   constructor(private readonly options: InitialInputOptions) {}
@@ -55,9 +56,17 @@ export class InitialInput {
 
   /**
    * Acquires the initial input. A pending selection supplies the constraints;
-   * a failed one leaves the previous choice available to try here.
+   * a failed one leaves the previous choice available to try here. A held
+   * selection — a stream the application chose with `setInputDevice`, which
+   * outlives its calls — answers instead of the browser: the call takes a
+   * clone of it, so closing the call never closes the chosen microphone.
    */
-  async acquire(fallback: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
+  async acquire(
+    fallback: MediaStreamConstraints,
+    handler: SessionDescriptionHandler,
+    held?: () => MediaStream | undefined,
+  ): Promise<MediaStream> {
+    this.held = held;
     this.guard(handler);
     for (;;) {
       await this.options.pendingSelection().catch(() => undefined);
@@ -84,7 +93,8 @@ export class InitialInput {
 
   private async open(constraints: MediaStreamConstraints, generation: number): Promise<MediaStream | undefined> {
     try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
+      const held = this.held?.();
+      return held ? held.clone() : await navigator.mediaDevices.getUserMedia(constraints);
     } catch (error) {
       if (generation === this.generation && !this.obsolete()) {
         throw error;

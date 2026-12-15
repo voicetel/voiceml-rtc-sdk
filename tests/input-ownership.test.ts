@@ -63,6 +63,11 @@ class Stream {
   dispatchEvent(): boolean {
     return true;
   }
+  // As a browser's stream: a clone carries new tracks of its own, which are
+  // stopped without stopping the ones cloned from.
+  clone(): Stream {
+    return new Stream(...this.tracks.map(({ source }) => new Track(`${source}-c`)));
+  }
 }
 
 class TrackEvent {
@@ -282,12 +287,14 @@ describe('initial input ownership', () => {
 
     expect(initial.stopped).toBe(true);
     expect(selected.stopped).toBe(false);
-    expect(connections[0].getSenders()[0].track).toBe(selected);
+    // The call sends a clone of the stream the selection holds: the held
+    // track itself stays live for the calls that come later.
+    expect(connections[0].getSenders()[0].track!.source).toBe('headset-c');
     expect(requests[1].constraints).toEqual({ audio: HEADSET });
     expect(call.status()).toBe('open');
   });
 
-  it.each(['connect', 'accept'])('makes %s wait for a pending selection instead of taking its old constraints', async (method) => {
+  it.each(['connect', 'accept'])('makes %s wait for a pending selection and start from the stream it holds', async (method) => {
     const { device, registrar, transport } = makeRig({ allowIncomingWhileBusy: true });
     const first = await outgoing(device);
     await vi.waitFor(() => expect(first.status()).toBe('open'));
@@ -303,14 +310,15 @@ describe('initial input ownership', () => {
         return media;
       });
       await flush();
+      // The new call does not open a microphone of its own while the
+      // selection is in flight: it waits, and starts from what it holds.
       expect(requests).toHaveLength(2);
       supply(requests[1], 'headset');
       await selection;
-      await vi.waitFor(() => expect(requests).toHaveLength(3));
-      expect(requests[2].constraints).toEqual({ audio: HEADSET, video: false });
-      supply(requests[2], 'headset-later');
       const media = await connecting;
       await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+      expect(requests).toHaveLength(2);
+      expect(connections[1].getSenders()[0].track!.source).toBe('headset-c');
       media.disconnect();
     } else {
       device.on('incoming', (call) => (incomingMedia = call));
@@ -321,14 +329,13 @@ describe('initial input ownership', () => {
       expect(requests).toHaveLength(2);
       supply(requests[1], 'headset');
       await selection;
-      await vi.waitFor(() => expect(requests).toHaveLength(3));
-      expect(requests[2].constraints).toEqual({ audio: HEADSET, video: false });
-      supply(requests[2], 'headset-later');
       await vi.waitFor(() => expect(incomingMedia!.status()).toBe('open'));
+      expect(requests).toHaveLength(2);
+      expect(connections[1].getSenders()[0].track!.source).toBe('headset-c');
     }
   });
 
-  it('closes both tracks when the call ends during replaceTrack and raises nothing later', async () => {
+  it("closes the call's own tracks when it ends during replaceTrack, keeping the selection, and raises nothing later", async () => {
     const { device } = makeRig();
     const call = await outgoing(device);
     await vi.waitFor(() => expect(call.status()).toBe('open'));
@@ -350,8 +357,13 @@ describe('initial input ownership', () => {
     await selection;
     await flush();
 
+    // What the call closes is the call's own: the first track, which the
+    // clone replaced, and the clone itself. The stream the selection holds
+    // outlives the call, as 's does.
     expect(initial.stopped).toBe(true);
-    expect(selected.stopped).toBe(true);
+    expect(connections[0].getSenders()[0].track!.stopped).toBe(true);
+    expect(selected.stopped).toBe(false);
+    expect(device.audio!.inputDevice?.deviceId).toBe('headset');
     expect(events).toEqual([]);
   });
 });

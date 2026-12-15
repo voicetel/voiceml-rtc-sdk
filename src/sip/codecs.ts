@@ -1,11 +1,13 @@
-// Audio codec ordering for WebRTC SDP offers and answers.
+// The audio codecs of WebRTC SDP offers and answers.
 //
-// The preference order is Opus, PCMU (G.711 u-law), PCMA (G.711 A-law), and
-// G.729 where the WebRTC implementation offers it. CN (comfort noise) and
-// telephone-event (RFC 4733 DTMF) stay alongside the audio codecs. Codecs the
+// The preferred ones come first: Opus, PCMU (G.711 u-law), PCMA (G.711 A-law),
+// and G.729 where the WebRTC implementation offers it. The others the browser
+// has follow in its own order, as with 's SDK, unless an application
+// names the only codecs it wants. CN (comfort noise) and telephone-event
+// (RFC 4733 DTMF) are no choice of codec and stay in any case. Codecs the
 // browser did not offer are never synthesized into its SDP.
 
-import type { SessionDescriptionHandlerModifier } from 'sip.js' with { 'resolution-mode': 'import' };
+import type { SessionDescriptionHandler, SessionDescriptionHandlerModifier } from 'sip.js' with { 'resolution-mode': 'import' };
 
 export const DEFAULT_CODEC_PREFERENCES: readonly string[] = ['opus', 'pcmu', 'pcma', 'g729'];
 
@@ -18,15 +20,21 @@ const STATIC_PAYLOAD_NAMES: Readonly<Record<string, string>> = {
   '18': 'g729',
 };
 
+// The bounds of Opus's average bitrate, in bits a second (RFC 7587, 6.1).
+const MIN_AVERAGE_BITRATE = 6_000;
+const MAX_AVERAGE_BITRATE = 510_000;
+
 /**
- * Builds a sip.js SessionDescriptionHandlerModifier that filters and orders
- * the audio m-line according to `preferences` (case-insensitive codec names)
- * and enables Opus in-band FEC when Opus is kept.
+ * Builds a sip.js SessionDescriptionHandlerModifier that puts the codecs of
+ * `preferences` first in the audio m-line (case-insensitive names), leaves out
+ * those `only` does not name when it is given, and enables Opus in-band FEC.
  */
 export function createCodecModifier(
   preferences: readonly string[] = DEFAULT_CODEC_PREFERENCES,
+  only?: readonly string[],
 ): SessionDescriptionHandlerModifier {
-  const order = [...preferences.map((c) => c.toLowerCase()), ...AUXILIARY_CODECS];
+  const order = preferences.map((c) => c.toLowerCase());
+  const allowed = only && new Set([...only.map((c) => c.toLowerCase()), ...AUXILIARY_CODECS]);
 
   return (description: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> => {
     const sdp = description.sdp;
@@ -45,9 +53,9 @@ export function createCodecModifier(
     // any non-audio section is left untouched.
     const sectionEnd = sectionEndOf(lines, audioIdx);
     const codecByPayload = codecNamesOf(lines, audioIdx, sectionEnd);
-    const ranked = rankedPayloads(lines[audioIdx], codecByPayload, order);
+    const ranked = rankedPayloads(lines[audioIdx], codecByPayload, order, allowed);
 
-    // If none of the preferred codecs appeared in the SDP, leave the offer
+    // If none of the codecs wanted appeared in the SDP, leave the offer
     // untouched rather than emitting an empty m=audio payload list.
     if (ranked.length === 0) {
       return Promise.resolve(description);
@@ -65,6 +73,30 @@ export function createCodecModifier(
       sdp: filteredLines(lines, audioIdx, sectionEnd, kept, opusPayloads).join(lineBreak),
     });
   };
+}
+
+/**
+ * Has a media handler ask for Opus at this average bitrate at most, in bits a
+ * second, in every offer and answer it makes, and returns the handler. A value
+ * that is no bitrate for Opus changes nothing, as with 's SDK. What the
+ * far side asks for is left as it is.
+ */
+export function limitAverageBitrate(handler: SessionDescriptionHandler, bitrate: unknown): SessionDescriptionHandler {
+  if (!Number.isInteger(bitrate) || Number(bitrate) < MIN_AVERAGE_BITRATE || Number(bitrate) > MAX_AVERAGE_BITRATE) {
+    return handler;
+  }
+
+  const limit: SessionDescriptionHandlerModifier = (description) =>
+    Promise.resolve({ ...description, sdp: withOpusParameter(description.sdp ?? '', `maxaveragebitrate=${Number(bitrate)}`) });
+  const getDescription = handler.getDescription.bind(handler);
+  handler.getDescription = (options, modifiers = []) => getDescription(options, [...modifiers, limit]);
+  return handler;
+}
+
+/** Adds a parameter to the format of each Opus payload. */
+function withOpusParameter(sdp: string, parameter: string): string {
+  const payloads = new Set(Array.from(sdp.matchAll(/^a=rtpmap:(\d+) opus\//gim), (match) => match[1]));
+  return sdp.replace(/^a=fmtp:(\d+) [^\r\n]*/gm, (line, payload: string) => (payloads.has(payload) ? `${line};${parameter}` : line));
 }
 
 /** The index of the audio m-line, or -1 when the description has none. */
@@ -94,18 +126,25 @@ function codecNamesOf(lines: string[], audioIdx: number, sectionEnd: number): Re
   return names;
 }
 
-/** The payload types of the audio m-line, in preference order. */
-function rankedPayloads(mLine: string, names: Record<string, string>, order: string[]): string[] {
+/**
+ * The payload types of the audio m-line that are allowed, the preferred ones
+ * first and in that order, and the others as they were.
+ */
+function rankedPayloads(
+  mLine: string,
+  names: Record<string, string>,
+  order: string[],
+  allowed: ReadonlySet<string> | undefined,
+): string[] {
+  const rank = (payload: string): number => {
+    const index = order.indexOf(names[payload] ?? '');
+    return index < 0 ? order.length : index;
+  };
   return mLine
     .split(' ')
     .slice(3)
-    .map((payload) => {
-      const name = names[payload] ?? '';
-      return { payload, name, rank: order.indexOf(name) };
-    })
-    .filter((entry) => entry.rank >= 0)
-    .sort((a, b) => a.rank - b.rank)
-    .map((entry) => entry.payload);
+    .filter((payload) => !allowed || allowed.has(names[payload] ?? ''))
+    .sort((a, b) => rank(a) - rank(b));
 }
 
 /** The section's lines, kept to the ranked payloads, with Opus in-band FEC on. */

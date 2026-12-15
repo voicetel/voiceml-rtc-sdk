@@ -12,7 +12,38 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - An error of a call is raised on the `Call` alone, and no longer on the `Device` as well. The exception is a refused token, which the `Device` raises with the call.
 - A call whose media failed raises `disconnect` before `error`, for every failure of `accept()` and for a connection that is lost for good (53405). One that the far side ended with an error still raises `error` first.
 - A page that goes into the browser's back/forward cache with no call closes its connection and is `unregistered`, and registers again when it is shown, as 's SDK does. Before, the connection was left to fail, with an `error` (31005) when the page came back. A page with a call that rings is now ended like one with a call in progress.
+- `tokenWillExpire` is counted as in 's SDK: from the first connection, which `register()` or `connect()` opens, and no longer from `new Device()`. It is given again when the connection is restored in the last seconds of a token, or when the same token is given once more. A new `tokenRefreshMs` from `updateOptions()` counts from the next connection or token.
+- `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
+- `codecPreferences` puts codecs first and no longer leaves the others out, as in 's SDK: a call offers every codec the browser has, with Opus first and in-band FEC as before. To offer some codecs alone, name them with the new `sip.codecs`. **`codecPreferences: ['pcmu']` no longer rules Opus out; `sip: { codecs: ['pcmu'] }` does.**
+- An access token that cannot be read is raised as 20101 and no longer as 31204, and one the platform calls expired is always raised as 20104 and no longer sometimes as 31205, as in 's SDK. **Code that checks for `ErrorCode.AccessTokenExpired` or `ErrorCode.AccessTokenInvalid` has to check for `AccessTokenExpiredVoice` or `AccessTokenInvalidVoice`.**
+- The volume is polled from when the remote media arrives, a call's early media included, as in 's SDK, and no longer from when the call opens. The samples still start when it opens.
+- The five seconds before the first warning count from the making of the call, as in 's SDK, so a call that rang for long has its warnings ready at the answer.
+- The ICE failure and restart handling follows 's SDK: both of the browser's media state inputs (`connectionState` and `iceConnectionState`) feed one deduplicated path; a disconnected ICE connectivity restarts only with the low-bytes evidence that the media has stopped, and no longer after a blanket three seconds; a failed ICE gathering — the 15 seconds' timeout or no candidate — ends an ICE cycle the way a failure does; and in a browser that cannot show an ICE restart finish, every one but Chrome/Chromium, headless Chrome and Electron, a failure is final and ends the call with `ConnectionTimeout` (31003).
+- The media reconnection retries with 's backoff until the budget of 30 seconds, counted from the first `reconnecting`, runs out; the call then ends with `ConnectionTimeout` (31003) and no longer with `MediaConnectionFailed` (53405) after a single 10-second deadline.
+- The `reconnected` event waits for the signalling socket as well as the media, as in 's SDK, and a socket reconnection no longer restarts media that is connected — 's SDK never restarts healthy media; it finishes a recovery still pending instead.
+- A plain ICE disconnection no longer puts the call in `reconnecting`: as in 's SDK, the call stays `open` with only the `ice-connectivity-lost` warning, and `reconnecting` comes only with the actual beginning of a restart — the low-bytes evidence, an ICE failure or a gathering failure. A disconnection that never became a reconnection clears its warning when the media is connected again.
+- A failure of the initial microphone acquisition itself is mapped as in 's SDK: a permission denial — by name, or by the legacy code 31208 — to `MicrophonePermissionDenied` (31401), and **every** other rejection to `MicrophoneAcquisitionFailed` (31402), with the browser's error kept as `originalError`. Before, an error whose name the SDK did not know fell through to the generic transport or media mapping (53000/53405). A failure of the offer, the connection, the playback or a device switch keeps its own mapping, and a failure that arrives after the call has closed is still ignored.
+- A signalling connection that is lost is found out and restored as in 's SDK:
+  - A dead connection is found within 15 seconds of the last message, and no longer within 40. The platform is asked after 10 seconds of silence, so an idle device sends three times as many `OPTIONS` as before. `sip.keepAliveIntervalMs` sets the interval.
+  - The first retry comes after 0.1 seconds and no longer after 1, and the longest wait is 20 seconds and no longer 30. `sip.reconnectMinMs` and `sip.reconnectMaxMs` set both.
+  - `error` (31005) comes before `unregistered`, and is raised only for a connection that broke, and not for one that the platform closed in good order or on which it fell silent.
+  - A registration that is restored goes through `registering` before `registered`.
+  - A connection that cannot be opened is 31005, and no longer 53000.
+- `register()` and `connect()` wait for a connection that cannot be opened, as 's do, and go on once the network is back. Each attempt raises `error` (31005) meanwhile. Before, they rejected after the first attempt. What the platform refuses still rejects them.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
+- `device.audio.setInputDevice()` acquires the chosen microphone at once — with no call at all — as 's SDK does, and retains its stream across calls: every call is given a clone of it, so ending a call never closes the chosen microphone. Before, the selection was stored as constraints and acquired per call. A call that starts while a selection is in flight waits for it and starts from the stream it holds. `setAudioConstraints()` and `unsetAudioConstraints()` reacquire the chosen microphone the same way.
+- `device.audio.unsetInputDevice()` while the device is busy — a call that is still connecting included — rejects with `InvalidStateError` ("Cannot unset input device while a call is in progress."), as 's does. With nothing chosen it is a no-op, and while idle it releases the retained stream.
+- A device change now recovers the capture, as in 's SDK: a chosen microphone that is taken out is replaced by the default device or the first one there is, acquired at once; and while `default` is in use — chosen, or captured by a call while nothing is chosen — it is reacquired after a device change, so a stale track never outlives the device behind it.
+
+### Added
+
+- `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
+- `device.audio.inputStream`: the stream the chosen microphone holds, or `null` where none is chosen.
+- The call's `warning` raises `ice-connectivity-lost` when its ICE connection is lost, without data as in 's SDK, and `warning-cleared` follows when the media recovers.
+- The call's samples carry `localAddress` and `remoteAddress`, the addresses of the ICE pair in use, where the browser reports them.
+- `maxCallSignalingTimeoutMs`, on the `Device` as in 's SDK or in `sip`: for how long a call has its lost connection retried at least once a second.
+- A refused registration with a `Retry-After` is tried again after that time.
+- `maxAverageBitrate`, on the `Device` as in 's SDK or in `sip`: the average bitrate of Opus to ask the other side for at most.
 
 ### Fixed
 

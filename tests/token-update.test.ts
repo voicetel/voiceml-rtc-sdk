@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe('a token that cannot be read', () => {
-  it('raises 31204 and changes nothing', async () => {
+  it('raises 20101 and changes nothing', async () => {
     const alice = tokenFor('alice');
     const { device, registrar, events } = makeRig(alice);
     await device.register();
@@ -95,7 +95,7 @@ describe('a token that cannot be read', () => {
     device.updateToken('not-a-token');
     await tick();
 
-    expect(events).toEqual([`error:${ErrorCode.AccessTokenInvalid}`]);
+    expect(events).toEqual([`error:${ErrorCode.AccessTokenInvalidVoice}`]);
     expect(device.state).toBe('registered');
     expect(device.identity).toBe('alice');
     expect(device.token).toBe(alice);
@@ -277,7 +277,7 @@ describe('a token that has expired by the local clock', () => {
     events.length = 0;
     registrar.dropConnection();
     await tick(1_000);
-    expect(events).toEqual(['unregistered', `error:${ErrorCode.SignalingConnectionClosed}`, 'registered']);
+    expect(events).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`, 'unregistered', 'registered']);
   });
 
   it('is reported as expired, once, when the platform refuses it without a reason', async () => {

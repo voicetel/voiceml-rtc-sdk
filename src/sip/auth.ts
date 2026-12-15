@@ -54,7 +54,7 @@ export function resolveTokenCredentials(token: string, defaultDomain: string): S
   const claims = decodeToken(token);
   const identity = claims?.grants?.identity;
   if (!claims) {
-    throw voiceMLError(ErrorCode.AccessTokenInvalid, 'Access token has no grants.identity claim.');
+    throw voiceMLError(ErrorCode.AccessTokenInvalidVoice, 'The access token cannot be read.');
   }
   if (!isClientIdentity(identity)) throw voiceMLError(ErrorCode.InvalidClientName);
 
@@ -178,8 +178,22 @@ function namedError(header: string | undefined, detail: string): VoiceMLError | 
   // The registrar uses 32202 for all bad credentials, including expired
   // tokens. Only an explicit expiry or the local exp is conclusive.
   if (code === 32202) return voiceMLError(ErrorCode.Authorization, detail);
-  if (code === 20101 || code === 20104) return voiceMLError(code);
-  return code > 0 ? voiceMLError(code, detail) : undefined;
+  return tokenFault(code) ?? (code > 0 ? voiceMLError(code, detail) : undefined);
+}
+
+/**
+ * A fault of the token itself. The signalling has numbers of its own for an
+ * invalid and an expired one, 31204 and 31205. 's Device raises the
+ * general ones in their place.
+ */
+function tokenFault(code: number): VoiceMLError | undefined {
+  if (code === ErrorCode.AccessTokenInvalidVoice || code === ErrorCode.AccessTokenInvalid) {
+    return voiceMLError(ErrorCode.AccessTokenInvalidVoice);
+  }
+  if (code === ErrorCode.AccessTokenExpiredVoice || code === ErrorCode.AccessTokenExpired) {
+    return voiceMLError(ErrorCode.AccessTokenExpiredVoice);
+  }
+  return undefined;
 }
 
 /**
@@ -199,5 +213,5 @@ export function mapSipResponseError(
 
   const code = STATUS_CODES.get(statusCode) ?? ErrorCode.UnknownError;
   const expired = code === ErrorCode.Authorization && /expir/i.test(reasonPhrase ?? '');
-  return voiceMLError(expired ? ErrorCode.AccessTokenExpired : code, detail);
+  return expired ? voiceMLError(ErrorCode.AccessTokenExpiredVoice) : voiceMLError(code, detail);
 }

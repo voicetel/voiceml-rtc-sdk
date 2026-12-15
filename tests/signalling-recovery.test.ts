@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe('a call on a device that never registered', () => {
-  it('has the socket opened again, its media restarted, and its hangup delivered', async () => {
+  it('has the socket opened again, its healthy media left alone, and its hangup delivered', async () => {
     const { device, registrar, restarts, codes } = makeRig();
     const call = await place(device, 'open');
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
@@ -88,7 +88,9 @@ describe('a call on a device that never registered', () => {
     await tick(1);
 
     expect(registrar.connectCount).toBe(2);
-    expect(restarts).toHaveLength(1);
+    //  does not restart media that is connected, and neither does
+    // this: the socket coming back is no reason to touch healthy media.
+    expect(restarts).toHaveLength(0);
     expect(call.status()).toBe('open');
     expect(codes).toEqual([ErrorCode.SignalingConnectionClosed]);
 
@@ -164,7 +166,7 @@ describe('a call on a device whose token has expired', () => {
     await tick(1_000);
 
     expect(registrar.connectCount).toBe(2);
-    expect(restarts).toHaveLength(1);
+    expect(restarts).toHaveLength(0);
     expect(call.status()).toBe('open');
     expect(requests(registrar, 'REGISTER')).toEqual([]);
     expect(codes).toEqual([ErrorCode.SignalingConnectionClosed, ErrorCode.AccessTokenExpiredVoice]);
@@ -358,7 +360,7 @@ describe('media that fails while signalling is down', () => {
     expect(errors).not.toHaveBeenCalled();
   });
 
-  it('ends the call at the deadline when the socket does not come back', async () => {
+  it('ends the call when the retry budget runs out and the socket does not come back', async () => {
     const { device, registrar } = makeRig();
     const call = await place(device, 'open');
     registrar.script.connectError = new Error('network unreachable');
@@ -367,8 +369,41 @@ describe('media that fails while signalling is down', () => {
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     await tick(9_999);
     expect(call.status()).toBe('reconnecting');
-    await tick(1);
+    // The first attempt's deadline retries with backoff, as 's does,
+    // until the 30 seconds' budget from the first `reconnecting` runs out.
+    await tick(15_000);
+    expect(call.status()).toBe('reconnecting');
+    await tick(20_000);
 
     expect(call.status()).toBe('closed');
+  });
+
+  it('holds the recovery’s end until the socket is back, as ’s waits for both', async () => {
+    const { device, registrar, transport } = makeRig();
+    const call = await place(device, 'open');
+    const ice = registrar.sdhs[0].fakePeerConnection;
+    const events: string[] = [];
+    call.on('reconnecting', () => events.push('reconnecting'));
+    call.on('warning-cleared', () => events.push('warning-cleared'));
+    call.on('reconnected', () => events.push('reconnected'));
+    registrar.script.connectError = new Error('network unreachable');
+
+    registrar.dropConnection();
+    ice.setIceConnectionState('failed');
+    await tick();
+    expect(events).toEqual(['reconnecting']);
+
+    // The media returns while the socket is still down: 's Call says
+    // `reconnected` only when the signalling is open as well.
+    ice.setIceConnectionState('connected');
+    await tick();
+    expect(events).toEqual(['reconnecting', 'warning-cleared']);
+    expect(call.status()).toBe('reconnecting');
+
+    registrar.script.connectError = undefined;
+    transport.reconnectNow();
+    await tick();
+    expect(events).toEqual(['reconnecting', 'warning-cleared', 'reconnected']);
+    expect(call.status()).toBe('open');
   });
 });

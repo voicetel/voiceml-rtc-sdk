@@ -17,7 +17,7 @@ import type {
   SessionDescriptionHandlerOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ClientRejectionError, ErrorCode, asVoiceMLError, voiceMLError } from '../errors.js';
+import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEvents } from '../transport.js';
 import type { CallMessage, CallerInfo, Codec } from '../types.js';
@@ -34,8 +34,61 @@ const SIP_STATE = {
   Terminated: 'Terminated',
 } as const;
 
-const ICE_DISCONNECTED_GRACE_MS = 3_000;
+/** How long one ICE restart offer may go before the retry loop takes over. */
 const ICE_RESTART_TIMEOUT_MS = 10_000;
+/**
+ * How long a media reconnection may run, from its first `reconnecting`,
+ * before the call ends. 's budget: `BACKOFF_CONFIG.max` in its call.ts,
+ * which its `_onMediaFailure` checks at the end of every ICE cycle.
+ */
+const MEDIA_RECONNECT_BUDGET_MS = 30_000;
+/** 's `ICE_GATHERING_TIMEOUT` (its rtc/peerconnection.ts). */
+const ICE_GATHERING_TIMEOUT_MS = 15_000;
+/** 's `BACKOFF_CONFIG` for media reconnect retries. */
+const MEDIA_BACKOFF = { min: 1, factor: 1.1, jitter: 0.5, max: 30_000 } as const;
+/**
+ * The warnings that tell 's SDK the media has actually stopped: its
+ * `LowBytes` trigger, which is what turns a disconnected ICE connectivity
+ * into an ICE restart.
+ */
+const LOW_BYTES_WARNINGS = ['network-quality-low-bytes-received', 'network-quality-low-bytes-sent'];
+
+/**
+ * 's retry delay (its backoff.ts): `min * factor^attempts`, moved by
+ * up to half of itself either way by the jitter, and capped.
+ */
+function mediaBackoffMs(attempts: number): number {
+  let ms = MEDIA_BACKOFF.min * Math.pow(MEDIA_BACKOFF.factor, attempts);
+  const rand = Math.random();
+  const deviation = Math.floor(rand * MEDIA_BACKOFF.jitter * ms);
+  ms = (Math.floor(rand * 10) & 1) === 0 ? ms - deviation : ms + deviation;
+  return Math.min(ms, MEDIA_BACKOFF.max) | 0;
+}
+
+/**
+ * The states the one deduplicated media path counts, `completed` read as
+ * `connected`; anything else is nothing the path acts on.
+ */
+function trackedMediaState(state: string): 'connected' | 'disconnected' | 'failed' | undefined {
+  const mapped = state === 'completed' ? 'connected' : state;
+  return mapped === 'connected' || mapped === 'disconnected' || mapped === 'failed' ? mapped : undefined;
+}
+
+/**
+ * Whether the completion of an ICE restart can be observed, which 's
+ * SDK grants only to Chrome (its `isChrome`): the other browsers do not
+ * update their connection states after a restart, so it treats a failure on
+ * them as final rather than retry what it cannot see finish. Where there is
+ * no browser at all — a test rig — the states are as honest as Chrome's.
+ */
+function canObserveIceRestart(): boolean {
+  const ua = (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent;
+  if (typeof ua !== 'string' || !ua.includes('Mozilla')) {
+    return true;
+  }
+  return /Chrome\/|CriOS|HeadlessChrome|Electron/.test(ua) && !ua.includes('OPR') && !ua.includes('Edge');
+}
+
 /** How long a request may go without an answer of any kind. */
 const ANSWER_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
@@ -338,12 +391,34 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
   private reconnectingMedia = false;
   private iceRestartPending = false;
+  /** When the present media reconnection began; 's retry budget counts from it. */
+  private mediaReconnectStart = 0;
+  /** How many restart retries have run; it feeds 's backoff. */
+  private restartAttempts = 0;
+  /**
+   * The one media state the browser's two inputs (`connectionState` and
+   * `iceConnectionState`) last agreed on, deduplicated the way 's
+   * `PeerConnection._onMediaConnectionStateChange` does: only connected,
+   * disconnected and failed count, and a repeat changes nothing.
+   */
+  private lastMediaState: 'connected' | 'disconnected' | 'failed' | undefined;
+  /**
+   * Whether the connectivity warning is clear: nothing is waiting to be
+   * cleared until a warning is raised on a disconnection, or a
+   * reconnection begins —  clears the warning after a failure that
+   * never raised it, too.
+   */
+  private iceWarningCleared = true;
   /** Whether an offer of ours is being made, and is not sent yet. */
   private makingOffer = false;
   private iceRestartTimer: ReturnType<typeof setTimeout> | undefined;
   private iceRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private iceGatheringTimer: ReturnType<typeof setTimeout> | undefined;
+  private hasIceCandidates = false;
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
+  private onGatheringChange: (() => void) | undefined;
+  private onCandidate: (() => void) | undefined;
   private onRemoteTrack: (() => void) | undefined;
   /** An outgoing call plays once ringing or the answer has been reported, as 's does. */
   private playbackAllowed = false;
@@ -373,7 +448,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
     this.monitor.on('sample', (sample) => this.emit('sample', sample));
     this.monitor.on('volume', (input, output) => this.emit('volume', input, output));
-    this.monitor.on('warning', (name, data) => this.emit('warning', name, data));
+    this.monitor.on('warning', (name, data) => {
+      // 's LowBytes trigger: a low-bytes warning is the evidence that
+      // starts a restart of a disconnected ICE connectivity.
+      if (LOW_BYTES_WARNINGS.includes(name)) {
+        this.onLowBytesWarning();
+      }
+      this.emit('warning', name, data);
+    });
     this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name));
     this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
@@ -426,8 +508,19 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /** Acquires the first microphone under this call's ownership. */
-  acquireInitialMedia(constraints: MediaStreamConstraints, handler: SessionDescriptionHandler): Promise<MediaStream> {
-    return this.initialInput.acquire(constraints, handler);
+  acquireInitialMedia(
+    constraints: MediaStreamConstraints,
+    handler: SessionDescriptionHandler,
+    held?: () => MediaStream | undefined,
+  ): Promise<MediaStream> {
+    //  maps every failure of the initial acquisition itself, and
+    // only of it: a permission name — or the legacy code 31208 — to
+    // 31401, and anything else the microphone refused with to 31402,
+    // keeping the browser's error as the original. A failure that arrives
+    // after the call has closed never gets here: InitialInput swallows it.
+    return this.initialInput.acquire(constraints, handler, held).catch((error: unknown) => {
+      throw asCaptureError(error);
+    });
   }
 
   get codec(): Codec | undefined {
@@ -582,9 +675,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * Renegotiates an established dialog with a fresh ICE offer. Repeated
    * triggers join the same restart.
    *
-   * Media that is lost has until the deadline to return, or the call ends.
-   * A call whose media is connected (the signalling dropped and came back)
-   * is not ended for a restart that does not succeed.
+   * Media that is lost has until the retry budget runs out to return, or the
+   * call ends. A call whose media is connected is not restarted — as in
+   * 's SDK, which never restarts healthy media, least of all for a
+   * signalling connection that dropped and came back; what a recovery that
+   * is still pending waits for is finished instead.
    */
   restartIce(): Promise<void> {
     if (
@@ -598,24 +693,49 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return Promise.resolve();
     }
 
-    // A failure or signalling recovery supersedes the disconnected grace period.
+    if (this.lastMediaState === 'connected') {
+      this.finishIceRestart();
+      return Promise.resolve();
+    }
+
+    if (!this.reconnectingMedia) {
+      this.beginMediaReconnect('Restarting ICE');
+    }
+    return this.attemptIceRestart();
+  }
+
+  /**
+   * Enters the reconnecting state, the way 's `_onMediaFailure` does
+   * when one of its triggers passes: the budget and the backoff both count
+   * from here.
+   */
+  private beginMediaReconnect(message: string): void {
+    this.reconnectingMedia = true;
+    this.mediaReconnectStart = Date.now();
+    this.restartAttempts = 0;
+    this.iceWarningCleared = false;
+    this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, message));
+  }
+
+  /** One ICE restart attempt: the offer, and the deadline that watches it. */
+  private attemptIceRestart(): Promise<void> {
+    const { session } = this;
+    if (!session || String(session.state) !== SIP_STATE.Established) {
+      return Promise.resolve();
+    }
+    // A failure or signalling recovery supersedes a timer that is running.
     clearTimeout(this.iceRestartTimer);
     this.iceRestartPending = true;
-    if (!this.reconnectingMedia) {
-      this.reconnectingMedia = true;
-      this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'Restarting ICE'));
-    }
     this.iceRestartTimer = setTimeout(() => {
       if (this.isIceConnected()) {
         this.finishIceRestart();
       } else {
-        this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart timed out.'));
+        this.retryOrGiveUp();
       }
     }, ICE_RESTART_TIMEOUT_MS);
 
     // Signalling that is down cannot carry the offer. It is kept: lost media
     // often means a change of network, which takes the socket first.
-    const { session } = this;
     let offer = Promise.resolve();
     this.whenConnected(() => {
       if (this.iceRestartPending && String(session.state) === SIP_STATE.Established) {
@@ -623,6 +743,149 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
     });
     return offer;
+  }
+
+  /**
+   * 's retry: an ICE cycle that ends while a reconnection is running
+   * is retried with backoff, until the budget that began at the first
+   * `reconnecting` runs out. The call then ends the way 's ends when
+   * its retries are exceeded — its `MEDIA_DISCONNECT_ERROR`, code 31003.
+   */
+  private retryOrGiveUp(): void {
+    clearTimeout(this.iceRestartTimer);
+    this.iceRestartTimer = undefined;
+    if (Date.now() - this.mediaReconnectStart > MEDIA_RECONNECT_BUDGET_MS) {
+      this.failIceRestart(
+        voiceMLError(ErrorCode.ConnectionTimeout, 'The media did not return: the ICE retries are exhausted.'),
+      );
+      return;
+    }
+    const delay = mediaBackoffMs(this.restartAttempts);
+    this.restartAttempts += 1;
+    this.iceRestartTimer = setTimeout(() => {
+      this.iceRestartTimer = undefined;
+      if (this.hasEnded() || !this.session || String(this.session.state) !== SIP_STATE.Established) {
+        return;
+      }
+      void this.attemptIceRestart();
+    }, delay);
+  }
+
+  /**
+   * The unified media state path. Both of the browser's inputs feed it, and
+   * it deduplicates them, the way 's `PeerConnection` feeds both
+   * `connectionState` and `iceConnectionState` to its
+   * `_onMediaConnectionStateChange`.
+   */
+  private onMediaState(state: string): void {
+    const mapped = trackedMediaState(state);
+    if (mapped === undefined || mapped === this.lastMediaState) {
+      return;
+    }
+    // Early media has a connection before the call is open. What becomes
+    // of it is dealt with once there is a dialog to restart it in.
+    if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
+      return;
+    }
+    this.lastMediaState = mapped;
+
+    if (mapped === 'failed') {
+      this.onMediaFailed();
+    } else if (mapped === 'disconnected') {
+      //  warns of the lost connectivity on the transition itself,
+      // with no data, whichever way it began.
+      this.iceWarningCleared = false;
+      this.emit('warning', 'ice-connectivity-lost');
+      this.onMediaDisconnected();
+    } else {
+      this.finishIceRestart();
+    }
+  }
+
+  private onMediaDisconnected(): void {
+    //  emits `reconnecting` only when a restart actually begins, and
+    // restarts a disconnected connectivity only with evidence that the
+    // media has actually stopped: a low-bytes warning in force. Without it
+    // the call stays open and waits — the connectivity returns, or the
+    // browser fails it, which does start a restart, or the statistics
+    // bring the evidence, which does too.
+    if (this.hasLowBytesEvidence()) {
+      void this.restartIce();
+    }
+  }
+
+  private onMediaFailed(): void {
+    //  treats a failure as final in every browser but Chrome: the
+    // others do not update their connection states after an ICE restart, so
+    // it cannot tell whether one finished, and does not retry what it
+    // cannot see. Its fatal branch is code 31003 with the call ended.
+    if (!canObserveIceRestart()) {
+      this.fail(voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'));
+      return;
+    }
+    if (this.reconnectingMedia) {
+      // The end of an ICE cycle during a reconnection:  retries with
+      // backoff until the budget runs out.
+      this.retryOrGiveUp();
+      return;
+    }
+    this.beginMediaReconnect('ICE failed');
+    void this.restartIce();
+  }
+
+  private onLowBytesWarning(): void {
+    // 's LowBytes failure counts only while the ICE connectivity is
+    // disconnected, and only when no restart is on the way already.
+    if (
+      this.hasEnded() ||
+      !this.openEmitted ||
+      this.lastMediaState !== 'disconnected' ||
+      this.iceRestartPending
+    ) {
+      return;
+    }
+    void this.restartIce();
+  }
+
+  private hasLowBytesEvidence(): boolean {
+    return LOW_BYTES_WARNINGS.some((name) => this.monitor.hasActiveWarning(name));
+  }
+
+  private onGatheringStateChange(pc: RTCPeerConnection): void {
+    if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
+      return;
+    }
+    if (pc.iceGatheringState === 'gathering') {
+      clearTimeout(this.iceGatheringTimer);
+      this.iceGatheringTimer = setTimeout(() => {
+        this.iceGatheringTimer = undefined;
+        this.onGatheringFailure();
+      }, ICE_GATHERING_TIMEOUT_MS);
+    } else if (pc.iceGatheringState === 'complete') {
+      clearTimeout(this.iceGatheringTimer);
+      this.iceGatheringTimer = undefined;
+      if (!this.hasIceCandidates) {
+        this.onGatheringFailure();
+      }
+    }
+  }
+
+  /**
+   * 's IceGatheringFailed: gathering that times out, or completes
+   * without a candidate, ends an ICE cycle the way a failure does.
+   */
+  private onGatheringFailure(): void {
+    if (this.hasEnded() || !this.openEmitted) {
+      return;
+    }
+    if (this.reconnectingMedia) {
+      this.retryOrGiveUp();
+      return;
+    }
+    this.beginMediaReconnect('ICE gathering failed');
+    if (this.session && String(this.session.state) === SIP_STATE.Established && !this.iceRestartPending) {
+      void this.attemptIceRestart();
+    }
   }
 
   private async offerIceRestart(session: Session): Promise<void> {
@@ -723,10 +986,32 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private finishIceRestart(): void {
     this.clearIceRestart();
-    if (this.reconnectingMedia && !this.closedEmitted && !this.locallyEnded) {
-      this.reconnectingMedia = false;
-      this.emit('reconnected');
+    this.lastMediaState = 'connected';
+    if (this.closedEmitted || this.locallyEnded) {
+      return;
     }
+    if (!this.iceWarningCleared) {
+      this.iceWarningCleared = true;
+      //  clears the warning on the recovery — on the recovery of a
+      // disconnection that never became a reconnection, and after a
+      // failure that never raised it.
+      this.emit('warningCleared', 'ice-connectivity-lost');
+    }
+    if (this.reconnectingMedia) {
+      // 's `reconnected` waits for the signalling as well as the
+      // media: a call whose socket is still down stays reconnecting until
+      // it is back. whenConnected runs this at once when signalling is up,
+      // and keeps it for its return when it is not.
+      this.whenConnected(() => this.completeMediaReconnect());
+    }
+  }
+
+  private completeMediaReconnect(): void {
+    if (!this.reconnectingMedia || this.closedEmitted || this.locallyEnded) {
+      return;
+    }
+    this.reconnectingMedia = false;
+    this.emit('reconnected');
   }
 
   private failIceRestart(error: VoiceMLError): void {
@@ -1029,36 +1314,36 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (pc && pc !== this.trackedPc && typeof pc.addEventListener === 'function') {
       this.cleanupIceListener();
       this.trackedPc = pc;
+      this.hasIceCandidates = false;
+      this.lastMediaState = undefined;
       this.onRemoteTrack = () => this.wireMediaHandlers();
       pc.addEventListener('track', this.onRemoteTrack);
+      //  feeds both of the browser's inputs — connectionState and
+      // iceConnectionState — through one deduplicated path, and so does
+      // this: one closure, two events.
       this.onIceStateChange = () => {
-        // Early media has a connection before the call is open. What becomes
-        // of it is dealt with once there is a dialog to restart it in.
-        if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
-          return;
-        }
-        const ice = pc.iceConnectionState;
-        if (ice === 'failed') {
-          if (!this.reconnectingMedia) {
-            this.reconnectingMedia = true;
-            this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE failed'));
-          }
-          void this.restartIce();
-        } else if (ice === 'disconnected' && !this.reconnectingMedia) {
-          this.reconnectingMedia = true;
-          this.iceRestartTimer = setTimeout(() => {
-            if (this.isIceConnected()) this.finishIceRestart();
-            else void this.restartIce();
-          }, ICE_DISCONNECTED_GRACE_MS);
-          this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE disconnected'));
-        } else if (ice === 'connected' || ice === 'completed') {
-          this.finishIceRestart();
-        }
+        this.onMediaState(String(pc.iceConnectionState));
+        this.onMediaState(String(pc.connectionState));
       };
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
+      pc.addEventListener('connectionstatechange', this.onIceStateChange);
+      // 's gathering timeout and its no-candidates check, which end
+      // an ICE cycle the way a failure does.
+      this.onGatheringChange = () => this.onGatheringStateChange(pc);
+      pc.addEventListener('icegatheringstatechange', this.onGatheringChange);
+      this.onCandidate = () => {
+        this.hasIceCandidates = true;
+      };
+      pc.addEventListener('icecandidate', this.onCandidate);
     }
 
-    this.wireAudio(sdh.remoteMediaStream);
+    const remote = sdh.remoteMediaStream;
+    this.wireAudio(remote);
+    //  starts measuring the volumes when the remote media arrives,
+    // which for an outgoing call is while it still rings.
+    if (!this.hasEnded() && remote && remote.getAudioTracks().length > 0) {
+      this.monitor.startVolumes(sdh.localMediaStream, remote);
+    }
   }
 
   private wireAudio(remote: MediaStream | undefined): void {
@@ -1081,14 +1366,28 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private cleanupIceListener(): void {
-    if (this.trackedPc && this.onIceStateChange && typeof this.trackedPc.removeEventListener === 'function') {
-      this.trackedPc.removeEventListener('iceconnectionstatechange', this.onIceStateChange);
+    const pc = this.trackedPc;
+    if (pc && typeof pc.removeEventListener === 'function') {
+      if (this.onIceStateChange) {
+        pc.removeEventListener('iceconnectionstatechange', this.onIceStateChange);
+        pc.removeEventListener('connectionstatechange', this.onIceStateChange);
+      }
+      if (this.onGatheringChange) {
+        pc.removeEventListener('icegatheringstatechange', this.onGatheringChange);
+      }
+      if (this.onCandidate) {
+        pc.removeEventListener('icecandidate', this.onCandidate);
+      }
+      if (this.onRemoteTrack) {
+        pc.removeEventListener('track', this.onRemoteTrack);
+      }
     }
-    if (this.trackedPc && this.onRemoteTrack && typeof this.trackedPc.removeEventListener === 'function') {
-      this.trackedPc.removeEventListener('track', this.onRemoteTrack);
-    }
+    clearTimeout(this.iceGatheringTimer);
+    this.iceGatheringTimer = undefined;
     this.trackedPc = undefined;
     this.onIceStateChange = undefined;
+    this.onGatheringChange = undefined;
+    this.onCandidate = undefined;
     this.onRemoteTrack = undefined;
   }
 
@@ -1097,15 +1396,34 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * is not up yet has nothing to change: it starts with what is chosen then.
    */
   async openInput(constraints: MediaTrackConstraints): Promise<OpenedInput> {
+    return this.openStream(() => {
+      this.initialInput.supersede();
+      return navigator.mediaDevices.getUserMedia({
+        audio: Object.keys(constraints).length > 0 ? constraints : true,
+      });
+    });
+  }
+
+  /**
+   * Changes over to the stream an application selection holds. The call
+   * takes a clone of it, the way it takes its own acquisition: closing the
+   * call stops what the call holds, and never the chosen microphone itself,
+   * which outlives its calls as 's does.
+   */
+  async openHeldInput(stream: MediaStream): Promise<OpenedInput> {
+    return this.openStream(() => {
+      this.initialInput.supersede();
+      return Promise.resolve(stream.clone());
+    });
+  }
+
+  private async openStream(open: () => Promise<MediaStream>): Promise<OpenedInput> {
     const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
     if (!sdh?.localMediaStream || typeof sdh.setLocalMediaStream !== 'function' || this.hasEnded()) {
       return { use: () => Promise.resolve(), discard: () => undefined };
     }
 
-    this.initialInput.supersede();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: Object.keys(constraints).length > 0 ? constraints : true,
-    });
+    const stream = await open();
     const discard = (): void => stream.getTracks().forEach((track) => track.stop());
 
     return {
