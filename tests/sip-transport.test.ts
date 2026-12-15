@@ -707,7 +707,7 @@ describe('SipTransport reconnection and wake recovery', () => {
     await flushMicrotasks();
 
     expect(device.state).toBe('unregistered');
-    expect(call.status()).toBe('open');
+    expect(call.status()).toBe('reconnecting');
     expect(deviceEvents).toEqual([`error:${ErrorCode.SignalingConnectionClosed}`, 'unregistered']);
 
     // First retry at 100 ms fails.
@@ -727,8 +727,6 @@ describe('SipTransport reconnection and wake recovery', () => {
 
     expect(registrar.connectCount).toBe(3);
     expect(device.state).toBe('registered');
-    expect(call.status()).toBe('reconnecting');
-    registrar.sdhs[0].fakePeerConnection.setIceConnectionState('connected');
     expect(call.status()).toBe('open');
   });
 

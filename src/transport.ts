@@ -171,9 +171,9 @@ export interface TransportCallEvents {
   closed: (end: TransportCallEnd) => void;
   /** The transport failed, in a way that does not end the call. */
   error: (error: VoiceMLError) => void;
-  /** The media connection was lost and is being restored. */
+  /** The signalling or the media of the call was lost and is being restored. */
   reconnecting: (error: VoiceMLError) => void;
-  /** The media connection is back. */
+  /** The signalling and the media are both back. */
   reconnected: () => void;
   /** A quality measure crossed a threshold, or the ICE connectivity was lost. */
   warning: (name: string, data?: WarningData | undefined) => void;

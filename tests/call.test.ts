@@ -405,6 +405,27 @@ describe('reconnection', () => {
     expect(events).toEqual(['reconnecting', 'reconnected']);
   });
 
+  it('raises reconnecting for each of what was lost, and is open after the listeners of reconnected', () => {
+    const { call, media, events } = reconnecting();
+    const seen: string[] = [];
+    call.on('reconnected', () => seen.push(call.status()));
+    events.length = 0;
+    media.emit('reconnecting', mediaLost());
+    media.emit('reconnected');
+
+    expect(events).toEqual(['reconnecting', 'reconnected']);
+    expect(seen).toEqual(['reconnecting']);
+    expect(call.status()).toBe('open');
+  });
+
+  it('stays closed when a listener of reconnected ends it', () => {
+    const { call, media } = reconnecting();
+    call.on('reconnected', () => call.disconnect());
+    media.emit('reconnected');
+
+    expect(call.status()).toBe('closed');
+  });
+
   it('raises reconnecting only from open: a call still being set up is not reconnecting', () => {
     const { call, media, events } = outgoing();
 
