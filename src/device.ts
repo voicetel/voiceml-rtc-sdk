@@ -689,6 +689,16 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (options.disableAudioContextSounds !== undefined) {
       this.sounds.setAudioContextDisabled(options.disableAudioContextSounds);
     }
+
+    this.forwardTransportOptions(options);
+  }
+
+  /** The options of later calls that are the transport's to change. */
+  private forwardTransportOptions(options: UpdateDeviceOptions): void {
+    const { codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
+    if (codecPreferences !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
+      this.transport.updateOptions?.({ codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs });
+    }
   }
 
   private createAudio(): AudioHelper | null {
