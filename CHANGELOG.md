@@ -31,10 +31,14 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   - A connection that cannot be opened is 31005, and no longer 53000.
 - `register()` and `connect()` wait for a connection that cannot be opened, as 's do, and go on once the network is back. Each attempt raises `error` (31005) meanwhile. Before, they rejected after the first attempt. What the platform refuses still rejects them.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
+- `device.audio.setInputDevice()` acquires the chosen microphone at once — with no call at all — as 's SDK does, and retains its stream across calls: every call is given a clone of it, so ending a call never closes the chosen microphone. Before, the selection was stored as constraints and acquired per call. A call that starts while a selection is in flight waits for it and starts from the stream it holds. `setAudioConstraints()` and `unsetAudioConstraints()` reacquire the chosen microphone the same way.
+- `device.audio.unsetInputDevice()` while the device is busy — a call that is still connecting included — rejects with `InvalidStateError` ("Cannot unset input device while a call is in progress."), as 's does. With nothing chosen it is a no-op, and while idle it releases the retained stream.
+- A device change now recovers the capture, as in 's SDK: a chosen microphone that is taken out is replaced by the default device or the first one there is, acquired at once; and while `default` is in use — chosen, or captured by a call while nothing is chosen — it is reacquired after a device change, so a stale track never outlives the device behind it.
 
 ### Added
 
 - `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
+- `device.audio.inputStream`: the stream the chosen microphone holds, or `null` where none is chosen.
 - The call's `warning` raises `ice-connectivity-lost` when its ICE connection is lost, without data as in 's SDK, and `warning-cleared` follows when the media recovers.
 - The call's samples carry `localAddress` and `remoteAddress`, the addresses of the ICE pair in use, where the browser reports them.
 - `maxCallSignalingTimeoutMs`, on the `Device` as in 's SDK or in `sip`: for how long a call has its lost connection retried at least once a second.
