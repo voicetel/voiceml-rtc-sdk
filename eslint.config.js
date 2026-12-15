@@ -10,7 +10,7 @@ import globals from 'globals';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'coverage/**', 'node_modules/**', '**/*.d.ts'],
+    ignores: ['dist/**', 'coverage/**', 'node_modules/**', '**/*.d.ts', 'scripts/push-wake/android/**/build/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -36,7 +36,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['demo/**/*.js'],
+    files: ['demo/**/*.js', 'scripts/push-wake/**/www/*.js'],
     languageOptions: {
       globals: { ...globals.browser },
     },
