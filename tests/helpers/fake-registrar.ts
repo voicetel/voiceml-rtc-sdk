@@ -358,6 +358,8 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
 export interface RegistrarScript {
   /** Reject connect() while set. */
   connectError?: Error | undefined;
+  /** While set, connect() waits for this gate; disconnect rejects the wait, as sip.js rejects a pending connect. */
+  connectGate?: Promise<void> | undefined;
   /** Require digest auth challenge on REGISTER (default true). */
   challengeRegister: boolean;
   /** Require 407 proxy auth challenge on INVITE (default true). */
@@ -960,6 +962,8 @@ export class InMemorySipTransport implements SipTransportInterface {
   onConnect: (() => void) | undefined;
   onDisconnect: ((error?: Error) => void) | undefined;
   onMessage: ((message: string) => void) | undefined;
+  /** Rejects a connect() the script's gate holds, as sip.js rejects a pending connect that leaves Connecting. */
+  private connectGateAbort: ((error: Error) => void) | undefined;
 
   constructor(registrar: FakeRegistrar) {
     this.registrar = registrar;
@@ -992,6 +996,21 @@ export class InMemorySipTransport implements SipTransportInterface {
       throw err;
     }
 
+    const gate = this.registrar.script.connectGate;
+    if (gate) {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          this.connectGateAbort = reject;
+          void gate.then(resolve, reject);
+        });
+      } catch (error) {
+        this.transition(TransportState.Disconnected);
+        throw error;
+      } finally {
+        this.connectGateAbort = undefined;
+      }
+    }
+
     this.transition(TransportState.Connected);
     this.onConnect?.();
   }
@@ -1002,11 +1021,14 @@ export class InMemorySipTransport implements SipTransportInterface {
     }
 
     const wasConnected = this.stateValue === TransportState.Connected;
+    const abort = this.connectGateAbort;
+    this.connectGateAbort = undefined;
     this.transition(TransportState.Disconnecting);
     this.transition(TransportState.Disconnected);
     if (wasConnected) {
       this.onDisconnect?.();
     }
+    abort?.(new Error('Connect aborted.'));
   }
 
   async dispose(): Promise<void> {
