@@ -604,7 +604,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       },
       () => this.setState('destroyed'),
       () => {
-        this.sounds.stop('incoming');
+        this.sounds.destroy();
         this.callsList.clear();
         this.removeAllListeners();
       },
