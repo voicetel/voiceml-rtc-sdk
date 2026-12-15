@@ -14,6 +14,9 @@ Use one delivery path per notification.
 - `callEndedPush` and `wakeTimeout` let the application dismiss pending
   UI. The timeout is 45 seconds without a corresponding invitation.
 
+Let the system ring for the call, and not the page: see
+[Ringing sounds](ringing.md).
+
 `unregister()` removes the current SIP binding. It does not opt out of
 push. A subsequent incoming-call push requests registration again. On
 logout, disable native delivery and destroy the device.
