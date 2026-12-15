@@ -390,6 +390,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** How the far side ended the call, when its final response carried the reason. */
   private pendingEnd: { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined } | undefined;
   private reconnectingMedia = false;
+  /**
+   * The signalling of an established call, kept apart from its media: `lost`
+   * without a socket, and `reopened` on a new one until the platform answers
+   * for the dialog there.
+   */
+  private signalling: 'up' | 'lost' | 'reopened' = 'up';
+  /** Counts the sockets lost: an offer sent on one gets no answer on another. */
+  private signallingLosses = 0;
+  private signallingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether an offer of ours is unanswered. A dialog has one at a time. */
+  private offerPending = false;
   private iceRestartPending = false;
   /** When the present media reconnection began; 's retry budget counts from it. */
   private mediaReconnectStart = 0;
@@ -672,13 +683,88 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
+   * The transport has no socket, or could not open another. As with 's
+   * SDK the call is reconnecting at once, whatever its media does, and says
+   * so again for each attempt that fails. A call that is not answered yet has
+   * no dialog to restore, and is left as it is.
+   */
+  signallingLost(): void {
+    if (this.hasEnded() || !this.openEmitted || String(this.session?.state) !== SIP_STATE.Established) {
+      return;
+    }
+    this.signalling = 'lost';
+    this.signallingLosses += 1;
+    clearTimeout(this.signallingTimer);
+    this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionDisconnected));
+  }
+
+  /**
+   * The transport has a socket again. The platform is asked for the dialog on
+   * it with an ordinary offer, which leaves the ICE session as it is: media
+   * that is lost has a recovery of its own.
+   */
+  signallingReopened(): void {
+    if (this.signalling === 'lost') {
+      this.signalling = 'reopened';
+      void this.recoverDialog();
+    }
+  }
+
+  private async recoverDialog(): Promise<void> {
+    const { session } = this;
+    // An offer that is under way settles it, or tries again, when it ends.
+    if (
+      this.signalling !== 'reopened' ||
+      this.offerPending ||
+      this.hasEnded() ||
+      !session ||
+      String(session.state) !== SIP_STATE.Established
+    ) {
+      return;
+    }
+    const status = await this.sendOffer(session, false);
+    if (status === 481 || status === 408) {
+      this.failDialogGone(status);
+    }
+  }
+
+  // Any final answer but a glare shows that the platform has the dialog.
+  private settleSignalling(status: number): void {
+    if (this.signalling !== 'reopened' || this.hasEnded() || status === 481 || status === 408) {
+      return;
+    }
+    if (status === 491) {
+      clearTimeout(this.signallingTimer);
+      this.signallingTimer = setTimeout(() => void this.recoverDialog(), this.glareDelay());
+      return;
+    }
+    clearTimeout(this.signallingTimer);
+    this.signalling = 'up';
+    if (!this.reconnectingMedia) {
+      this.emit('reconnected');
+    }
+  }
+
+  // Both ends made an offer at once. Each waits a random time, and the one
+  // that placed the call the longer (RFC 3261, 14.1).
+  private glareDelay(): number {
+    return this.outgoing ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
+  }
+
+  // RFC 3261, 14.1: the call is over, whatever its media does.
+  private failDialogGone(status: number): void {
+    this.failIceRestart(
+      voiceMLError(ErrorCode.MediaConnectionFailed, `The platform no longer has the call (SIP ${status}).`),
+    );
+  }
+
+  /**
    * Renegotiates an established dialog with a fresh ICE offer. Repeated
    * triggers join the same restart.
    *
    * Media that is lost has until the retry budget runs out to return, or the
    * call ends. A call whose media is connected is not restarted — as in
-   * 's SDK, which never restarts healthy media, least of all for a
-   * signalling connection that dropped and came back; what a recovery that
+   * 's SDK, which never restarts healthy media; what a recovery that
    * is still pending waits for is finished instead.
    */
   restartIce(): Promise<void> {
@@ -726,19 +812,21 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // A failure or signalling recovery supersedes a timer that is running.
     clearTimeout(this.iceRestartTimer);
     this.iceRestartPending = true;
-    this.iceRestartTimer = setTimeout(() => {
+    const deadline = setTimeout(() => {
       if (this.isIceConnected()) {
         this.finishIceRestart();
       } else {
         this.retryOrGiveUp();
       }
     }, ICE_RESTART_TIMEOUT_MS);
+    this.iceRestartTimer = deadline;
 
     // Signalling that is down cannot carry the offer. It is kept: lost media
-    // often means a change of network, which takes the socket first.
+    // often means a change of network, which takes the socket first. Of
+    // several attempts that waited, only the last one is sent.
     let offer = Promise.resolve();
     this.whenConnected(() => {
-      if (this.iceRestartPending && String(session.state) === SIP_STATE.Established) {
+      if (this.iceRestartTimer === deadline && String(session.state) === SIP_STATE.Established) {
         offer = this.offerIceRestart(session);
       }
     });
@@ -889,14 +977,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private async offerIceRestart(session: Session): Promise<void> {
-    const status = await this.sendIceRestart(session);
+    const status = await this.sendOffer(session, true);
 
-    // The platform no longer has the call, whatever its media does (RFC
-    // 3261, 14.1). It is said even when the answer comes after the deadline.
+    // It is said even when the answer comes after the deadline.
     if (status === 481 || status === 408) {
-      this.failIceRestart(
-        voiceMLError(ErrorCode.MediaConnectionFailed, `The platform no longer has the call (SIP ${status}).`),
-      );
+      this.failDialogGone(status);
       return;
     }
 
@@ -905,15 +990,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     if (status === 491) {
-      // Both ends made an offer at once. Each waits a random time, and the
-      // one that placed the call the longer (RFC 3261, 14.1).
-      const wait = this.outgoing ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
+      clearTimeout(this.iceRetryTimer);
       this.iceRetryTimer = setTimeout(() => {
         this.iceRetryTimer = undefined;
         if (this.iceRestartPending && String(session.state) === SIP_STATE.Established) {
           void this.offerIceRestart(session);
         }
-      }, wait);
+      }, this.glareDelay());
       return;
     }
 
@@ -929,8 +1012,23 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   // Sends the offer, and answers with the status it was given. An offer that
   // could not be sent, because the far side's own is being answered, counts
-  // as 491: that is what it would have met.
-  private async sendIceRestart(session: Session): Promise<number> {
+  // as 491: that is what it would have met. So does one that would follow
+  // another of ours too soon, or that went down with its socket: sip.js says
+  // 408 of that one in the end, when nothing is known of the call.
+  private async sendOffer(session: Session, iceRestart: boolean): Promise<number> {
+    if (this.offerPending) {
+      return 491;
+    }
+    const losses = this.signallingLosses;
+    this.offerPending = true;
+    const answered = await this.exchangeOffer(session, iceRestart);
+    this.offerPending = false;
+    const status = answered === 408 && losses !== this.signallingLosses ? 491 : answered;
+    this.settleSignalling(losses === this.signallingLosses ? status : 491);
+    return status;
+  }
+
+  private async exchangeOffer(session: Session, iceRestart: boolean): Promise<number> {
     const usual = this.sdhOptions as SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions };
     let status: number;
     this.makingOffer = true;
@@ -938,10 +1036,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       status = await new Promise<number>((resolve, reject) => {
         session
           .invite({
-            sessionDescriptionHandlerOptions: {
-              ...usual,
-              offerOptions: { ...usual.offerOptions, iceRestart: true },
-            } as SessionDescriptionHandlerOptions,
+            sessionDescriptionHandlerOptions: (iceRestart
+              ? { ...usual, offerOptions: { ...usual.offerOptions, iceRestart: true } }
+              : usual) as SessionDescriptionHandlerOptions,
             requestDelegate: {
               onAccept: () => resolve(200),
               onReject: (response) => resolve(response.message.statusCode ?? 500),
@@ -999,19 +1096,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     if (this.reconnectingMedia) {
       // 's `reconnected` waits for the signalling as well as the
-      // media: a call whose socket is still down stays reconnecting until
-      // it is back. whenConnected runs this at once when signalling is up,
-      // and keeps it for its return when it is not.
-      this.whenConnected(() => this.completeMediaReconnect());
+      // media, whichever comes back last.
+      this.reconnectingMedia = false;
+      if (this.signalling === 'up') {
+        this.emit('reconnected');
+      }
     }
-  }
-
-  private completeMediaReconnect(): void {
-    if (!this.reconnectingMedia || this.closedEmitted || this.locallyEnded) {
-      return;
-    }
-    this.reconnectingMedia = false;
-    this.emit('reconnected');
   }
 
   private failIceRestart(error: VoiceMLError): void {
@@ -1554,6 +1644,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.clearIceRestart();
+    clearTimeout(this.signallingTimer);
     this.monitor.stop();
     this.closedEmitted = true;
     this.onTerminated?.();
