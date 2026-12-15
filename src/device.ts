@@ -826,6 +826,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.arriving.add(call);
     call.once('accept', () => {
       this.arriving.delete(call);
+      // A call taken stops the ringtone at once, however many are still
+      // arriving — one ignored does too, and only a call that ends
+      // unanswered rings on for the others. 's device does all
+      // three; the parity rows record it.
       this.sounds.stop('incoming');
     });
     // No ringtone during a call, as with 's.
@@ -835,7 +839,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.emit('incoming', call);
   }
 
-  // The ringtone goes on for as long as another call is arriving.
+  // A call that ended unanswered takes the ringtone with it only when no
+  // other call is arriving: the others still ring for it.
   private forget(ended: Call): void {
     this.callsList.delete(ended);
     if (this.arriving.delete(ended) && this.arriving.size === 0) {
