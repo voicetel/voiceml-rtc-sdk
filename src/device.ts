@@ -112,8 +112,9 @@ export interface DeviceOptions {
   closeProtection?: boolean | string;
 
   /**
-   * Accepted as  takes it, where it chooses how sounds are played. This
-   * SDK plays them as audio elements in any case.
+   * Plays default digit sounds with audio elements instead of AudioContext.
+   * Other sounds and the application's own URLs always use audio elements.
+   * Default false.
    */
   disableAudioContextSounds?: boolean;
 
@@ -357,7 +358,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.transport.setLogger?.(this.log);
-    this.sounds = new Sounds((message) => this.log.warn(message), options.sounds);
+    this.sounds = new Sounds((message) => this.log.warn(message), options.sounds, options.disableAudioContextSounds === true);
     this.audio = this.createAudio();
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
@@ -683,6 +684,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     if (options.sounds !== undefined) {
       this.sounds.use(options.sounds);
+    }
+
+    if (options.disableAudioContextSounds !== undefined) {
+      this.sounds.setAudioContextDisabled(options.disableAudioContextSounds);
     }
   }
 
