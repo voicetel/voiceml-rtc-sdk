@@ -376,7 +376,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private selectedInput: MediaStream | undefined;
   /** Initial acquisition waits for this, then reads inputConstraints afresh. */
   private inputChange: Promise<void> = Promise.resolve();
-  private outputDeviceId = '';
+  private outputDeviceIds: readonly string[] = [];
   private readonly registerExpires: number;
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
@@ -879,7 +879,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       codecModifier: this.codecModifier,
       sdhOptions: () => this.sdhOptions(),
       pendingSelection: () => this.inputChange,
-      outputDeviceId: () => this.outputDeviceId,
+      outputDeviceIds: () => this.outputDeviceIds,
       dtmfPauseMs: this.dtmfPauseMs,
     };
   }
@@ -1019,17 +1019,27 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * Plays calls on this device from now on: all of those in progress or
    * none, and later ones. An empty string is the default one.
    */
-  async useOutput(deviceId: string): Promise<void> {
+  useOutput(deviceId: string): Promise<void> {
+    return this.useOutputs(deviceId === '' ? [] : [deviceId]);
+  }
+
+  /**
+   * Plays calls on these devices from now on, all of them at once: all of
+   * those in progress or none, and later ones. An empty list is the
+   * browser's default.
+   */
+  async useOutputs(deviceIds: readonly string[]): Promise<void> {
     const calls = [...this.calls];
-    const changed = await Promise.allSettled(calls.map((call) => call.useOutput(deviceId)));
+    const previous = this.outputDeviceIds;
+    const changed = await Promise.allSettled(calls.map((call) => call.useOutputs(deviceIds)));
     const stuck = changed.find((each) => each.status === 'rejected');
     if (stuck) {
       const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
-      await Promise.allSettled(moved.map((call) => call.useOutput(this.outputDeviceId)));
+      await Promise.allSettled(moved.map((call) => call.useOutputs(previous)));
       throw new PlaybackError('Could not select the audio output.', stuck.reason);
     }
 
-    this.outputDeviceId = deviceId;
+    this.outputDeviceIds = [...deviceIds];
   }
 
   private trackCall(call: SipTransportCall): void {

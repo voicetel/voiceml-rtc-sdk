@@ -442,7 +442,7 @@ describe('SipTransportCall uncovered branches', () => {
       {
         codecModifier: (d) => Promise.resolve(d),
         sdhOptions: () => ({}),
-        outputDeviceId: () => '',
+        outputDeviceIds: () => [],
         dtmfPauseMs: 10,
       },
     );

@@ -52,6 +52,7 @@ beforeEach(() => {
       enumerateDevices: vi.fn(async () => [
         { kind: 'audioinput', deviceId: 'headset', label: 'Headset' },
         { kind: 'audiooutput', deviceId: 'speaker', label: 'Speaker' },
+        { kind: 'audiooutput', deviceId: 'speaker2', label: 'Speaker 2' },
       ]),
       getUserMedia: async (constraints: MediaStreamConstraints) => {
         if (refuseMicrophone !== undefined) {
@@ -326,14 +327,71 @@ describe('device.audio', () => {
       removeEventListener: () => undefined,
     });
     const { device } = makeRig();
+    await flush();
+
+    // The collection took the first speaker there is on the first reading:
+    // every call, from its start, plays on it.
+    expect([...device.audio!.speakerDevices.get()].map((each) => each.deviceId)).toEqual(['speaker']);
     const first = await openCall(device);
-    expect(sinks).toEqual([]);
+    expect(sinks).toEqual(['speaker']);
+
+    // 's diff leaves an unchanged device alone: setting what is in
+    // force again routes nothing.
     await device.audio!.speakerDevices.set('speaker');
     expect(sinks).toEqual(['speaker']);
 
+    await device.audio!.speakerDevices.set('speaker2');
+    expect(sinks).toEqual(['speaker', 'speaker2']);
+
     first.disconnect();
     await openCall(device);
-    expect(sinks).toEqual(['speaker', 'speaker']);
+    expect(sinks).toEqual(['speaker', 'speaker2', 'speaker2']);
+  });
+
+  it('plays a call on every speaker in the collection at once, and closes them as it ends', async () => {
+    interface Element {
+      paused: boolean;
+      srcObject: unknown;
+      play: () => Promise<void>;
+      pause: () => void;
+      setSinkId: (id: string) => Promise<void>;
+    }
+    const sinks: string[] = [];
+    const elements: Element[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const el: Element = {
+          paused: false,
+          srcObject: null,
+          play: async () => undefined,
+          pause: () => {
+            el.paused = true;
+          },
+          setSinkId: async (id: string) => void sinks.push(id),
+        };
+        elements.push(el);
+        return el;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device } = makeRig();
+    await flush();
+    const call = await openCall(device);
+    expect(sinks).toEqual(['speaker']);
+    expect(elements).toHaveLength(1);
+
+    // A second speaker joins: the call's own element stays where it is, and
+    // the new device gets an element of its own playing the same media.
+    await device.audio!.speakerDevices.set(['speaker', 'speaker2']);
+    expect(sinks).toEqual(['speaker', 'speaker2']);
+    expect(elements).toHaveLength(2);
+    expect(elements[1].srcObject).not.toBeNull();
+
+    call.disconnect();
+    await flush();
+    expect(elements.map((each) => each.paused)).toEqual([true, true]);
+    expect(elements.map((each) => each.srcObject)).toEqual([null, null]);
   });
 
   it('reads the devices again once a call is accepted: only then does a browser name them', async () => {
