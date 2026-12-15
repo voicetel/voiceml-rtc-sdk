@@ -45,6 +45,16 @@ export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | '
 }
 
 /**
+ * The options a transport takes at runtime, for later calls: the subset of
+ * 's Device options that concern the call's media and signalling.
+ */
+export interface TransportUpdateOptions {
+  codecPreferences?: readonly string[] | undefined;
+  maxAverageBitrate?: number | undefined;
+  maxCallSignalingTimeoutMs?: number | undefined;
+}
+
+/**
  * A transport: the platform as the SDK sees it.
  */
 export interface Transport extends Emitter<TransportEvents> {
@@ -74,6 +84,14 @@ export interface Transport extends Emitter<TransportEvents> {
    * one registered, each announced with its event.
    */
   updateToken(token: string): void;
+
+  /**
+   * Changes the options of later calls without recreating the transport:
+   * the codec order, the Opus bitrate asked for, and the signalling timeout.
+   * Calls in progress keep what they were made with. A transport without it
+   * leaves the options at their construction values.
+   */
+  updateOptions?(options: TransportUpdateOptions): void;
 
   /**
    * Registers the identity of the token so that it can be reached for

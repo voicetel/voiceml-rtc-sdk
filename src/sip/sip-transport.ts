@@ -27,7 +27,7 @@ import { PushContact } from '../push/push-contact.js';
 import { PushWakeController } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification } from '../push/types.js';
 import type { AcceptOptions } from '../types.js';
-import type { Transport, TransportEvents } from '../transport.js';
+import type { Transport, TransportEvents, TransportUpdateOptions } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
@@ -225,8 +225,11 @@ type DurationOption =
   | 'maxCallSignalingTimeoutMs'
   | 'iceGatheringTimeoutMs';
 
+/** The subset of options that are lengths of time, for `duration`. */
+type DurationOptions = { [K in DurationOption]?: number | undefined };
+
 /** An option that is a length of time, or its default when it was not given. */
-function duration(options: SipTransportOptions, name: DurationOption, usual: number): number {
+function duration(options: DurationOptions, name: DurationOption, usual: number): number {
   const value = options[name] ?? usual;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new InvalidArgumentError(`SipTransport option \`${name}\` must be a positive number: ${String(value)}`);
@@ -235,7 +238,7 @@ function duration(options: SipTransportOptions, name: DurationOption, usual: num
 }
 
 /** A length of time for which zero has a meaning. */
-function durationOrZero(options: SipTransportOptions, name: DurationOption, usual: number): number {
+function durationOrZero(options: DurationOptions, name: DurationOption, usual: number): number {
   return (options[name] ?? usual) === 0 ? 0 : duration(options, name, usual);
 }
 
@@ -369,8 +372,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly resolveCredentials: CredentialsResolver;
   private readonly iceServers: RTCIceServer[];
   private readonly iceGatheringTimeoutMs: number;
-  private readonly codecModifier: SessionDescriptionHandlerModifier;
-  private readonly maxAverageBitrate: number | undefined;
+  /** The only codecs to offer, given at construction; kept to rebuild the modifier. */
+  private readonly codecs: readonly string[] | undefined;
+  private codecModifier: SessionDescriptionHandlerModifier;
+  private maxAverageBitrate: number | undefined;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
   /** The stream an application selection holds; calls are given clones of it. */
@@ -382,7 +387,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
   private readonly reconnectJitter: boolean;
-  private readonly maxCallSignalingTimeoutMs: number;
+  private maxCallSignalingTimeoutMs: number;
   private readonly dtmfPauseMs: number;
   private readonly userAgentString: string;
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
@@ -465,6 +470,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.server = secureServer(options.server === undefined ? defaultServer(this.defaultDomain) : options.server);
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
+    this.codecs = options.codecs;
     this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES, options.codecs);
     this.maxAverageBitrate = options.maxAverageBitrate;
     this.registerExpires = duration(options, 'registerExpires', DEFAULT_REGISTER_EXPIRES);
@@ -595,6 +601,27 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       });
     });
     await Promise.all(replaced.map(remove));
+  }
+
+  /**
+   * Changes the options of later calls without recreating the transport: the
+   * codec order, the Opus bitrate asked for, and how long a call retries its
+   * signalling. Calls in progress keep what they were made with, as 's.
+   */
+  updateOptions(options: TransportUpdateOptions): void {
+    if (options.codecPreferences !== undefined) {
+      this.codecModifier = createCodecModifier(options.codecPreferences, this.codecs);
+    }
+    if (options.maxAverageBitrate !== undefined) {
+      this.maxAverageBitrate = options.maxAverageBitrate;
+    }
+    if (options.maxCallSignalingTimeoutMs !== undefined) {
+      this.maxCallSignalingTimeoutMs = durationOrZero(
+        { maxCallSignalingTimeoutMs: options.maxCallSignalingTimeoutMs },
+        'maxCallSignalingTimeoutMs',
+        0,
+      );
+    }
   }
 
   /**

@@ -88,6 +88,52 @@ describe('SipTransport construction and configuration', () => {
     expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 103 9 8 106 105 13 126$/m);
   });
 
+  it('takes the codec order of updateOptions on the next call', async () => {
+    const { device, registrar } = track(makeRig());
+    device.updateOptions({ codecPreferences: ['pcmu', 'opus'] });
+
+    await device.connect({ params: { To: 'client:bob' } });
+    await flushMicrotasks();
+
+    const invite = registrar.received.find((message) =>
+      message.method === 'INVITE' && headerOf(message, 'proxy-authorization'));
+    expect(invite?.body).toMatch(/^m=audio \d+ RTP\/SAVPF 0 111 103 9 8 106 105 13 126$/m);
+  });
+
+  it('leaves a call on its codecs when updateOptions changes them for the next', async () => {
+    const { device, registrar } = track(makeRig());
+    const first = await device.connect({ params: { To: 'client:bob' } });
+    await flushMicrotasks();
+    first.disconnect();
+    await flushMicrotasks();
+
+    device.updateOptions({ codecPreferences: ['pcmu', 'opus'] });
+    await device.connect({ params: { To: 'client:bob' } });
+    await flushMicrotasks();
+
+    expect(registrar.sdhs[0].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 111 /m);
+    expect(registrar.sdhs[1].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 0 /m);
+  });
+
+  it('takes the updated Opus bitrate on the next call', async () => {
+    const { device, registrar } = track(makeRig());
+    device.updateOptions({ maxAverageBitrate: 16_000 });
+
+    await device.connect({ params: { To: 'client:bob' } });
+    await flushMicrotasks();
+
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('maxaveragebitrate=16000');
+  });
+
+  it('validates the signalling timeout it is asked to update to', () => {
+    const { device } = track(makeRig());
+
+    expect(() => device.updateOptions({ maxCallSignalingTimeoutMs: -1 })).toThrow(
+      '`maxCallSignalingTimeoutMs` must be a positive number',
+    );
+    expect(() => device.updateOptions({ maxCallSignalingTimeoutMs: 0 })).not.toThrow();
+  });
+
   it('passes default STUN ICE servers and custom ICE servers to the SDH factory', async () => {
     // The owner-approved defaults, pinned so they cannot change silently.
     expect(DEFAULT_ICE_SERVERS).toEqual([
