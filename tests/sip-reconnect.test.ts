@@ -2,6 +2,7 @@
 // the automatic retry, and what the application asks for in the meantime.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { ErrorCode, VoiceMLError } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
@@ -70,17 +71,38 @@ describe('placing a call after the socket dropped', () => {
     expect(device.state).toBe('unregistered');
   });
 
-  it('rejects a first connection that failed, then reconnects', async () => {
-    const { device, registrar } = makeRig();
+  it('waits for a first connection that cannot be opened, and places the call once there is one', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
-    await expect(device.connect()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
+    let placed: Call | undefined;
+    void device.connect().then((call) => (placed = call));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(placed).toBeUndefined();
     expect(device.calls).toEqual([]);
+    expect(errors.length).toBeGreaterThan(1);
+    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.SignalingConnectionClosed]));
+    await expect(device.connect()).rejects.toThrow('A Call is already active');
 
     registrar.script.connectError = undefined;
-    const second = await device.connect();
-    await settled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
 
-    expect(second.status()).toBe('open');
+    expect(placed?.status()).toBe('open');
+    expect(device.calls).toEqual([placed]);
+  });
+
+  it('gives a connect() that waits up when the device is destroyed', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    registrar.script.connectError = new Error('network unreachable');
+    const connecting = expect(device.connect()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(500);
+
+    device.destroy();
+    await connecting;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -101,7 +123,7 @@ describe('register() after the socket dropped', () => {
     expect(registrar.connectCount).toBe(2);
   });
 
-  it('leaves the automatic retry running when it fails', async () => {
+  it('waits, registering, for a connection that cannot be opened yet', async () => {
     vi.useFakeTimers();
     const { device, registrar, errors } = makeRig();
     await device.register();
@@ -110,15 +132,37 @@ describe('register() after the socket dropped', () => {
     await flush();
     errors.length = 0;
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
-    expect(device.state).toBe('unregistered');
-    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionClosed]);
+    let done = false;
+    void device.register().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(done).toBe(false);
+    expect(device.state).toBe('registering');
+    expect(errors.length).toBeGreaterThan(1);
+    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.SignalingConnectionClosed]));
 
     registrar.script.connectError = undefined;
-    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(1_000);
     await flush();
 
+    expect(done).toBe(true);
     expect(device.state).toBe('registered');
+  });
+
+  it('rejects one that waited when the registration is refused once connected', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig();
+    registrar.script.connectError = new Error('network unreachable');
+    const registering = expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    await vi.advanceTimersByTimeAsync(300);
+    errors.length = 0;
+
+    registrar.script.connectError = undefined;
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable' };
+    await vi.advanceTimersByTimeAsync(1_000);
+    await registering;
+
+    expect(device.state).toBe('unregistered');
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
   });
 });
 

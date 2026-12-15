@@ -108,7 +108,8 @@ device.on('error', (err: VoiceMLError) => {
 await device.register();
 
 // Await initial input, connection and INVITE setup (up to 800 UTF-8 bytes of
-// parameters). An early failure rejects here, before any Call is exposed.
+// parameters). An early failure rejects here, before any Call is exposed. With
+// no network, this waits until there is one, as 's does.
 const outgoing = await device.connect({
   params: { To: '+12025550123', accountRef: 'order-42' },
 });
@@ -256,8 +257,10 @@ Switch your backend token endpoint to mint a VoiceML access token, and swap the 
 
 The promise boundaries match 's: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
-`connect()` rejects an initial input, connection or INVITE setup failure before
-returning a Call. After it resolves, later call failures use the Call `error`
+`connect()` rejects an initial input or INVITE setup failure before
+returning a Call. Neither `register()` nor `connect()` gives up on a connection
+that cannot be opened: each attempt raises `error` (31005), and they go on
+once the network is back. After it resolves, later call failures use the Call `error`
 and `disconnect` events, so both promise handling and event handling belong in
 the migrated code.
 
