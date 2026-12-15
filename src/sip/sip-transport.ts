@@ -1125,8 +1125,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const stuck = changed.find((each) => each.status === 'rejected');
     if (stuck) {
       this.outputDeviceIds = previous;
-      const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
-      await Promise.allSettled(moved.map((call) => call.useOutputs(previous)));
+      // Roll back every live call, not just those the change started with: a
+      // call wired while the change was in flight reads the published choice
+      // and starts on the refused selection. A call that ended meanwhile is
+      // no longer tracked, and for a call already back on the previous
+      // selection the rollback is idempotent.
+      await Promise.allSettled([...this.calls].map((call) => call.useOutputs(previous)));
       throw new PlaybackError('Could not select the audio output.', stuck.reason);
     }
   }
