@@ -184,6 +184,51 @@ describe('SipTransport push registration', () => {
     expect(incoming).toHaveBeenCalledTimes(1);
   });
 
+  it('consumes an anonymous wake with the parked INVITE, so no timeout fires on the ringing call', async () => {
+    vi.useFakeTimers();
+    const mock = makeAdapter({ provider: 'apns', token: 'voip-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    const events: string[] = [];
+    device.on('incomingPush', (push) => events.push(`push:${push.callId ?? 'anonymous'}`));
+    device.on('wakeTimeout', (push) => events.push(`timeout:${push.callId ?? 'anonymous'}`));
+    await device.register();
+
+    // A type-less APNs VoIP wake: no callId, so nothing correlates it with
+    // the INVITE but its arrival.
+    mock.emitNotification({ type: 'incoming_call', callerNumber: '+15550001111' });
+    await vi.advanceTimersByTimeAsync(0);
+    const incoming = vi.fn();
+    device.on('incoming', incoming);
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(incoming).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(events).toEqual(['push:anonymous']);
+  });
+
+  it('does not re-arm a wake for a push redelivered after the INVITE arrived', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    const events: string[] = [];
+    device.on('incomingPush', (push) => events.push(`push:${push.callId}`));
+    device.on('wakeTimeout', (push) => events.push(`timeout:${push.callId}`));
+    await device.register();
+
+    mock.emitNotification({ type: 'incoming_call', callId: 'in-call-8', callerNumber: '+15550001111' });
+    await vi.advanceTimersByTimeAsync(0);
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // FCM is at-least-once: the same wake arrives again after the delivery.
+    mock.emitNotification({ type: 'incoming_call', callId: 'in-call-8', callerNumber: '+15550001111' });
+    await vi.advanceTimersByTimeAsync(45_000);
+
+    expect(events).toEqual(['push:in-call-8']);
+  });
+
   it('does not report a call that goes on here as ended, when the platform says it was answered', async () => {
     const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
     const { registrar, device } = makeRig(mock.adapter);
