@@ -147,7 +147,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, `tokenRefreshMs` |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
-| `audio` | accessor | Microphones and speakers: which there are, which is used, and the capture constraints. The chosen microphone is acquired at once and retained across calls, as 's is. `null` without media devices |
+| `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls, as 's is; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `tokenWillExpire`, `error` | event | Typed lifecycle and error notifications |
 
 ### `Call`
@@ -305,7 +305,6 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 | --- | --- |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
-| `device.audio.speakerDevices` plays on several devices, and has `delete()` and `test()` | One speaker at a time, with `get()` and `set()` |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 
 ### What is absent
@@ -320,11 +319,11 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 | `Device` members | `edge`, `home` | |
 | `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
-| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `isVolumeSupported`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()`, `ringtoneDevices` | `volume` on the call for levels. The `inputVolume` event is absent too |
+| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
 
 ### Sounds
 
-**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event. `Device.SoundName` carries 's sound names, so code that names them compiles, and `Device.audioContext` is `undefined` because there is nothing to play.
+**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play; `device.audio.ringtoneDevices` says where a ringtone belongs, and its `test()` plays a tone on the devices in use, as 's does. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event. `Device.SoundName` carries 's sound names, so code that names them compiles, and `Device.audioContext` is `undefined` because there is nothing to play.
 
 ### Codecs
 
