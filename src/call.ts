@@ -49,9 +49,13 @@ export interface CallEvents {
   messageSent: (message: CallMessage) => void;
   /** The audio this device sends was muted or unmuted. */
   mute: (isMuted: boolean, call: Call) => void;
-  /** The media connection is back. */
+  /** The signalling and the media are both back. The status is `open` once the listeners have run. */
   reconnected: () => void;
-  /** The media connection was lost and is being restored. */
+  /**
+   * The signalling (53001) or the media (53405) was lost and is being
+   * restored. Raised for each of the two, and again for each attempt to
+   * reopen the signalling connection that fails.
+   */
   reconnecting: (error: VoiceMLError) => void;
   /** An incoming call was declined from this device. */
   reject: () => void;
@@ -474,7 +478,7 @@ export class Call extends PublicEmitter<CallEvents> {
   }
 
   private onReconnecting(error: VoiceMLError): void {
-    if (this.statusValue !== 'open') {
+    if (this.statusValue !== 'open' && this.statusValue !== 'reconnecting') {
       return;
     }
 
@@ -487,8 +491,16 @@ export class Call extends PublicEmitter<CallEvents> {
       return;
     }
 
-    this.statusValue = 'open';
-    this.emit('reconnected');
+    // 's call is open after its listeners have run, not before. One of
+    // them may have ended it.
+    runAll(
+      () => this.emit('reconnected'),
+      () => {
+        if (this.status() === 'reconnecting') {
+          this.statusValue = 'open';
+        }
+      },
+    );
   }
 
   private onSample(sample: CallSample): void {

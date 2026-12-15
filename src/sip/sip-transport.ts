@@ -391,6 +391,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private pushStartup: Promise<void> | undefined;
   private releasePushStartup: (() => void) | undefined;
   private readonly calls = new Set<SipTransportCall>();
+  /** Why the socket could not be opened, until the calls have been told. */
+  private unopened: VoiceMLError | undefined;
   /** What calls could not send while signalling was down, oldest first. */
   private unsent: Array<{ send: () => void; until: number }> = [];
 
@@ -753,6 +755,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // A socket that dropped during the attempt has been reported already.
     if (error !== this.dropped) {
       this.emit('error', error);
+      this.reportUnopened(error);
     }
     this.scheduleReconnect();
   }
@@ -1053,9 +1056,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     call.onUnanswered = () => this.liveness.check();
   }
 
-  private restartCalls(): void {
+  private callsLoseSignalling(): void {
     for (const call of [...this.calls]) {
-      void call.restartIce();
+      call.signallingLost();
+    }
+  }
+
+  // As with 's SDK, a call is told of each attempt to open the socket
+  // again that fails, after the device's error.
+  private reportUnopened(error: VoiceMLError): void {
+    if (error === this.unopened) {
+      this.unopened = undefined;
+      this.callsLoseSignalling();
     }
   }
 
@@ -1246,6 +1258,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         throw failure;
       }
       this.emit('error', failure);
+      this.reportUnopened(failure);
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -1260,7 +1273,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private async openSocket(sip: SipModule, ua: UserAgent): Promise<void> {
-    const restartCalls = ua.state === sip.UserAgentState.Started && this.calls.size > 0;
     if (!this.startPromise) {
       // start() connects only a user agent that is not started yet. On one
       // whose socket dropped, or whose first connection failed, it returns
@@ -1275,7 +1287,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           }
         })
         .catch((error: unknown) => {
-          throw asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+          this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+          throw this.unopened;
         })
         .finally(() => {
           this.startPromise = undefined;
@@ -1291,8 +1304,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     for (const waiter of this.connectionWaiters.splice(0)) waiter.resolve();
     this.liveness.start();
     this.sendUnsent();
-    if (restartCalls) {
-      this.restartCalls();
+    for (const call of [...this.calls]) {
+      call.signallingReopened();
     }
   }
 
@@ -1650,6 +1663,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.emit('error', voiceMLError(ErrorCode.SignalingConnectionClosed, error?.message, error));
     }
 
+    this.callsLoseSignalling();
     this.registrationEnded();
     this.scheduleReconnect();
   }
