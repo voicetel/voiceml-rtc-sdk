@@ -24,7 +24,7 @@ import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } f
 import type { Transport, TransportCall, TransportEvents } from './transport.js';
 import type { PushNotification } from './push/types.js';
 import { DeviceState } from './types.js';
-import type { DeviceState as DeviceStateName } from './types.js';
+import type { AcceptOptions, DeviceState as DeviceStateName } from './types.js';
 import { VERSION } from './version.js';
 
 /**
@@ -54,7 +54,7 @@ export interface DeviceEvents extends Pick<TransportEvents, 'incomingPush' | 'ca
 /**
  * What device.connect() takes.
  */
-export interface ConnectOptions {
+export interface ConnectOptions extends AcceptOptions {
   /**
    * The parameters the application receives with the call: `To` and
    * whatever else it reads. Keys and values together may be at most 800 UTF-8 bytes, and
@@ -210,6 +210,24 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
     domain,
     ...Object.fromEntries(TRANSPORT_OPTIONS.map((name) => [name, sip[name] ?? options?.[name]])),
   });
+}
+
+// The parameters of a call, checked. 's connectToken takes an unanswered
+// call again. The platform has nothing like it, and ignoring one would place
+// another call in its stead, so JavaScript that gives one is told.
+function paramsOf(options: ConnectOptions): Record<string, string> {
+  if ((options as { connectToken?: unknown }).connectToken) {
+    throw new NotSupportedError('connectToken is not supported: the platform cannot give a call to another connection.');
+  }
+
+  const params = { ...options.params };
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  for (const [key, value] of Object.entries(params)) {
+    bytes += encoder.encode(key).length + encoder.encode(value).length;
+    if (bytes > 800) throw voiceMLError(ErrorCode.MaxParameterLengthExceeded);
+  }
+  return params;
 }
 
 export class Device extends PublicEmitter<DeviceEvents> {
@@ -490,7 +508,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * later failures are raised by its events. The device need not be
    * registered to place a call.
    *
-   * Throws if the device is destroyed, is already on a call, or has another
+   * Throws if it is given a connectToken, or if the device is destroyed, is already on a call, or has another
    * outgoing call in early setup.
    */
   async connect(options: ConnectOptions = {}): Promise<Call> {
@@ -500,18 +518,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw new InvalidStateError('A Call is already active');
     }
 
-    const params = { ...options.params };
-    const encoder = new TextEncoder();
-    let bytes = 0;
-    for (const [key, value] of Object.entries(params)) {
-      bytes += encoder.encode(key).length + encoder.encode(value).length;
-      if (bytes > 800) throw voiceMLError(ErrorCode.MaxParameterLengthExceeded);
-    }
+    const params = paramsOf(options);
 
     this.makingCall = true;
     let media: TransportCall;
     try {
-      media = await this.transport.connect(params);
+      media = await this.transport.connect(params, options);
     } finally {
       this.makingCall = false;
     }

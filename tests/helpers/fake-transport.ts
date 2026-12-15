@@ -14,7 +14,7 @@ import type {
   TransportCallEvents,
   TransportEvents,
 } from '../../src/transport';
-import type { CallMessage, CallerInfo, Codec } from '../../src/types';
+import type { AcceptOptions, CallMessage, CallerInfo, Codec } from '../../src/types';
 
 export class FakeTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
   parameters: Record<string, string> = {};
@@ -24,6 +24,7 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
 
   // What the SDK asked of this call.
   accepted = 0;
+  options: AcceptOptions | undefined;
   rejected = 0;
   ignored = 0;
   disconnected = 0;
@@ -41,7 +42,8 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
     this.customParameters = new Map(Object.entries(custom));
   }
 
-  async accept(): Promise<void> {
+  async accept(options?: AcceptOptions): Promise<void> {
+    this.options = options;
     this.accepted += 1;
     if (this.acceptError !== undefined) {
       throw this.acceptError;
@@ -187,8 +189,9 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
     this.emit('unregistered');
   }
 
-  connect(params: Record<string, string>): FakeTransportCall | Promise<FakeTransportCall> {
+  connect(params: Record<string, string>, options?: AcceptOptions): FakeTransportCall | Promise<FakeTransportCall> {
     const call = new FakeTransportCall({}, params);
+    call.options = options;
 
     this.calls.push(call);
     if (!this.registered && this.reportsConnection) {

@@ -16,7 +16,7 @@ import { PublicEmitter, detached, runAll } from './emitter.js';
 import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
 import { CallDirection, CallStatus } from './types.js';
-import type { CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
+import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, WarningData } from './types.js';
 
 const token = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
 const quoted = String.raw`"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[ -~])*"`;
@@ -178,8 +178,9 @@ export class Call extends PublicEmitter<CallEvents> {
    * Accepts an incoming call and sets its media up. Nothing happens unless
    * the call is pending. `accept` is raised when the media is up; if it
    * cannot be set up, `error` is raised with the reason and the call ends.
+   * The options are for the media of this call alone.
    */
-  accept(): void {
+  accept(options?: AcceptOptions): void {
     if (this.statusValue !== 'pending') {
       return;
     }
@@ -188,14 +189,14 @@ export class Call extends PublicEmitter<CallEvents> {
     // It ends the call there was, and a listener of that one may throw.
     runAll(
       () => this.beforeAccept?.(this),
-      () => this.openMedia(),
+      () => this.openMedia(options),
     );
   }
 
   // Not if the call was ended meanwhile, by a listener of the one before it.
-  private openMedia(): void {
+  private openMedia(options?: AcceptOptions): void {
     if (this.statusValue === 'connecting') {
-      this.media.accept().catch((error: unknown) => detached(() => this.onAcceptFailed(error)));
+      this.media.accept(options).catch((error: unknown) => detached(() => this.onAcceptFailed(error)));
     }
   }
 

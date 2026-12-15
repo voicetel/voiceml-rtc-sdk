@@ -26,6 +26,7 @@ import { buildPushContactParams } from '../push/contact-params.js';
 import { PushContact } from '../push/push-contact.js';
 import { PushWakeController } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification } from '../push/types.js';
+import type { AcceptOptions } from '../types.js';
 import type { Transport, TransportEvents } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
@@ -847,12 +848,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     });
   }
 
-  async connect(params: Record<string, string>): Promise<SipTransportCall> {
+  async connect(params: Record<string, string>, options?: AcceptOptions): Promise<SipTransportCall> {
     if (this.destroyed) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
-    const call = SipTransportCall.createOutgoing(params, this.mediaConfig());
+    const call = SipTransportCall.createOutgoing(params, this.mediaConfig(), options);
     this.trackCall(call);
 
     try {
@@ -1200,7 +1201,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
       extraHeaders,
       sessionDescriptionHandlerModifiers: [this.codecModifier],
-      sessionDescriptionHandlerOptions: this.sdhOptions(),
+      sessionDescriptionHandlerOptions: call.captureOptions(),
       // Plays what comes with a 183: the ringback, or an announcement.
       // sip.js needs an INVITE that does not fork, and the edge sends this
       // one to a single server.
@@ -1346,6 +1347,29 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return call.acquireInitialMedia(constraints, handler, () => this.selectedInput);
   }
 
+  // Makes the media handler of a call, with what the application gave for this
+  // one over what every call has. A configuration the browser refuses is
+  // reported as 's SDK does.
+  private makeHandler(
+    factory: SessionDescriptionHandlerFactory,
+    session: Session,
+    options: Parameters<SessionDescriptionHandlerFactory>[1],
+  ): SessionDescriptionHandler {
+    const wanted = [...this.calls].find((each) => each.ownsSession(session))?.rtcConfiguration;
+    if (!wanted) {
+      return factory(session, options);
+    }
+
+    const usual = (options as { peerConnectionConfiguration?: RTCConfiguration } | undefined)?.peerConnectionConfiguration;
+    const own = { ...options, peerConnectionConfiguration: { ...usual, ...wanted } };
+    try {
+      return factory(session, own);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw voiceMLError(ErrorCode.UnknownError, `Unable to set up the RTCPeerConnection: ${reason}`, error);
+    }
+  }
+
   private createUserAgent(sip: SipModule): void {
     const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
     this.currentCredentials = creds;
@@ -1415,7 +1439,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         return supportIceRestart(browserHandler(session, options));
       });
     uaOptions.sessionDescriptionHandlerFactory = (session, options) =>
-      limitAverageBitrate(makeHandler(session, options), this.maxAverageBitrate);
+      limitAverageBitrate(this.makeHandler(makeHandler, session, options), this.maxAverageBitrate);
 
     const ua = new sip.UserAgent(uaOptions);
     const { transport } = ua;

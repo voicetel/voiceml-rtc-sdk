@@ -122,3 +122,23 @@ export interface WarningData {
 export interface CallerInfo {
   isVerified: boolean;
 }
+
+/**
+ * How the media of one call is set up, as 's Call.AcceptOptions: what
+ * call.accept() takes, and device.connect() besides its own options.
+ */
+export interface AcceptOptions {
+  /**
+   * The configuration of the call's RTCPeerConnection. What it leaves out is
+   * as for every call: without `iceServers` those of the device are used.
+   */
+  rtcConfiguration?: RTCConfiguration;
+
+  /**
+   * How the call opens its microphone. Only `audio` counts: a call has no
+   * video. It takes the place of device.audio.setAudioConstraints() for this
+   * call. A microphone chosen with device.audio.setInputDevice() is open
+   * already and is used as it is.
+   */
+  rtcConstraints?: MediaStreamConstraints;
+}
