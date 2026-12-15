@@ -455,6 +455,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private stopPlayback: (() => void) | undefined;
   /** The extra elements playing the call on the speakers beyond the first. */
   private readonly extraOutputs = new Map<string, { element: HTMLAudioElement; stop: () => void }>();
+  /** A change counter per device: a stale extra addition is abandoned, not played. */
+  private readonly outputVersions = new Map<string, number>();
+  /** Extra additions still choosing their sink: not in `extraOutputs` yet, but removable. */
+  private readonly pendingExtras = new Set<string>();
   /** The speakers this call's elements are set to. */
   private outputIds: readonly string[] = [];
   /** The media the elements play: what an extra element is given too. */
@@ -1708,7 +1712,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       await el.setSinkId(ids[0] ?? '');
     }
     const wanted = ids.slice(1);
-    for (const deviceId of [...this.extraOutputs.keys()]) {
+    // A device that is still being added is not in `extraOutputs` yet; it is
+    // taken out through the pending set so its late resolution cannot play it.
+    const held = new Set([...this.extraOutputs.keys(), ...this.pendingExtras]);
+    for (const deviceId of held) {
       if (!wanted.includes(deviceId)) {
         this.removeExtra(deviceId);
         changed.removed.push(deviceId);
@@ -1750,21 +1757,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       throw new PlaybackError('There is no media to play on another device.', null);
     }
 
-    const element = document.createElement('audio');
-    element.srcObject = remote;
-    try {
-      if (typeof element.setSinkId === 'function') {
-        await element.setSinkId(deviceId);
-      }
-    } catch (error) {
-      element.srcObject = null;
-      throw error;
-    }
-
-    // The call may have ended while the device was being chosen: its
-    // cleanup has run already, and nothing may be left behind it.
-    if (this.hasEnded()) {
-      element.srcObject = null;
+    const element = await this.chooseExtra(deviceId, remote);
+    if (!element) {
       return;
     }
 
@@ -1775,6 +1769,44 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (this.extraOutputs.get(deviceId) === entry && !this.hasEnded()) {
       entry.stop = startPlayback(element, '', (error) => this.emit('error', error));
     }
+  }
+
+  /**
+   * Makes an element on the given device, or returns null when the call ends
+   * or the device is removed while its sink is being chosen. A removal or a
+   * further addition of the same id bumps the device's version, so a stale
+   * element is abandoned rather than played or tracked; the id is recorded
+   * as pending so a switch taken while the sink is chosen can see and remove
+   * it.
+   */
+  private async chooseExtra(deviceId: string, remote: MediaStream): Promise<HTMLAudioElement | null> {
+    const version = (this.outputVersions.get(deviceId) ?? 0) + 1;
+    this.outputVersions.set(deviceId, version);
+    this.pendingExtras.add(deviceId);
+
+    const element = document.createElement('audio');
+    element.srcObject = remote;
+    try {
+      if (typeof element.setSinkId === 'function') {
+        await element.setSinkId(deviceId);
+      }
+    } catch (error) {
+      this.pendingExtras.delete(deviceId);
+      element.srcObject = null;
+      throw error;
+    }
+
+    this.pendingExtras.delete(deviceId);
+    if (this.outputVersions.get(deviceId) !== version || this.hasEnded()) {
+      // Nothing may be left behind: a created element is paused and detached.
+      if (typeof element.pause === 'function') {
+        element.pause();
+      }
+      element.srcObject = null;
+      return null;
+    }
+
+    return element;
   }
 
   // On the first wiring of the call a speaker that cannot be had is an
@@ -1789,6 +1821,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private removeExtra(deviceId: string): void {
+    // A removal invalidates any addition of the same id still in flight,
+    // whether or not there is an element to take out yet.
+    this.outputVersions.set(deviceId, (this.outputVersions.get(deviceId) ?? 0) + 1);
+    this.pendingExtras.delete(deviceId);
+
     const entry = this.extraOutputs.get(deviceId);
     if (!entry) {
       return;
