@@ -99,7 +99,7 @@ export interface Transport extends Emitter<TransportEvents> {
    * Captures with these constraints from now on: calls in progress change
    * over, and later ones start with them. Rejects, with nothing changed,
    * when a microphone cannot be opened. A transport without it, or without
-   * useOutput, gives a device no `audio`.
+   * useOutput or useOutputs, gives a device no `audio`.
    */
   useInput?(constraints: MediaTrackConstraints): Promise<void>;
 
@@ -125,6 +125,14 @@ export interface Transport extends Emitter<TransportEvents> {
    * string is the browser's default.
    */
   useOutput?(deviceId: string): Promise<void>;
+
+  /**
+   * Plays on these devices from now on, all of them at once, calls in
+   * progress included: every call changes over or none. An empty list is
+   * the browser's default. A transport without it plays on one device at a
+   * time, through useOutput.
+   */
+  useOutputs?(deviceIds: readonly string[]): Promise<void>;
 
   /**
    * Closes the connection, and opens none, until resume(): the browser is

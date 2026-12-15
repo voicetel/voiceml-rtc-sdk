@@ -34,6 +34,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `device.audio.setInputDevice()` acquires the chosen microphone at once — with no call at all — as 's SDK does, and retains its stream across calls: every call is given a clone of it, so ending a call never closes the chosen microphone. Before, the selection was stored as constraints and acquired per call. A call that starts while a selection is in flight waits for it and starts from the stream it holds. `setAudioConstraints()` and `unsetAudioConstraints()` reacquire the chosen microphone the same way.
 - `device.audio.unsetInputDevice()` while the device is busy — a call that is still connecting included — rejects with `InvalidStateError` ("Cannot unset input device while a call is in progress."), as 's does. With nothing chosen it is a no-op, and while idle it releases the retained stream.
 - A device change now recovers the capture, as in 's SDK: a chosen microphone that is taken out is replaced by the default device or the first one there is, acquired at once; and while `default` is in use — chosen, or captured by a call while nothing is chosen — it is reacquired after a device change, so a stale track never outlives the device behind it.
+- `device.audio.speakerDevices` is 's whole collection rather than a `get()`/`set()` pair, and its exported type is `OutputDeviceCollection`; `OutputDevices` is removed. A set of several devices routes all of them, where before one speaker played at a time, and a set in force no longer changes when one of them cannot be had. **An empty collection no longer means the browser's default until one is set**: it takes the default device or the first one there is on the first reading, so `get()` is not empty where a speaker exists, and calls are routed with an explicit `setSinkId` from the start.
 
 ### Added
 
@@ -44,6 +45,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `maxCallSignalingTimeoutMs`, on the `Device` as in 's SDK or in `sip`: for how long a call has its lost connection retried at least once a second.
 - A refused registration with a `Retry-After` is tried again after that time.
 - `maxAverageBitrate`, on the `Device` as in 's SDK or in `sip`: the average bitrate of Opus to ask the other side for at most.
+- `device.audio.speakerDevices` and `device.audio.ringtoneDevices` are the collections of 's SDK, member for member: a transactional `set()` of one device or several, whose failure leaves the set in force; `delete()` with the default-device fallback; `test()` playing a tone on every device in use, a built-in one where no URL is given, so testing a speaker needs no network; and a `get()` of the set itself. A collection left empty takes the default device or the first one there is, on the first reading as well as after a loss, and a speaker taken out is reported in `deviceChange`. A call plays the first device of the set on the element it has and each of the rest on an element of its own, reported by its `audio` event and closed as the call ends.
+- `device.audio.inputVolume`: while a listener for it exists and a microphone is held, the level of its stream, frame by frame, as in 's SDK; `device.audio.isVolumeSupported` says whether the browser can measure it.
+- A custom `Transport` may carry `useOutputs(deviceIds)`: playing on several devices at once, every call changing over or none. One that has only `useOutput` plays on one device at a time, and a set of several is refused with `NotSupportedError`.
 
 ### Fixed
 
