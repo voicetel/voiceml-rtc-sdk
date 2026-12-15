@@ -253,6 +253,63 @@ describe('AudioHelper', () => {
     expect(useOutput).toHaveBeenLastCalledWith(['default']);
   });
 
+  it('routes the set that committed, not the stale fallback a delete queued', async () => {
+    const { helper, useOutput } = await makeRig(true, false, [MIC, DEFAULT_SPEAKER, SPEAKER, DESK, CAMERA]);
+    await helper.speakerDevices.set(['speaker']);
+
+    // The routing of the next set is slow — a setSinkId in a call can be —
+    // and while it is in flight the speaker in use is taken out of the set.
+    let release!: () => void;
+    useOutput.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+    const setting = helper.speakerDevices.set(['desk']);
+    await settled();
+
+    // The loss empties the set, the fallback takes the place of the device
+    // taken out, and its routing is queued behind the set still in flight.
+    expect(helper.speakerDevices.delete(SPEAKER)).toBe(true);
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+
+    release();
+    await setting;
+    await settled();
+
+    // The set committed, so what it routed is in force: the fallback's
+    // snapshot was taken against the set from before the commit, and
+    // routing it after would leave the collection saying 'desk' while the
+    // transport plays 'default'. It is dropped instead.
+    expect([...helper.speakerDevices.get()]).toEqual([DESK]);
+    expect(helper.outputDevice).toBe(DESK);
+    const inForce = [...helper.speakerDevices.get()].map((each) => each.deviceId);
+    expect(useOutput).toHaveBeenLastCalledWith(inForce);
+    // The startup fill, the first set and the second: no fourth, stale route.
+    expect(useOutput).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not route the loss fallback over the set in flight when the speaker goes out', async () => {
+    const { helper, useOutput, plug } = await makeRig(true, false, [MIC, DEFAULT_SPEAKER, SPEAKER, DESK, CAMERA]);
+    await helper.speakerDevices.set(['speaker']);
+
+    let release!: () => void;
+    useOutput.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+    const setting = helper.speakerDevices.set(['desk']);
+    await settled();
+
+    // The devicechange face of the same interleaving: the speaker in use is
+    // unplugged while the set is still routing, and the refresh drops it
+    // from the collection.
+    await plug([MIC, DEFAULT_SPEAKER, DESK, CAMERA]);
+    expect([...helper.speakerDevices.get()]).toEqual([DEFAULT_SPEAKER]);
+
+    release();
+    await setting;
+    await settled();
+
+    expect([...helper.speakerDevices.get()]).toEqual([DESK]);
+    const inForce = [...helper.speakerDevices.get()].map((each) => each.deviceId);
+    expect(useOutput).toHaveBeenLastCalledWith(inForce);
+    expect(useOutput).toHaveBeenCalledTimes(3);
+  });
+
   it('takes a repeated speaker id once, to the transport and in the set', async () => {
     const { helper, useOutput, plug } = await makeRig();
     await plug([MIC, HEADSET, SPEAKER, DESK, CAMERA]);
