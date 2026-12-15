@@ -1,13 +1,12 @@
 # Ringing sounds
 
-The SDK plays the other party's audio and no sounds of its own. This is by
-design:
+The SDK plays a ringtone for an incoming call, a sound when a call that was
+placed is connected, one when a call ends, and a tone for each digit sent, as
+'s does. The README says when, and how to turn each one off or replace
+it.
 
-- On Android and iOS the system rings for an incoming call, and has to do so
-  before an app that a push woke has started the SDK. A ringtone of the SDK
-  would play on top of it.
-- Only the application knows whether a tone fits: on another call, in a quiet
-  mode, or with its own sound.
+**It plays no ringing for a call that is placed.** Neither does 's SDK:
+the platform sends that audio, or the application plays it, as below.
 
 Sounds an application needs can be generated, so no audio files are required:
 
@@ -64,7 +63,12 @@ ringOut(await device.connect({ params: { To: '+18005551234' } }));
 
 ## Incoming calls in a web page or on the desktop
 
+The SDK rings. For a sound of your own, give its URL as `sounds.incoming`. To
+ring in another way, such as by a rule of your own, turn the SDK's off:
+
 ```js
+device.audio?.incoming(false);
+
 device.on('incoming', (call) => {
   const stop = playTone([600, 800], 1, 2);
   for (const event of ['accept', 'cancel', 'reject', 'disconnect']) {
@@ -82,8 +86,14 @@ call as well, with a notification if the page can be in the background.
 
 ## Incoming calls on Android and iOS
 
-**Do not play a ringtone from the page.** Let the system ring, and leave the
-tone above out on these platforms:
+**Turn the SDK's ringtone off** as soon as the device is made, and play none
+from the page. The system rings, also before an application that a push woke
+has started the SDK:
+
+```js
+device.audio?.incoming(false);
+```
+
 
 - **Android**: a `CallStyle` notification on a channel that has the default
   ringtone, with `FLAG_INSISTENT` so that it repeats. Post it once for each

@@ -26,6 +26,10 @@ continuing the SIP connection. A late token refreshes the Contact of an
 already registered device. Verify wake with a real adapter before relying
 on mobile push.
 
+**Turn the SDK's ringtone off in such an application**, with
+`device.audio?.incoming(false)`: the system rings, and both would play at once.
+See [Ringing sounds](ringing.md).
+
 ## The registrar's side
 
 The registrar keeps a push contact for weeks, so that a phone that is asleep

@@ -6,6 +6,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
 - `connect()` awaits initial input, signalling and INVITE setup. An early failure rejects without exposing a Call; a second connect cannot start meanwhile. Once the Call is returned, later progress and failures still use its events, including responses that arrive immediately after the INVITE.
 - `Device`, `Call` and `device.audio` treat exceptions as 's emitters do. One that a listener throws stops the listeners after it and reaches the method that raised the event, such as `mute()` or `disconnect()`; one that the network led to is uncaught. **An `error` of a `Device` that nobody listens for is thrown.** The SDK still completes its change of state: a call is released and a device is destroyed whatever a listener throws.
@@ -39,6 +40,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **The SDK plays sounds, as 's does, and they are on from the beginning:** a ringtone for an incoming call, a sound when a placed call is connected and when a call ends, and a tone for each digit sent. `device.audio.incoming()`, `outgoing()` and `disconnect()` turn them off, and the `sounds` option replaces them. **An application that plays sounds of its own, or runs on Android or iOS where the system rings, has to turn the ringtone off.**
 - `call.accept()` and `device.connect()` take `rtcConfiguration` and `rtcConstraints`, as 's do, for the media of that call alone. Of the constraints `audio` counts, and it takes the place of `device.audio.setAudioConstraints()`; a microphone chosen with `setInputDevice()` is used as it is. A configuration the browser refuses fails the call with `UnknownError` (31000). A `Transport` is given them as an optional argument of `connect()` and of a call's `accept()`.
 - `device.connect({ connectToken })` rejects with a `NotSupportedError`. It placed a new call before.
 - `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
