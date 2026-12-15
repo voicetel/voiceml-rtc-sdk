@@ -22,6 +22,8 @@ import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
 import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
 import type { Transport, TransportCall, TransportEvents } from './transport.js';
+import { SoundName, Sounds, sharedAudioContext } from './media/sounds.js';
+import type { SoundUrls } from './media/sounds.js';
 import type { PushNotification } from './push/types.js';
 import { DeviceState } from './types.js';
 import type { AcceptOptions, DeviceState as DeviceStateName } from './types.js';
@@ -110,11 +112,17 @@ export interface DeviceOptions {
   closeProtection?: boolean | string;
 
   /**
-   * Whether the browser's audio is not to be used for the SDK's sounds.
-   * Accepted as  takes it: the SDK plays no sounds, so there is
-   * nothing to disable.
+   * Accepted as  takes it, where it chooses how sounds are played. This
+   * SDK plays them as audio elements in any case.
    */
   disableAudioContextSounds?: boolean;
+
+  /**
+   * Sounds of the application's own in place of the SDK's, as 's
+   * option: the URL of an audio file for each name of `Device.SoundName`.
+   * `device.audio.incoming(false)` and its like turn a sound off.
+   */
+  sounds?: SoundUrls;
 
   /**
    * How much the SDK logs: a level by name or by number, 0 (trace) to 5
@@ -212,6 +220,18 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
   });
 }
 
+// Has the calls of a transport played on these speakers.
+async function playOn(transport: Transport, deviceIds: readonly string[]): Promise<void> {
+  if (transport.useOutputs) {
+    await transport.useOutputs(deviceIds);
+  } else if (deviceIds.length <= 1) {
+    // With nothing left to play on, back to the browser's default.
+    await transport.useOutput!(deviceIds[0] ?? '');
+  } else {
+    throw new NotSupportedError('This transport plays on one speaker at a time.');
+  }
+}
+
 // The parameters of a call, checked. 's connectToken takes an unanswered
 // call again. The platform has nothing like it, and ignoring one would place
 // another call in its stead, so JavaScript that gives one is told.
@@ -245,29 +265,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
     TokenWillExpire: 'tokenWillExpire',
   } as const;
 
-  /**
-   * The sounds 's SDK plays, by name. This SDK plays none of them,
-   * so the names exist only so that code written for  compiles; the
-   * application plays its own sounds.
-   */
-  static readonly SoundName = {
-    Incoming: 'incoming',
-    Outgoing: 'outgoing',
-    Disconnect: 'disconnect',
-    Dtmf0: 'dtmf0',
-    Dtmf1: 'dtmf1',
-    Dtmf2: 'dtmf2',
-    Dtmf3: 'dtmf3',
-    Dtmf4: 'dtmf4',
-    Dtmf5: 'dtmf5',
-    Dtmf6: 'dtmf6',
-    Dtmf7: 'dtmf7',
-    Dtmf8: 'dtmf8',
-    Dtmf9: 'dtmf9',
-    DtmfS: 'dtmfs',
-    DtmfP: 'dtmfp',
-    DtmfW: 'dtmfw',
-  } as const;
+  /** The names of the sounds the SDK plays, as .Device.SoundName has them. */
+  static readonly SoundName = SoundName;
 
   /** The name of this package. */
   static readonly packageName = '@voicetel/voiceml-rtc-sdk';
@@ -276,20 +275,19 @@ export class Device extends PublicEmitter<DeviceEvents> {
   static readonly version = VERSION;
 
   /**
-   * Which sound file extension is supported, as 's getter: none are
-   * played, so the answer names the format that would be used.
+   * The format of sound files 's SDK would choose, kept for code that
+   * reads it. The sounds of this SDK are not files.
    */
   static get extension(): 'mp3' | 'ogg' {
     return 'ogg';
   }
 
   /**
-   * The shared audio context  keeps for its sounds. This SDK plays
-   * no sounds and keeps none of its own; the call's volume meter makes
-   * its own context. Undefined, as on a browser with no audio at all.
+   * The audio context the digits are played with, which all devices share.
+   * Undefined in a browser without one.
    */
   static get audioContext(): AudioContext | undefined {
-    return undefined;
+    return sharedAudioContext();
   }
 
   /**
@@ -313,7 +311,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   readonly audio: AudioHelper | null;
 
+  private readonly sounds: Sounds;
   private readonly callsList = new Set<Call>();
+  /** The incoming calls that were neither connected nor ended yet. */
+  private readonly arriving = new Set<Call>();
   /** An outgoing call in the setup that precedes exposing its Call. */
   private makingCall = false;
   private tokenValue: string;
@@ -351,12 +352,17 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.transport.setLogger?.(this.log);
+    this.sounds = new Sounds((message) => this.log.warn(message), options.sounds);
     this.audio = this.createAudio();
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
-    this.transport.on('unregistered', () => this.onUnregistered());
+    this.transport.on('unregistered', () => {
+      // Without a connection nobody can say that the caller gave up.
+      this.sounds.stop('incoming');
+      this.onUnregistered();
+    });
     this.transport.on('error', (error) => this.onTransportError(error));
     this.transport.on('incoming', (call) => this.onIncoming(call));
     this.transport.on('incomingPush', (notification) => this.emit('incomingPush', notification));
@@ -545,6 +551,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
     const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
+    this.sounds.stop('incoming');
 
     return call;
   }
@@ -591,6 +598,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       },
       () => this.setState('destroyed'),
       () => {
+        this.sounds.stop('incoming');
         this.callsList.clear();
         this.removeAllListeners();
       },
@@ -667,6 +675,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (options.closeProtection !== undefined) {
       this.setCloseProtection(options.closeProtection);
     }
+
+    if (options.sounds !== undefined) {
+      this.sounds.use(options.sounds);
+    }
   }
 
   private createAudio(): AudioHelper | null {
@@ -683,20 +695,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
       devices,
       {
         useInput: (constraints) => transport.useInput!(constraints),
-        useOutput: (deviceIds) => {
-          if (transport.useOutputs) {
-            return transport.useOutputs(deviceIds);
-          }
-          if (deviceIds.length === 0) {
-            // Nothing left to play on: back to the browser's default.
-            return transport.useOutput!('');
-          }
-          if (deviceIds.length === 1) {
-            return transport.useOutput!(deviceIds[0]);
-          }
-
-          return Promise.reject(new NotSupportedError('This transport plays on one speaker at a time.'));
+        useOutput: async (deviceIds) => {
+          await playOn(transport, deviceIds);
+          this.sounds.useSpeakers(deviceIds);
         },
+        useRingtoneDevices: (deviceIds) => this.sounds.useRingtoneDevices(deviceIds),
         useInputStream: transport.useInputStream
           ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
           : undefined,
@@ -791,22 +794,48 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return;
     }
 
-    if (this.activeCall() && !this.options.allowIncomingWhileBusy) {
+    const busy = this.activeCall() !== undefined;
+    if (busy && !this.options.allowIncomingWhileBusy) {
       this.log.info('Device busy; ignoring incoming call');
       media.ignore();
 
       return;
     }
 
-    this.emit('incoming', this.trackCall(media, 'INCOMING'));
+    const call = this.trackCall(media, 'INCOMING');
+    this.arriving.add(call);
+    call.once('accept', () => {
+      this.arriving.delete(call);
+      this.sounds.stop('incoming');
+    });
+    // No ringtone during a call, as with 's.
+    if (this.audio?.incoming() && !busy) {
+      this.sounds.play('incoming');
+    }
+    this.emit('incoming', call);
+  }
+
+  // The ringtone goes on for as long as another call is arriving.
+  private forget(ended: Call): void {
+    this.callsList.delete(ended);
+    if (this.arriving.delete(ended) && this.arriving.size === 0) {
+      this.sounds.stop('incoming');
+    }
   }
 
   private trackCall(media: TransportCall, direction: Call['direction']): Call {
-    const forget = (ended: Call): void => void this.callsList.delete(ended);
     const replaceOthers = (accepted: Call): void =>
       runAll(...this.calls.filter((other) => other !== accepted).map((other) => () => other.disconnect()));
     const status = direction === 'INCOMING' ? 'pending' : 'connecting';
-    const call: Call = new Call(media, direction, status, forget, replaceOthers);
+    const call: Call = new Call(media, direction, status, (ended) => this.forget(ended), replaceOthers, {
+      ended: () => {
+        if (this.audio?.disconnect()) {
+          this.sounds.play('disconnect');
+        }
+      },
+      ignored: () => this.sounds.stop('incoming'),
+      digits: (digits) => this.sounds.playDigits(digits),
+    });
 
     this.callsList.add(call);
     call.on('error', (error) => {
@@ -815,7 +844,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
       }
     });
     // A browser names the devices once the page may use the microphone.
-    call.once('accept', () => void this.audio?.refresh());
+    call.once('accept', () => {
+      void this.audio?.refresh();
+      if (direction === 'OUTGOING' && this.audio?.outgoing()) {
+        this.sounds.play('outgoing');
+      }
+    });
     return call;
   }
 
