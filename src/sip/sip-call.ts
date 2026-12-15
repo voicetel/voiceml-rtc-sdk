@@ -428,10 +428,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private iceRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private iceGatheringTimer: ReturnType<typeof setTimeout> | undefined;
   private hasIceCandidates = false;
+  /** A gathering failure that connected media has not resolved yet. */
+  private iceGatheringFailed = false;
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
   private onGatheringChange: (() => void) | undefined;
-  private onCandidate: (() => void) | undefined;
+  private onCandidate: ((event?: RTCPeerConnectionIceEvent) => void) | undefined;
   private onRemoteTrack: (() => void) | undefined;
   /** An outgoing call plays once ringing or the answer has been reported, as 's does. */
   private playbackAllowed = false;
@@ -972,7 +974,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private onGatheringStateChange(pc: RTCPeerConnection): void {
-    if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
+    if (this.hasEnded()) {
       return;
     }
     if (pc.iceGatheringState === 'gathering') {
@@ -992,10 +994,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /**
    * 's IceGatheringFailed: gathering that times out, or completes
-   * without a candidate, ends an ICE cycle the way a failure does.
+   * without a candidate, ends an ICE cycle the way a failure does. Before the
+   * answer there is no dialog to restart, so remember it for emitOpen().
    */
   private onGatheringFailure(): void {
-    if (this.hasEnded() || !this.openEmitted) {
+    if (this.hasEnded()) {
+      return;
+    }
+    this.iceGatheringFailed = true;
+    if (!this.openEmitted) {
       return;
     }
     if (this.reconnectingMedia) {
@@ -1115,6 +1122,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private finishIceRestart(): void {
     this.clearIceRestart();
+    clearTimeout(this.iceGatheringTimer);
+    this.iceGatheringTimer = undefined;
+    this.iceGatheringFailed = false;
     this.lastMediaState = 'connected';
     if (this.closedEmitted || this.locallyEnded) {
       return;
@@ -1453,8 +1463,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // an ICE cycle the way a failure does.
       this.onGatheringChange = () => this.onGatheringStateChange(pc);
       pc.addEventListener('icegatheringstatechange', this.onGatheringChange);
-      this.onCandidate = () => {
-        this.hasIceCandidates = true;
+      this.onCandidate = (event) => {
+        // A null candidate is the end-of-candidates notification, not evidence
+        // that gathering found an address. A light test rig may omit its event.
+        if (event?.candidate !== null) {
+          this.hasIceCandidates = true;
+        }
       };
       pc.addEventListener('icecandidate', this.onCandidate);
     }
@@ -1521,6 +1535,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     clearTimeout(this.iceGatheringTimer);
     this.iceGatheringTimer = undefined;
+    this.iceGatheringFailed = false;
     this.trackedPc = undefined;
     this.onIceStateChange = undefined;
     this.onGatheringChange = undefined;
@@ -1811,6 +1826,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.emit('open');
       this.startMonitor();
       this.onIceStateChange?.();
+      // A gathering failure before the answer has waited for a dialog. The
+      // connection-state replay above may already have cleared it or started
+      // the restart that carries its recovery; never start a second one.
+      if (this.iceGatheringFailed && !this.iceRestartPending) {
+        this.onGatheringFailure();
+      }
     }
   }
 
