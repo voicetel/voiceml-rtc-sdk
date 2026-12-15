@@ -185,8 +185,14 @@ export interface Transport extends Emitter<TransportEvents> {
  * - `cancel`: the caller gave up on a call this device had not answered.
  * - `hangup`: the call ended after it was answered, with the error that
  *   ended it when one did: declined, busy, not answered, failed.
+ *   `localMediaFailure` marks the media failing here for good — 's
+ *   `MEDIA_DISCONNECT_ERROR` — whose error the `Call` raises after
+ *   `disconnect`, unlike one the far side sent. The code alone cannot say
+ *   this: a far-side timeout carries 31003 too, and is told first.
  */
-export type TransportCallEnd = { cause: 'cancel' } | { cause: 'hangup'; error?: VoiceMLError | undefined };
+export type TransportCallEnd =
+  | { cause: 'cancel' }
+  | { cause: 'hangup'; error?: VoiceMLError | undefined; localMediaFailure?: true | undefined };
 
 /**
  * The events of a transport call.
@@ -206,8 +212,13 @@ export interface TransportCallEvents {
   reconnected: () => void;
   /** A quality measure crossed a threshold, or the ICE connectivity was lost. */
   warning: (name: string, data?: WarningData | undefined) => void;
-  /** A quality measure is back within its threshold. */
-  warningCleared: (name: string) => void;
+  /**
+   * A quality measure is back within its threshold, or the ICE connectivity
+   * is back. The clearing of a quality warning carries `null` as its second
+   * argument, as 's does; the clearing of a lost connectivity carries
+   * no second argument, as 's does not.
+   */
+  warningCleared: (name: string, data?: WarningData | null) => void;
   /** A sample of the call's media. */
   sample: (sample: CallSample) => void;
   /** The input and output volumes, as fractions of the maximum. */

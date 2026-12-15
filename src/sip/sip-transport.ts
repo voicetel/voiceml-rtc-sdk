@@ -77,7 +77,7 @@ const CALL_RECONNECT_MAX_MS = 1_000;
 const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 10_000;
 /** How long destroy() waits for the registrar to let the registration go. */
 const UNREGISTER_DEADLINE_MS = 1_500;
-/** How long a restored page waits for its intentional old close before retrying. */
+/** How long a restored page waits for its intentional old close before replacing it anyway. */
 const SUSPEND_CLOSE_TIMEOUT_MS = 1_000;
 const DEFAULT_DTMF_PAUSE_MS = 500;
 /** sip.js waits 5000 ms, which is the delay of every call where STUN is blocked. */
@@ -1173,8 +1173,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const stuck = changed.find((each) => each.status === 'rejected');
     if (stuck) {
       this.outputDeviceIds = previous;
-      const moved = calls.filter((_, i) => changed[i].status === 'fulfilled');
-      await Promise.allSettled(moved.map((call) => call.useOutputs(previous)));
+      // Roll back every live call, not just those the change started with: a
+      // call wired while the change was in flight reads the published choice
+      // and starts on the refused selection. A call that ended meanwhile is
+      // no longer tracked, and for a call already back on the previous
+      // selection the rollback is idempotent.
+      await Promise.allSettled([...this.calls].map((call) => call.useOutputs(previous)));
       throw new PlaybackError('Could not select the audio output.', stuck.reason);
     }
   }
@@ -1370,8 +1374,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     for (const fail of [...this.closeWaiters]) fail(error);
   }
 
-  private waitForSuspendedClose(closing: Promise<void>): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  /**
+   * Waits for the cached page's intentional close, up to a moment: `true`
+   * when it finished, `false` when the wait ran out first. Only destroy()
+   * rejects this, through cancelCloseWaits.
+   */
+  private waitForSuspendedClose(closing: Promise<void>): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
       const cleanup = (): void => {
         clearTimeout(timer);
         this.closeWaiters.delete(fail);
@@ -1382,23 +1391,36 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       };
       this.closeWaiters.add(fail);
       const timer = setTimeout(() => {
-        fail(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page\'s old connection did not close.'));
+        cleanup();
+        resolve(false);
       }, SUSPEND_CLOSE_TIMEOUT_MS);
       void closing.then(() => {
         cleanup();
-        resolve();
+        resolve(true);
       });
     });
   }
 
   // A cached page can be shown before its intentional close has finished. A
-  // rapid second hide can replace that close while we await the first.
+  // rapid second hide can replace that close while we await the first. A
+  // close that lags must not starve the restoration: a network path that
+  // died while the page was cached reports its close only when the
+  // browser's own TCP timeout lands, minutes on. When the wait runs out,
+  // go on without it — sip.js connects from Disconnecting, which aborts the
+  // old close, and it ignores the old socket's late events. Failing the
+  // wait instead would fail every retry on the same unresolved promise, and
+  // the replacement could never be opened.
   private async settleSuspendedClose(): Promise<void> {
     while (this.closeBeforeResume) {
       const closing = this.closeBeforeResume;
-      await this.waitForSuspendedClose(closing);
-      if (this.closeBeforeResume === closing) {
-        this.closeBeforeResume = undefined;
+      const closed = await this.waitForSuspendedClose(closing);
+      if (this.closeBeforeResume !== closing) {
+        continue;
+      }
+      this.closeBeforeResume = undefined;
+      if (!closed) {
+        this.log.warn('The cached page\'s old connection did not close in time; replacing it');
+        return;
       }
     }
   }
