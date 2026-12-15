@@ -33,7 +33,7 @@ export interface PushWakeEvents {
   registrationChange: (registration: PushRegistration | null) => void;
   /** Emitted when an incoming-call wake push arrives (deduplicated per Call-ID). */
   incomingPush: (notification: PushIncomingCallNotification) => void;
-  /** Emitted when a call-ended push arrives for a previously pushed call. */
+  /** Emitted when a call-ended push arrives for a pushed call, unless it was answered here. */
   callEndedPush: (notification: PushCallEndedNotification) => void;
   /** Emitted when a woken call's SIP INVITE never arrives before `wakeTimeoutMs`. */
   wakeTimeout: (notification: PushIncomingCallNotification) => void;
@@ -151,6 +151,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly anonymousWakes = new Set<PendingWakeEntry>();
   private readonly expiredAnonymousWakes = new Set<PendingWakeEntry>();
   private readonly endedCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly answeredCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: PushWakeControllerOptions) {
     super();
@@ -306,6 +307,16 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   }
 
   /**
+   * Records that a call was answered here. The platform tells every device it
+   * woke that the call was answered, this one included, where it goes on.
+   */
+  noteAnswered(callId: string): void {
+    if (!this.destroyed) {
+      this.remember(this.answeredCallTimers, callId);
+    }
+  }
+
+  /**
    * Detaches adapter subscriptions and clears all pending timers.
    */
   destroy(): void {
@@ -338,10 +349,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
     this.expiredAnonymousWakes.clear();
 
-    for (const timer of this.endedCallTimers.values()) {
-      clearTimeout(timer);
+    for (const timers of [this.endedCallTimers, this.answeredCallTimers]) {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
     }
-    this.endedCallTimers.clear();
 
     this.removeAllListeners();
   }
@@ -448,6 +459,9 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
 
   private handleCallEnded(notification: PushCallEndedNotification): void {
     this.clearPendingByCallId(notification.callId);
+    if (this.answeredCallTimers.has(notification.callId)) {
+      return;
+    }
     this.markCallEnded(notification.callId);
     this.emit('callEndedPush', notification);
   }
@@ -462,14 +476,12 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   }
 
   private markCallEnded(callId: string): void {
-    const existing = this.endedCallTimers.get(callId);
-    if (existing) {
-      clearTimeout(existing);
-    }
-    const timer = setTimeout(() => {
-      this.endedCallTimers.delete(callId);
-    }, ENDED_CALL_RETENTION_MS);
-    this.endedCallTimers.set(callId, timer);
+    this.remember(this.endedCallTimers, callId);
+  }
+
+  private remember(timers: Map<string, ReturnType<typeof setTimeout>>, callId: string): void {
+    clearTimeout(timers.get(callId));
+    timers.set(callId, setTimeout(() => timers.delete(callId), ENDED_CALL_RETENTION_MS));
   }
 
   private reportError(error: unknown): void {

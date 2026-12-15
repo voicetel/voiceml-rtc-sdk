@@ -56,6 +56,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A call that was answered on this device no longer raises `callEndedPush` when the platform tells the devices it woke that the call was answered.
 - A push token that changed back quickly could leave its old contact at the registrar, which would ring and wake the phone twice, or leave the phone without one until the next refresh.
 - A contact that was replaced and could not be removed at the time is removed with `unregister()`, with `destroy()` and before a token for another identity takes effect, and not only with the next registration.
 - A page with a push registration that the browser closed and brought back no longer goes on refreshing that registration for a device that was destroyed.
