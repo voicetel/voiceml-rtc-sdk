@@ -86,6 +86,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private analyser: AnalyserNode | null = null;
   private volumeSource: MediaStreamAudioSourceNode | null = null;
   private pollingVolume = false;
+  /** The generation of the volume loop: a pending frame of an older one neither emits nor reschedules. */
+  private volumeGeneration = 0;
 
   /** Made by the Device, where the browser has media devices. */
   constructor(media: MediaDevices, sink: AudioSink, warn?: (message: string) => void) {
@@ -430,7 +432,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * The chosen microphone was taken out: what it held is let go, and the
    * default device or the first one there is takes its place, acquired at
-   * once — the fallback 's `_removeLostInput` makes.
+   * once — the fallback 's `_removeLostInput` makes. A selection that
+   * was already in flight when the device went out and committed meanwhile
+   * supersedes the loss: neither the clearing nor the fallback touches it.
    */
   private async dropLostInput(): Promise<void> {
     const previous = this.selectedStream;
@@ -441,6 +445,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       stop(previous);
     }
     await this.inTurn(async () => {
+      // A selection queued before the loss commits first and names a device
+      // that is there: the lost one is already replaced, and clearing would
+      // discard the choice the application just made successfully.
+      if (this.input !== null) {
+        return;
+      }
       const constraints = this.constraintsFor(null, this.constraints);
       if (this.sink.clearInput) {
         await this.sink.clearInput(constraints);
@@ -449,6 +459,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
     }).catch(() => undefined);
 
+    // The same question again once the turn is through: a selection that
+    // committed while it ran stays in force, and a fallback decided against
+    // the state from before it would silently override it.
+    if (this.input !== null) {
+      return;
+    }
     const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
     if (fallback) {
       //  kicks the fallback selection off without waiting for it: the
@@ -473,18 +489,30 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
     // A getUserMedia in the very execution context of the devicechange event
     // fails silently, 's SDK found: the reacquisition goes in a
-    // macrotask of its own.
+    // macrotask of its own. What to do is decided in the turn itself, not
+    // when the macrotask fires: a selection in flight while the devices
+    // changed commits first, and a reacquisition decided against the state
+    // from before it would clobber the supplier it just established.
     setTimeout(() => {
       if (this.destroyed) {
         return;
       }
-      if (this.selectedStream && this.input !== null && this.input.deviceId === 'default') {
-        void this.inTurn(() => this.select('default', true)).catch(() => undefined);
-        return;
-      }
-      const device = this.input !== null && this.input.deviceId === 'default' ? this.input : null;
-      const constraints = this.constraintsFor(device, this.constraints);
-      void this.inTurn(() => this.sink.useInput(constraints)).catch(() => undefined);
+      void this.inTurn(async () => {
+        if (this.destroyed) {
+          return;
+        }
+        if (onDefault) {
+          if (this.selectedStream && this.input !== null && this.input.deviceId === 'default') {
+            await this.select('default', true);
+          }
+          return;
+        }
+        // The implicit default: only while nothing is chosen. A selection
+        // that committed meanwhile has acquired afresh already.
+        if (this.input === null) {
+          await this.sink.useInput(this.constraintsFor(null, this.constraints));
+        }
+      }).catch(() => undefined);
     }, 0);
   }
 
@@ -545,8 +573,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
     const buffer = new Uint8Array(this.analyser.frequencyBinCount);
     this.pollingVolume = true;
+    const generation = (this.volumeGeneration += 1);
     const frame = (): void => {
-      if (!this.pollingVolume) {
+      // A stop that ran while this frame was pending — a listener taken off
+      // and put back on within one frame, say — has aged this loop out: a
+      // newer one is scheduled, and this one must neither emit nor
+      // reschedule, or every swap would run one more loop per frame.
+      if (generation !== this.volumeGeneration) {
         return;
       }
       // A once-listener that fired took the last listener with it: the loop
@@ -575,6 +608,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   private stopPollingVolume(): void {
     this.pollingVolume = false;
+    // Age out whichever frame is pending: a listener put back before it
+    // fires starts one new loop, not a second alongside the old.
+    this.volumeGeneration += 1;
     this.volumeSource?.disconnect();
     this.volumeSource = null;
   }
