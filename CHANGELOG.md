@@ -56,6 +56,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A speaker change that fails while a call is being accepted during it no longer leaves that call on a device of the refused selection: the rollback now reaches every live call, not only those the change started with, and an element whose sink could not be chosen is paused and detached like one that was abandoned.
 - A page restored from the back/forward cache while its old socket was still closing now waits for that intentional close before registering again. A delayed close no longer raises a spurious 31005, repeats the lifecycle or opens duplicate replacements; a socket still opening is still replaced without waiting for it.
 - A call that was answered on this device no longer raises `callEndedPush` when the platform tells the devices it woke that the call was answered.
 - A push token that changed back quickly could leave its old contact at the registrar, which would ring and wake the phone twice, or leave the phone without one until the next refresh.
