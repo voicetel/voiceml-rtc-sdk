@@ -65,6 +65,7 @@ If your package manager blocks dependency builds, run `npm ci` and `npm pack` in
 ### Requirements
 
 - **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`). Live browser checks cover Chromium and Firefox. [Safari validation](docs/sip-transport.md#safari-validation) is pending. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
+- **Network:** WSS for signalling and, by default, direct outbound UDP media to the platform's public rtpengine addresses. VoiceML neither hosts TURN nor enables it by default. A TCP-only or otherwise UDP-restricted network needs an application-supplied, validated relay through `sip.iceServers`; STUN alone discovers candidates and does not relay audio.
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
 - **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `0.21.2`, exactly: the SDK relies on internals of this version.
