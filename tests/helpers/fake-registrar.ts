@@ -358,6 +358,8 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
 export interface RegistrarScript {
   /** Reject connect() while set. */
   connectError?: Error | undefined;
+  /** Hold the close event and disconnect resolution until this resolves. */
+  disconnectBarrier?: Promise<void> | undefined;
   /** While set, connect() waits for this gate; disconnect rejects the wait, as sip.js rejects a pending connect. */
   connectGate?: Promise<void> | undefined;
   /** Require digest auth challenge on REGISTER (default true). */
@@ -1024,11 +1026,12 @@ export class InMemorySipTransport implements SipTransportInterface {
     const abort = this.connectGateAbort;
     this.connectGateAbort = undefined;
     this.transition(TransportState.Disconnecting);
+    abort?.(new Error('Connect aborted.'));
+    await this.registrar.script.disconnectBarrier;
     this.transition(TransportState.Disconnected);
     if (wasConnected) {
       this.onDisconnect?.();
     }
-    abort?.(new Error('Connect aborted.'));
   }
 
   async dispose(): Promise<void> {
