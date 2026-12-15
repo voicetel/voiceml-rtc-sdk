@@ -11,6 +11,8 @@ import { wavUrl } from './tones.js';
 export class OutputDeviceCollection {
   /** The devices in use, in the order they were set. */
   private readonly active = new Set<MediaDeviceInfo>();
+  /** The changes asked for, one after another: each routes after the one before is through. */
+  private changing: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly name: string,
@@ -49,13 +51,28 @@ export class OutputDeviceCollection {
     }
 
     const deviceIds = [...this.active.values()].map((each) => each.deviceId);
-    Promise.resolve()
-      .then(() => this.beforeChange(this.name, deviceIds))
-      .catch((reason: unknown) => {
-        this.warn(`Unable to update audio output devices. ${String(reason)}`);
-      });
+    void this.enqueue(async () => {
+      // A set() in flight while this device went out commits first, and what
+      // is in force is then what that change routed: this snapshot is stale,
+      // and routing it would leave the transport and the collection
+      // permanently disagreeing.
+      const current = [...this.active.values()].map((each) => each.deviceId);
+      if (current.length !== deviceIds.length || current.some((id, index) => id !== deviceIds[index])) {
+        return;
+      }
+      await this.beforeChange(this.name, deviceIds);
+    }).catch((reason: unknown) => {
+      this.warn(`Unable to update audio output devices. ${String(reason)}`);
+    });
 
     return true;
+  }
+
+  /** Runs a change after the ones asked for before it, however they settled. */
+  private enqueue(change: () => Promise<void>): Promise<void> {
+    const turn = this.changing.then(change);
+    this.changing = turn.catch(() => undefined);
+    return turn;
   }
 
   /**
@@ -98,14 +115,13 @@ export class OutputDeviceCollection {
       return Promise.reject(new InvalidArgumentError(`Devices not found: ${missing.join(', ')}`));
     }
 
-    return Promise.resolve()
-      .then(() => this.beforeChange(this.name, deviceIds))
-      .then(() => {
-        this.active.clear();
-        for (const device of devices as MediaDeviceInfo[]) {
-          this.active.add(device);
-        }
-      });
+    return this.enqueue(async () => {
+      await this.beforeChange(this.name, deviceIds);
+      this.active.clear();
+      for (const device of devices as MediaDeviceInfo[]) {
+        this.active.add(device);
+      }
+    });
   }
 
   /**
