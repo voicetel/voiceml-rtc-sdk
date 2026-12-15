@@ -305,6 +305,52 @@ describe('changing the speaker', () => {
     expect(speakers.map(({ paused }) => paused)).toEqual([false, true]);
   });
 
+  it('keeps a newer pending addition of the same id visible when an older one finishes', async () => {
+    const [call] = await openCalls(1);
+    const audios: unknown[] = [];
+    call.on('audio', (element: unknown) => audios.push(element));
+
+    const first = deferred();
+    sinkGates.set('shelf', first);
+
+    // The first shelf element's setSinkId is held; before it resolves the set
+    // is taken back, which abandons it, and a second addition of the same id
+    // starts and is held in its turn.
+    const add1 = transport.useOutputs(['desk', 'shelf']);
+    await flushMicrotasks();
+    const remove1 = transport.useOutputs(['desk']);
+    await flushMicrotasks();
+
+    const second = deferred();
+    sinkGates.set('shelf', second);
+    const add2 = transport.useOutputs(['desk', 'shelf']);
+    await flushMicrotasks();
+
+    // The abandoned first addition finishes: it may lift only its own pending
+    // record, not the second addition's.
+    first.resolve();
+    await expect(remove1).resolves.toBeUndefined();
+    await expect(add1).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    // With the second addition still choosing its sink, the set is taken back
+    // again: the switch must see the pending addition and remove it.
+    const remove2 = transport.useOutputs(['desk']);
+    await expect(remove2).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    second.resolve();
+    await expect(add2).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    // The second shelf element never joined the call either: it was abandoned
+    // and closed, and no element was reported for it.
+    expect(speakers).toHaveLength(3);
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', 'shelf', 'shelf']);
+    expect(speakers.map(({ paused }) => paused)).toEqual([false, true, true]);
+    expect(audios).toHaveLength(0);
+  });
+
   it('wires a call accepted during a speaker change on the new device', async () => {
     await openCalls(1);
     const gate = deferred();

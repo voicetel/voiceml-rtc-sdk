@@ -457,8 +457,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly extraOutputs = new Map<string, { element: HTMLAudioElement; stop: () => void }>();
   /** A change counter per device: a stale extra addition is abandoned, not played. */
   private readonly outputVersions = new Map<string, number>();
-  /** Extra additions still choosing their sink: not in `extraOutputs` yet, but removable. */
-  private readonly pendingExtras = new Set<string>();
+  /** Extra additions still choosing their sink, by the version that began them: not in `extraOutputs` yet, but removable. */
+  private readonly pendingExtras = new Map<string, number>();
   /** The speakers this call's elements are set to. */
   private outputIds: readonly string[] = [];
   /** The media the elements play: what an extra element is given too. */
@@ -1713,8 +1713,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     const wanted = ids.slice(1);
     // A device that is still being added is not in `extraOutputs` yet; it is
-    // taken out through the pending set so its late resolution cannot play it.
-    const held = new Set([...this.extraOutputs.keys(), ...this.pendingExtras]);
+    // taken out through its pending record so its late resolution cannot play it.
+    const held = new Set([...this.extraOutputs.keys(), ...this.pendingExtras.keys()]);
     for (const deviceId of held) {
       if (!wanted.includes(deviceId)) {
         this.removeExtra(deviceId);
@@ -1776,13 +1776,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * or the device is removed while its sink is being chosen. A removal or a
    * further addition of the same id bumps the device's version, so a stale
    * element is abandoned rather than played or tracked; the id is recorded
-   * as pending so a switch taken while the sink is chosen can see and remove
-   * it.
+   * as pending, under this addition's version, so a switch taken while the
+   * sink is chosen can see and remove it. An addition lifts only its own
+   * record: one a further addition of the same id replaced leaves the newer
+   * one visible until that is through.
    */
   private async chooseExtra(deviceId: string, remote: MediaStream): Promise<HTMLAudioElement | null> {
     const version = (this.outputVersions.get(deviceId) ?? 0) + 1;
     this.outputVersions.set(deviceId, version);
-    this.pendingExtras.add(deviceId);
+    this.pendingExtras.set(deviceId, version);
 
     const element = document.createElement('audio');
     element.srcObject = remote;
@@ -1791,12 +1793,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         await element.setSinkId(deviceId);
       }
     } catch (error) {
-      this.pendingExtras.delete(deviceId);
+      if (this.pendingExtras.get(deviceId) === version) {
+        this.pendingExtras.delete(deviceId);
+      }
       element.srcObject = null;
       throw error;
     }
 
-    this.pendingExtras.delete(deviceId);
+    if (this.pendingExtras.get(deviceId) === version) {
+      this.pendingExtras.delete(deviceId);
+    }
     if (this.outputVersions.get(deviceId) !== version || this.hasEnded()) {
       // Nothing may be left behind: a created element is paused and detached.
       if (typeof element.pause === 'function') {
