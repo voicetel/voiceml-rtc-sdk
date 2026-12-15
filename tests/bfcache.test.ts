@@ -114,6 +114,78 @@ describe('a page that goes into the back/forward cache', () => {
     expect(incoming).toHaveBeenCalledOnce();
   });
 
+  it('waits for the old connection to close before a restore opens another', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    events.length = 0;
+    let release!: () => void;
+    registrar.script.disconnectBarrier = new Promise<void>((resolve) => { release = resolve; });
+
+    hide();
+    show();
+    await tick();
+
+    // The old close has not fired its disconnect event or resolved yet. A
+    // replacement made now would be ended by that delayed event.
+    expect(registrar.connectCount).toBe(1);
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+
+    registrar.script.disconnectBarrier = undefined;
+    release();
+    await tick();
+    await tick(1_000);
+
+    expect(registrar.connectCount).toBe(2);
+    expect(device.state).toBe('registered');
+    expect(events).toEqual(['unregistered', 'registering', 'registered']);
+  });
+
+  it('still handles a genuine drop after the delayed-close restoration', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    let release!: () => void;
+    registrar.script.disconnectBarrier = new Promise<void>((resolve) => { release = resolve; });
+    hide();
+    show();
+    await tick();
+    registrar.script.disconnectBarrier = undefined;
+    release();
+    await tick();
+    await tick(1_000);
+    expect(device.state).toBe('registered');
+    events.length = 0;
+
+    registrar.dropConnection();
+    await tick();
+
+    expect(events).toContain(`error ${ErrorCode.SignalingConnectionClosed}`);
+    expect(events).toContain('unregistered');
+  });
+
+  it('destroy cancels a restore that waits for the old close', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device, events } = open(registrar);
+    await device.register();
+    let release!: () => void;
+    registrar.script.disconnectBarrier = new Promise<void>((resolve) => { release = resolve; });
+    hide();
+    show();
+    await tick();
+    expect(registrar.connectCount).toBe(1);
+
+    device.destroy();
+    registrar.script.disconnectBarrier = undefined;
+    release();
+    await tick();
+    await tick(1_000);
+
+    expect(registrar.connectCount).toBe(1);
+    expect(device.state).toBe('destroyed');
+    expect(events.filter((event) => event.startsWith('error'))).toEqual([]);
+  });
+
   it('goes on trying when the network is not there yet', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const { device, events } = open(registrar);
