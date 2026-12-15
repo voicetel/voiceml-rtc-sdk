@@ -334,7 +334,7 @@ The SDK plays sounds at the moments 's does, and all of them are on from the beg
 
 | Sound | Played | Turn off with |
 | --- | --- | --- |
-| Ringtone | For an incoming call, until it is connected or over. Not during another call | `device.audio.incoming(false)` |
+| Ringtone | For an incoming call, until a call is connected, placed or ignored, or the last one ringing is over. Not during another call | `device.audio.incoming(false)` |
 | Connected | Once, when a call that was placed is connected | `device.audio.outgoing(false)` |
 | Ended | Once, when a call ends. Not when it was cancelled, rejected or ignored | `device.audio.disconnect(false)` |
 | Digits | A short tone for each digit of `sendDigits()` | |
