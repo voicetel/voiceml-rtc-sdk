@@ -86,6 +86,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private analyser: AnalyserNode | null = null;
   private volumeSource: MediaStreamAudioSourceNode | null = null;
   private pollingVolume = false;
+  /** The generation of the volume loop: a pending frame of an older one neither emits nor reschedules. */
+  private volumeGeneration = 0;
 
   /** Made by the Device, where the browser has media devices. */
   constructor(media: MediaDevices, sink: AudioSink, warn?: (message: string) => void) {
@@ -571,8 +573,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
     const buffer = new Uint8Array(this.analyser.frequencyBinCount);
     this.pollingVolume = true;
+    const generation = (this.volumeGeneration += 1);
     const frame = (): void => {
-      if (!this.pollingVolume) {
+      // A stop that ran while this frame was pending — a listener taken off
+      // and put back on within one frame, say — has aged this loop out: a
+      // newer one is scheduled, and this one must neither emit nor
+      // reschedule, or every swap would run one more loop per frame.
+      if (generation !== this.volumeGeneration) {
         return;
       }
       // A once-listener that fired took the last listener with it: the loop
@@ -601,6 +608,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   private stopPollingVolume(): void {
     this.pollingVolume = false;
+    // Age out whichever frame is pending: a listener put back before it
+    // fires starts one new loop, not a second alongside the old.
+    this.volumeGeneration += 1;
     this.volumeSource?.disconnect();
     this.volumeSource = null;
   }

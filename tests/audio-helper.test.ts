@@ -809,6 +809,40 @@ describe('the input volume', () => {
     expect(contexts[0].sources[0].disconnects).toBe(1);
   });
 
+  it('measures once a frame however often the listener is swapped within one', async () => {
+    const { helper } = await makeRig(true, true);
+    const volumes: number[] = [];
+    let current = (volume: number): void => {
+      volumes.push(volume);
+    };
+    helper.on('inputVolume', current);
+    await helper.setInputDevice('headset');
+    await runFrame();
+    expect(volumes).toHaveLength(1);
+
+    // The framework re-render pattern: the last listener taken off and a
+    // fresh one put back, synchronously, while a frame is pending — repeated,
+    // so every swap would add a loop of its own if a stale frame could
+    // resurrect itself.
+    for (let i = 0; i < 3; i += 1) {
+      const previous = current;
+      current = (volume: number): void => {
+        volumes.push(volume);
+      };
+      helper.off('inputVolume', previous);
+      helper.on('inputVolume', current);
+    }
+
+    // Exactly one emission per frame, and exactly one frame asked for: the
+    // loops the swaps left behind are aged out, not run alongside.
+    await runFrame();
+    expect(volumes).toHaveLength(2);
+    expect(scheduled).toHaveLength(1);
+    await runFrame();
+    expect(volumes).toHaveLength(3);
+    expect(scheduled).toHaveLength(1);
+  });
+
   it('stops after a once-listener has fired', async () => {
     const { helper } = await makeRig(true, true);
     const volumes: number[] = [];
