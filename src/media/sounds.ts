@@ -72,6 +72,8 @@ const MAX_DIGIT_MS = 1_000;
 class Sound {
   private devices: readonly string[] = [''];
   private readonly elements = new Map<string, HTMLAudioElement>();
+  /** The latest play requested of each element, so an old completion cannot stop a new one. */
+  private readonly pending = new Map<HTMLAudioElement, symbol>();
   /** Counts what was asked of it, so that a late start knows it was stopped. */
   private turn = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,15 +93,7 @@ class Sound {
     const turn = this.turn;
     const element = this.elementFor('');
     element.muted = true;
-    element.play().then(
-      () => {
-        if (turn === this.turn) {
-          element.pause();
-          element.currentTime = 0;
-        }
-      },
-      () => undefined,
-    );
+    void this.requestPlay(element, turn, true).catch(() => undefined);
   }
 
   /** Plays it from its beginning. */
@@ -115,13 +109,17 @@ class Sound {
       });
     }
     if (this.maxMs !== undefined) {
-      this.timer = setTimeout(() => this.stop(), this.maxMs);
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.stop();
+      }, this.maxMs);
     }
   }
 
   stop(): void {
     this.turn += 1;
     clearTimeout(this.timer);
+    this.timer = undefined;
     for (const [device, element] of this.elements) {
       element.pause();
       element.currentTime = 0;
@@ -144,7 +142,29 @@ class Sound {
     if (turn === this.turn) {
       element.muted = false;
       element.loop = this.loop;
+      await this.requestPlay(element, turn);
+    }
+  }
+
+  /** A stopped request pauses if its play resolves late, unless a newer request owns the element. */
+  private async requestPlay(element: HTMLAudioElement, turn: number, prime = false): Promise<void> {
+    const request = Symbol();
+    this.pending.set(element, request);
+    try {
       await element.play();
+    } catch (error) {
+      if (this.pending.get(element) === request) {
+        this.pending.delete(element);
+      }
+      throw error;
+    }
+    if (this.pending.get(element) !== request) {
+      return;
+    }
+    this.pending.delete(element);
+    if (prime || turn !== this.turn) {
+      element.pause();
+      element.currentTime = 0;
     }
   }
 
@@ -187,7 +207,9 @@ export function sharedAudioContext(): AudioContext | undefined {
 
 const digitName = (digit: string): DigitName => `dtmf${{ '*': 's', '#': 'h' }[digit] ?? digit}` as DigitName;
 
-function playDigitTone(digit: string): void {
+type DigitTone = { stop: () => void };
+
+function playDigitTone(digit: string, active: Set<DigitTone>): void {
   const context = sharedAudioContext();
   if (!context) {
     return;
@@ -198,15 +220,32 @@ function playDigitTone(digit: string): void {
   const gain = context.createGain();
   gain.gain.value = 0.1;
   gain.connect(context.destination);
-  DIGIT_TONES[digitName(digit)].forEach((frequency, index) => {
+  const oscillators: OscillatorNode[] = [];
+  let finished = false;
+
+  const finish = (stop: boolean): void => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    if (stop) {
+      oscillators.forEach((oscillator) => oscillator.stop(context.currentTime));
+    }
+    oscillators.forEach((oscillator) => oscillator.disconnect());
+    gain.disconnect();
+    active.delete(tone);
+  };
+
+  const tone: DigitTone = { stop: () => finish(true) };
+  active.add(tone);
+  DIGIT_TONES[digitName(digit)].forEach((frequency) => {
     const oscillator = context.createOscillator();
     oscillator.frequency.value = frequency;
     oscillator.connect(gain);
     oscillator.start();
+    oscillators.push(oscillator);
     oscillator.stop(context.currentTime + 0.1);
-    if (index === 0) {
-      oscillator.addEventListener('ended', () => gain.disconnect());
-    }
+    oscillator.addEventListener('ended', () => finish(false));
   });
 }
 
@@ -214,8 +253,12 @@ function playDigitTone(digit: string): void {
 export class Sounds {
   private sounds = new Map<SoundName, Sound>();
   private readonly defaultDigits = new Map<DigitName, Sound>();
+  private readonly digitTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** These nodes belong to this device, though their AudioContext is shared. */
+  private readonly digitTones = new Set<DigitTone>();
   private ringtoneDevices: readonly string[] = [];
   private speakers: readonly string[] = [];
+  private destroyed = false;
 
   constructor(
     private readonly warn: Warn,
@@ -227,6 +270,9 @@ export class Sounds {
 
   /** Takes the application's own sounds in place of those there were. */
   use(urls: SoundUrls): void {
+    if (this.destroyed) {
+      return;
+    }
     this.sounds.forEach((sound) => sound.stop());
     this.sounds = new Map();
     this.defaultDigits.forEach((sound) => sound.stop());
@@ -260,8 +306,24 @@ export class Sounds {
     }
   }
 
+  /** Stops every sound and delayed digit, and keeps late events from starting another. */
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.digitTimers.forEach(clearTimeout);
+    this.digitTimers.clear();
+    this.sounds.forEach((sound) => sound.stop());
+    this.defaultDigits.forEach((sound) => sound.stop());
+    this.digitTones.forEach((tone) => tone.stop());
+    this.digitTones.clear();
+  }
+
   play(name: BuiltIn): void {
-    this.sounds.get(name)?.play();
+    if (!this.destroyed) {
+      this.sounds.get(name)?.play();
+    }
   }
 
   stop(name: BuiltIn): void {
@@ -270,6 +332,9 @@ export class Sounds {
 
   /** Plays a tone for each digit, at 's pace. A `w` is a pause. */
   playDigits(digits: string): void {
+    if (this.destroyed) {
+      return;
+    }
     let playedInRun = 0;
     let at = 0;
     for (const digit of digits) {
@@ -281,7 +346,11 @@ export class Sounds {
         if (at === 0) {
           this.playDigit(digit);
         } else {
-          setTimeout(() => this.playDigit(digit), at);
+          const timer = setTimeout(() => {
+            this.digitTimers.delete(timer);
+            this.playDigit(digit);
+          }, at);
+          this.digitTimers.add(timer);
         }
         at += DIGIT_GAP_MS;
         playedInRun += 1;
@@ -290,6 +359,9 @@ export class Sounds {
   }
 
   private playDigit(digit: string): void {
+    if (this.destroyed) {
+      return;
+    }
     const name = digitName(digit);
     const own = this.sounds.get(name);
     if (own) {
@@ -300,7 +372,7 @@ export class Sounds {
       if (this.disableAudioContextSounds) {
         this.playDefaultDigit(name);
       } else {
-        playDigitTone(digit);
+        playDigitTone(digit, this.digitTones);
       }
     } catch (error) {
       this.warn(`A digit could not be played: ${error instanceof Error ? error.message : String(error)}`);
