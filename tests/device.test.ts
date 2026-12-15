@@ -1427,8 +1427,7 @@ describe('the statics', () => {
     expect(Device.SoundName.Dtmf0).toBe('dtmf0');
     expect(Device.SoundName.Dtmf9).toBe('dtmf9');
     expect(Device.SoundName.DtmfS).toBe('dtmfs');
-    expect(Device.SoundName.DtmfP).toBe('dtmfp');
-    expect(Device.SoundName.DtmfW).toBe('dtmfw');
+    expect(Device.SoundName.DtmfH).toBe('dtmfh');
   });
 
   it('names a sound extension, and keeps no audio context of its own', () => {

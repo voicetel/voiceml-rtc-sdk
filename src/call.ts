@@ -29,6 +29,16 @@ function messageContentType(value: unknown = 'application/json'): string {
   return value;
 }
 
+/** What a call has its device play. */
+export interface CallSounds {
+  /** It ended, and was neither cancelled nor declined. */
+  ended(): void;
+  /** It was ignored. */
+  ignored(): void;
+  /** These digits are sent. */
+  digits(digits: string): void;
+}
+
 /**
  * The events a Call raises.
  */
@@ -140,6 +150,7 @@ export class Call extends PublicEmitter<CallEvents> {
     status: CallStatus,
     private onClose?: (call: Call) => void,
     private beforeAccept?: (call: Call) => void,
+    private readonly sounds?: CallSounds,
   ) {
     super();
 
@@ -234,6 +245,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     this.media.ignore();
     this.close();
+    this.sounds?.ignored();
   }
 
   /**
@@ -247,6 +259,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     this.media.disconnect();
     this.close();
+    this.sounds?.ended();
     this.emit('disconnect', this);
   }
 
@@ -279,15 +292,18 @@ export class Call extends PublicEmitter<CallEvents> {
 
   /**
    * Sends digits as DTMF tones: 0 to 9, *, #, and w for a pause of half a
-   * second. A digit outside these throws. The SDK sends tones; it raises
-   * no event for digits that arrive in the audio. A tone that cannot be
-   * sent is reported with `error`.
+   * second. A digit outside these throws. Each is heard here as well, as a
+   * short tone. The SDK raises no event for digits that arrive in the audio.
+   * A tone that cannot be sent is reported with `error`.
    */
   sendDigits(digits: string): void {
     if (/[^0-9*#w]/.test(digits)) {
       throw new InvalidArgumentError('Illegal character passed into sendDigits');
     }
 
+    if (this.statusValue !== 'closed') {
+      this.sounds?.digits(digits);
+    }
     void this.send((media) => media.sendDigits(digits));
   }
 
@@ -457,6 +473,7 @@ export class Call extends PublicEmitter<CallEvents> {
       // A listener of the error may have ended it already.
       if (this.statusValue !== 'closed') {
         this.close();
+        this.sounds?.ended();
         this.emit('disconnect', this);
       }
     };

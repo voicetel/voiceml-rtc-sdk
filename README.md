@@ -310,6 +310,7 @@ These differences are intended. [Approved differences](docs/rtc-parity.md#approv
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
+| A hangup made while the signalling connection is lost is not sent | It is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 
 ### What is absent
@@ -318,16 +319,33 @@ From JavaScript, an option that is not supported is ignored without a warning, e
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection`, `sounds` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `connect()` options | `connectToken` | |
 | `Device` members | `edge`, `home` | |
 | `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId`, `postFeedback()` | |
-| `device.audio` | `addProcessor()`, `disconnect()`, `incoming()`, `localProcessedStream`, `outgoing()`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
+| `device.audio` | `addProcessor()`, `localProcessedStream`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
 
 ### Sounds
 
-**The SDK plays the other party's audio and nothing else.** 's SDK also plays a ringtone for an incoming call, sounds when a call is placed and when it ends, and a tone for each digit. Here those sounds are the application's to play; `device.audio.ringtoneDevices` says where a ringtone belongs, and its `test()` plays a tone on the devices in use, as 's does. For a ringtone, start it on `incoming` and stop it on the call's `accept`, `cancel`, `reject`, or `disconnect`, and after `ignore()`, which raises no event. `Device.SoundName` carries 's sound names, so code that names them compiles, and `Device.audioContext` is `undefined` because there is nothing to play.
+The SDK plays sounds at the moments 's does, and all of them are on from the beginning:
+
+| Sound | Played | Turn off with |
+| --- | --- | --- |
+| Ringtone | For an incoming call, until it is connected or over. Not during another call | `device.audio.incoming(false)` |
+| Connected | Once, when a call that was placed is connected | `device.audio.outgoing(false)` |
+| Ended | Once, when a call ends. Not when it was cancelled, rejected or ignored | `device.audio.disconnect(false)` |
+| Digits | A short tone for each digit of `sendDigits()` | |
+
+**In an application for Android or iOS, turn the ringtone off.** The system rings there, and the two would play at once.
+
+The sounds are not 's recordings. They are made in the SDK, so nothing is loaded from a network. To play your own, give their URLs:
+
+```ts
+const device = new Device(token, { sounds: { incoming: '/sounds/ring.mp3' } });
+```
+
+The ringtone is played on `device.audio.ringtoneDevices` and the others on `speakerDevices`. A browser plays nothing until the user has clicked or typed in the page, so show an incoming call as well. A page with a content security policy needs `media-src data:` for the SDK's own sounds. [Ringing sounds](docs/ringing.md) has the rest.
 
 ### Codecs
 
