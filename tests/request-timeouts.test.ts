@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { ErrorCode } from '../src/errors.js';
+import type { SipTransportOptions } from '../src/sip/sip-transport.js';
 import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
@@ -25,7 +26,11 @@ afterEach(() => {
 
 const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
 
-function makeRig() {
+/** The liveness questions the registrar has been sent. */
+const questions = (registrar: FakeRegistrar): number =>
+  registrar.received.filter((message) => message.method === 'OPTIONS').length;
+
+function makeRig(sipOptions: Partial<SipTransportOptions> = {}) {
   const registrar = new FakeRegistrar(DOMAIN);
   const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'), {
     logLevel: 'silent',
@@ -35,6 +40,7 @@ function makeRig() {
       reconnectJitter: false,
       transportConstructor: registrar.transportConstructor(),
       sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      ...sipOptions,
     },
   });
   devices.push(device);
@@ -121,6 +127,47 @@ describe('a request that is not answered', () => {
     await tick(60_000);
 
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('leaves no timer armed when the device is destroyed mid-INVITE', async () => {
+    const { registrar, device } = makeRig({ keepAliveIntervalMs: 0 });
+    drop(registrar, 'INVITE');
+    await device.connect(TARGET);
+    await tick(5_000);
+
+    // The INVITE deadline is due five seconds from now. destroy() releases
+    // the call, and a released call has nothing left to wait for: after the
+    // destroy nothing may be pending beyond the zero the destroy leaves.
+    device.destroy();
+    await tick();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await tick(60_000);
+    expect(questions(registrar)).toBe(0);
+  });
+
+  it('sends no liveness question for a call the application ended during signalling loss', async () => {
+    const { registrar, device } = makeRig({ keepAliveIntervalMs: 0 });
+    const call = await openCall(device);
+
+    // An in-dialog MESSAGE with no answer arms the ten-second deadline.
+    drop(registrar, 'MESSAGE');
+    call.sendMessage({ content: { a: 1 }, messageType: 'user-defined-message' });
+    await tick();
+
+    // Signalling dies and the application gives the call up: the BYE is
+    // queued, and the call is untracked without a `closed` of its own.
+    registrar.dropConnection();
+    await tick();
+    call.disconnect();
+    await tick();
+    const asked = questions(registrar);
+
+    // The socket reopens within a second and liveness runs again; the
+    // deadline would fire within ten and ask the platform about a call
+    // that is gone.
+    await tick(60_000);
+    expect(questions(registrar)).toBe(asked);
   });
 
   it('REGISTER has the connection checked, and a dead one opened again', async () => {
