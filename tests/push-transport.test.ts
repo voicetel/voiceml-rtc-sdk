@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../src/index.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
@@ -181,6 +182,31 @@ describe('SipTransport push registration', () => {
     registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
     await flush();
     expect(incoming).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a call that goes on here as ended, when the platform says it was answered', async () => {
+    const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    await device.register();
+    const ended = vi.fn();
+    device.on('callEndedPush', ended);
+    let call: Call | undefined;
+    device.on('incoming', (arrived) => (call = arrived));
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await flush();
+    const callId = headerOf(registrar.received.find(({ statusCode }) => statusCode === 180 || statusCode === 100)!, 'call-id')!;
+    call!.accept();
+    await flush();
+    expect(call!.status()).toBe('open');
+
+    const push = { type: 'call_ended', callId, reason: 'answered' };
+    expect(device.handlePushNotification(push)).toMatchObject({ type: 'call_ended' });
+    expect(ended).not.toHaveBeenCalled();
+    expect(call!.status()).toBe('open');
+
+    // One that another device answered is reported.
+    device.handlePushNotification({ ...push, callId: 'another' });
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   it.each(['call_ended', 'decline'])('rejects a pre-INVITE %s notification', async (action) => {

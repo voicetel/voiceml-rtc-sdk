@@ -12,7 +12,9 @@ Use one delivery path per notification.
 - `device.declinePushCall(callId)` rejects a parked invitation when it
   arrives. After `incoming`, use `call.reject()` instead.
 - `callEndedPush` and `wakeTimeout` let the application dismiss pending
-  UI. The timeout is 45 seconds without a corresponding invitation.
+  UI. The timeout is 45 seconds without a corresponding invitation. The
+  platform tells every device it woke when a call is answered. On the one
+  that answered it there is no `callEndedPush`: the `Call` says when it ends.
 
 Let the system ring for the call, and not the page: see
 [Ringing sounds](ringing.md).

@@ -1707,6 +1707,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const call = SipTransportCall.fromInvitation(invitation, this.mediaConfig());
     this.trackCall(call);
+    call.on('open', () => this.pushController?.noteAnswered(invitation.request.callId));
     logCall(this.log, call, invitation, 'incoming');
     this.emit('incoming', call);
   }
