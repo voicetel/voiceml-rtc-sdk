@@ -125,8 +125,8 @@ describe('a page that goes into the back/forward cache', () => {
     registrar.script.connectError = new Error('offline');
     show();
     await tick();
-    expect(device.state).toBe('unregistered');
-    expect(events).toEqual(['unregistered', 'registering', 'unregistered', `error ${ErrorCode.SignalingConnectionError}`]);
+    expect(device.state).toBe('registering');
+    expect(events).toEqual(['unregistered', 'registering', `error ${ErrorCode.SignalingConnectionClosed}`]);
 
     registrar.script.connectError = undefined;
     await tick(1_000);

@@ -50,6 +50,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | --- | --- | --- | --- | --- |
 | `unregistered` | `register()` succeeds | `registering` → `registered` | `registering`, then `registered` | resolves |
 | `unregistered` | `register()` fails | `registering` → `unregistered` | `registering`, then `unregistered`, then `error(err)` | rejects |
+| `unregistered` | `register()` while the connection cannot be opened | `registering` | `registering`, then `error(31005)` for each attempt | waits: resolves or rejects as above once a connection is open, with the backoff of a reconnection in between. `destroy()` and the back/forward cache end it |
 | `registering` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `registered` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `register()` | unchanged | none | rejects `InvalidStateError` |
@@ -59,14 +60,15 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `registered` | `unregister()` fails | unchanged | `error(err)` | rejects |
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early setup succeeds (idle) | unchanged | none before return | resolves `Call` (`OUTGOING`, `connecting`) after initial input, connection and INVITE setup |
-| `unregistered` / `registering` / `registered` | `connect(opts?)` early input / connection / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` early input / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` while the connection cannot be opened | unchanged | `error(31005)` for each attempt | waits, as 's does, and goes on once a connection is open. `destroy()` rejects it |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (counts `tokenWillExpire` anew) | returns; throws `InvalidArgumentError` on non-string. The token in use is only counted anew |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` that cannot be read | unchanged | `error(20101)`, after the method has returned | returns; the token, the identity and the expiry notice stay |
-| `registered` | `updateToken(token)` for another identity | `unregistered` → `registered` | `unregistered`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
+| `registered` | `updateToken(token)` for another identity | `unregistered` → `registering` → `registered` | `unregistered`, `registering`, then `registered` | once the calls in progress are over; `identity` changes with `registered` |
 | `destroyed` | `updateToken(token)` | unchanged | none | throws `InvalidStateError` |
-| `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none (reschedules a pending notice if `tokenRefreshMs` changes) | returns |
+| `unregistered` / `registering` / `registered` | `updateOptions(opts)` | unchanged | none | returns; `tokenRefreshMs` counts from the next connection or token |
 | `destroyed` | `updateOptions(opts)` | unchanged | none | throws `InvalidStateError` |
 | `unregistered` | `destroy()` | `destroyed` | `destroyed`, then all listeners removed | returns |
 | `registering` / `registered` | `destroy()` | `unregistered` → `destroyed` | `unregistered`, `destroyed`, then all listeners removed | rejects pending calls, disconnects active calls |
@@ -75,7 +77,8 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `registering` / `registered` | the page goes into the back/forward cache with no call | `unregistered` | `unregistered` | the connection is closed and stays closed; a `register()` under way rejects, without an `error` event |
 | `unregistered` | the page goes into the back/forward cache with no call | unchanged | none | as above |
 | `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
-| `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | — |
+| `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | after `error(31005)` when the connection broke, and without an `error` when it was closed in good order or fell silent |
+| `unregistered` | the transport registers again by itself: the connection is back, or there is a new token | `registering` → `registered` | `registering`, then `registered` | `registering`, `unregistered`, `error(err)` when it is refused |
 | non-`destroyed` | transport `error(20104)` | unchanged | `error(err)` (no `tokenWillExpire` until `updateToken`) | — |
 | non-`destroyed` | `exp - tokenRefreshMs` reached | unchanged | `tokenWillExpire(device)` (next tick if already in window) | see [The expiry notice](#the-expiry-notice) |
 | non-`destroyed` | transport `incoming` (idle, or `allowIncomingWhileBusy: true`) | unchanged | `incoming(call)` (`INCOMING`, `pending`) | — |
@@ -111,8 +114,10 @@ device busy before media opens and disconnects any previous active call.
 Busy devices ignore new invitations by default so other registrations can answer.
 
 The promise boundary is deliberate: an invalid target, an unreadable token, an
-initial microphone or socket failure, and a failure to create/send the initial
-INVITE reject `connect()` before a public `Call` exists. Once the INVITE is
+initial microphone failure, and a failure to create/send the initial INVITE
+reject `connect()` before a public `Call` exists. A connection that cannot be
+opened does not: `connect()` waits for one, as `register()` does
+(`tests/reconnect-parity.test.ts` runs both beside 's). Once the INVITE is
 sent, ringing, refusal, answer and hangup remain Call events. If an in-process
 registrar answers in the same microtask sequence, the SIP transport holds those
 events until the caller has had its opportunity to attach listeners. Destroying

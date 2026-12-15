@@ -16,10 +16,24 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `updateToken()` with a token that cannot be read raises its `error` after the method has returned, and not from inside it.
 - `codecPreferences` puts codecs first and no longer leaves the others out, as in 's SDK: a call offers every codec the browser has, with Opus first and in-band FEC as before. To offer some codecs alone, name them with the new `sip.codecs`. **`codecPreferences: ['pcmu']` no longer rules Opus out; `sip: { codecs: ['pcmu'] }` does.**
 - An access token that cannot be read is raised as 20101 and no longer as 31204, and one the platform calls expired is always raised as 20104 and no longer sometimes as 31205, as in 's SDK. **Code that checks for `ErrorCode.AccessTokenExpired` or `ErrorCode.AccessTokenInvalid` has to check for `AccessTokenExpiredVoice` or `AccessTokenInvalidVoice`.**
+- The volume is polled from when the remote media arrives, a call's early media included, as in 's SDK, and no longer from when the call opens. The samples still start when it opens.
+- The five seconds before the first warning count from the making of the call, as in 's SDK, so a call that rang for long has its warnings ready at the answer.
+- A signalling connection that is lost is found out and restored as in 's SDK:
+  - A dead connection is found within 15 seconds of the last message, and no longer within 40. The platform is asked after 10 seconds of silence, so an idle device sends three times as many `OPTIONS` as before. `sip.keepAliveIntervalMs` sets the interval.
+  - The first retry comes after 0.1 seconds and no longer after 1, and the longest wait is 20 seconds and no longer 30. `sip.reconnectMinMs` and `sip.reconnectMaxMs` set both.
+  - `error` (31005) comes before `unregistered`, and is raised only for a connection that broke, and not for one that the platform closed in good order or on which it fell silent.
+  - A registration that is restored goes through `registering` before `registered`.
+  - A connection that cannot be opened is 31005, and no longer 53000.
+- `register()` and `connect()` wait for a connection that cannot be opened, as 's do, and go on once the network is back. Each attempt raises `error` (31005) meanwhile. Before, they rejected after the first attempt. What the platform refuses still rejects them.
 - A constant *output* level is no longer warned about publicly, as in 's SDK; only `audio-level-constant-audio-input-level` is raised.
 
 ### Added
 
+- `new Device(token)` needs no domain: it follows from the account the token names. `sip.domain` sets another one.
+- The call's `warning` raises `ice-connectivity-lost` when its ICE connection is lost, without data as in 's SDK, and `warning-cleared` follows when the media recovers.
+- The call's samples carry `localAddress` and `remoteAddress`, the addresses of the ICE pair in use, where the browser reports them.
+- `maxCallSignalingTimeoutMs`, on the `Device` as in 's SDK or in `sip`: for how long a call has its lost connection retried at least once a second.
+- A refused registration with a `Retry-After` is tried again after that time.
 - `maxAverageBitrate`, on the `Device` as in 's SDK or in `sip`: the average bitrate of Opus to ask the other side for at most.
 
 ### Fixed

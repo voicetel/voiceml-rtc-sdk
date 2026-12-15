@@ -455,8 +455,8 @@ describe('Device state machine on the wire', () => {
       expect(events).toEqual([
         'registering',
         'registered',
-        'unregistered',
         `error:${ErrorCode.SignalingConnectionClosed}`,
+        'unregistered',
       ]);
 
       await vi.advanceTimersByTimeAsync(100);
@@ -466,8 +466,9 @@ describe('Device state machine on the wire', () => {
       expect(events).toEqual([
         'registering',
         'registered',
-        'unregistered',
         `error:${ErrorCode.SignalingConnectionClosed}`,
+        'unregistered',
+        'registering',
         'registered',
       ]);
     });
