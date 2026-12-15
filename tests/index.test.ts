@@ -42,6 +42,7 @@ import type {
   LogLevel,
   LogLevelName,
   LogLevelNumber,
+  OutputDeviceCollection,
   PushAdapter,
   TokenClaims,
   Transport,
@@ -265,11 +266,14 @@ export function _compileTimeSurfaceChecks(
   logger: Logger,
   errorCodeMap: ErrorCodeMap,
   pushAdapter: PushAdapter,
+  collection: OutputDeviceCollection,
   _transportEvents: TransportEvents,
   _transportCallEvents: TransportCallEvents,
 ): void {
   const audio: AudioHelper | null = device.audio;
-  void [transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter, audio, _transportEvents, _transportCallEvents];
+  const speakers: OutputDeviceCollection | undefined = audio?.speakerDevices;
+  audio?.on('inputVolume', (volume: number) => void volume);
+  void [transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter, audio, speakers, collection, _transportEvents, _transportCallEvents];
 
   // @ts-expect-error misspelt Device event name must not compile
   device.on('notAnEvent', () => undefined);
