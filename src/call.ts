@@ -448,7 +448,9 @@ export class Call extends PublicEmitter<CallEvents> {
   // The far side ended the call. A call that was cancelled was never
   // answered here, so it is not disconnected: `cancel` alone is raised. A
   // call that was answered is disconnected, after the error that ended it
-  // when there was one.
+  // when there was one — except the media failing here for good, marked as
+  // such or known by its code, which disconnects first and tells after, as
+  // 's MEDIA_DISCONNECT_ERROR does.
   private onRemoteEnd(end: TransportCallEnd): void {
     if (this.statusValue === 'closed') {
       return;
@@ -461,7 +463,7 @@ export class Call extends PublicEmitter<CallEvents> {
       return;
     }
 
-    this.fail(end.error, isMediaFailure(end.error));
+    this.fail(end.error, end.localMediaFailure === true || isMediaFailure(end.error));
   }
 
   // Ends the call, for a reason when there is one, which is told before the
