@@ -1493,7 +1493,7 @@ describe('the options  takes', () => {
     expect(debug).not.toHaveBeenCalledWith(expect.stringContaining('Application'));
   });
 
-  it('accepts disableAudioContextSounds; the SDK plays no sounds either way', () => {
+  it('accepts disableAudioContextSounds as a sound playback option', () => {
     const { device } = makeDevice({ disableAudioContextSounds: true });
 
     expect(device.state).toBe('unregistered');
