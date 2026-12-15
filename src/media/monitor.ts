@@ -176,6 +176,16 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.inputSeconds = [];
   }
 
+  /**
+   * Whether a warning is raised right now and not cleared yet. The name is
+   * the public one, as `warning` carries it. 's Call asks its monitor
+   * the same question (`hasActiveWarning`) to tell a disconnected ICE
+   * connectivity that has lost its media from one that has not.
+   */
+  hasActiveWarning(name: string): boolean {
+    return this.raised.has(name);
+  }
+
   /** Stops measuring, and forgets what was measured. */
   stop(): void {
     clearInterval(this.sampleTimer);
