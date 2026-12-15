@@ -314,8 +314,9 @@ describe('ICE restart', () => {
     expect(call.status()).toBe('reconnecting');
     await vi.advanceTimersByTimeAsync(30_000);
     expect(call.status()).toBe('closed');
-    // 31003 is no media failure, so the error is told before the end.
-    expect(events).toEqual(['reconnecting', `error:${ErrorCode.ConnectionTimeout}`, 'disconnect']);
+    // The budget ran out on this side: a local media failure, marked as one,
+    // so the call disconnects before the error is told, as 's does.
+    expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.ConnectionTimeout}`]);
   });
 
   it('is asked for by that offer alone, and not by the next one', async () => {
