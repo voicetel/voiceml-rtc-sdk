@@ -87,8 +87,13 @@ export interface CallEvents {
    * does not.
    */
   warning: (warningName: string, warningData?: WarningData | undefined) => void;
-  /** A quality measure is back within its threshold, or the ICE connectivity is back. */
-  'warning-cleared': (warningName: string) => void;
+  /**
+   * A quality measure is back within its threshold, or the ICE connectivity
+   * is back. The clearing of a quality warning carries `null` as its second
+   * argument, as 's does; the clearing of a lost connectivity carries
+   * none, as 's carries none.
+   */
+  'warning-cleared': (warningName: string, warningData?: WarningData | null) => void;
 }
 
 // The statuses a call can be ended from. A pending call is declined or
@@ -171,8 +176,12 @@ export class Call extends PublicEmitter<CallEvents> {
     media.on('reconnected', () => this.onReconnected());
     media.on('sample', (sample) => this.onSample(sample));
     media.on('volume', (inputVolume, outputVolume) => this.relay('volume', inputVolume, outputVolume));
-    media.on('warning', (name, data) => this.relay('warning', name, data));
-    media.on('warningCleared', (name) => this.relay('warning-cleared', name));
+    // The arguments pass through exactly as the transport raised them:
+    // 's shapes are in them — (name, data) for a quality warning,
+    // (name, null) for its clearing, and (name) alone for the lost ICE
+    // connectivity and its clearing.
+    media.on('warning', (...args) => this.relay('warning', ...args));
+    media.on('warningCleared', (...args) => this.relay('warning-cleared', ...args));
     media.on('audio', (audio) => this.relay('audio', audio));
     media.on('messageReceived', (message) => this.relay('messageReceived', message));
   }

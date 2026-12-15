@@ -767,11 +767,13 @@ describe('the media and its quality', () => {
     const data = { name: 'mos', values: [2, 2], samples: [], threshold: { name: 'min' as const, value: 3 } };
 
     media.emit('warning', 'low-mos', data);
-    media.emit('warningCleared', 'low-mos');
+    // As sip-call relays its monitor: the clearing of a quality warning
+    // carries null, the second argument 's listeners get.
+    media.emit('warningCleared', 'low-mos', null);
 
     expect(events).toEqual(['warning', 'warning-cleared']);
     expect(args('warning')).toEqual(['low-mos', data]);
-    expect(args('warning-cleared')).toEqual(['low-mos']);
+    expect(args('warning-cleared')).toEqual(['low-mos', null]);
   });
 
   it('passes the audio element on when it is created', () => {
