@@ -246,7 +246,7 @@ describe('a preflight test', () => {
 
     expect(test.testStatus).toBe('failed');
     expect(failures.length).toBe(1);
-    expect(failures[0].code).toBe(31005);
+    expect(failures[0].code).toBe(53000);
     expect(failures[0].message).toContain('WebSocket Connection Timeout');
   });
 
@@ -263,6 +263,42 @@ describe('a preflight test', () => {
     expect(failures.length).toBe(1);
   });
 
+  it('fails a token that is not a string on a later tick instead of throwing, as ’s does', async () => {
+    const { factory } = fakeDeviceFactory();
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(null as unknown as string, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+
+    // Returned in connecting, so that the consumer can capture the event.
+    expect(test.testStatus).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.testStatus).toBe('failed');
+    expect(failures.length).toBe(1);
+    expect(failures[0].name).toBe('InvalidArgumentError');
+    expect(failures[0].code).toBeUndefined();
+    expect(failures[0].message).toBe('Parameter "token" must be of type "string".');
+  });
+
+  it('ends when the device is destroyed from inside the handler of its own error and its registration never settles', async () => {
+    // What a network that is down does: the socket fails, the test destroys
+    // the device from the error’s handler, and nothing settles the registration.
+    const { factory, transport, token } = fakeDeviceFactory();
+    transport.holdRegistration();
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory, signalingTimeoutMs: 5_000 });
+    test.on('failed', error => failures.push(error));
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(test.testStatus).toBe('connecting');
+    transport.refuse(31005, 'WebSocket closed wss:// signaling (code: 1006)');
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(test.testStatus).toBe('failed');
+    expect(failures.length).toBe(1);
+    expect(failures[0].code).toBe(31005);
+    expect(failures[0].message).toContain('WebSocket closed wss:// signaling (code: 1006)');
+  });
+
   it('stops through the failed path with a CallCancelledError, before and after connected', async () => {
     const { factory, token } = fakeDeviceFactory();
     const failures: VoiceMLError[] = [];
@@ -273,6 +309,7 @@ describe('a preflight test', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(failures.length).toBe(1);
     expect(failures[0].code).toBe(31008);
+    expect(failures[0].message).toBe('CallCancelledError (31008): Unable to answer because the call has ended.');
     expect(test.testStatus).toBe('failed');
 
     // After connected, the same: a fresh device, so a fresh call.

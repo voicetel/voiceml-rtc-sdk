@@ -291,7 +291,7 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     code: 31008,
     name: 'CallCancelledError',
     description: 'The call was cancelled.',
-    explanation: ' raises this of a call stopped before it ran its course, as a preflight test stopped with stop() is.',
+    explanation: 'Unable to answer because the call has ended.',
     causes: [
       'The incoming call was cancelled because it was not answered in time or it was accepted/rejected by another application instance registered with the same identity.',
       'A preflight test was stopped with stop().',
