@@ -20,6 +20,7 @@ const TWILIO_NAMES: Record<number, string> = {
   31002: 'ConnectionDeclinedError',
   31003: 'ConnectionTimeoutError',
   31005: 'ConnectionError',
+  31008: 'CallCancelledError',
   31009: 'TransportError',
   31100: 'MalformedRequestError',
   31101: 'MissingParameterArrayError',

@@ -36,6 +36,7 @@ export const ErrorCode = {
   ConnectionDeclined: 31002,
   ConnectionTimeout: 31003,
   SignalingConnectionClosed: 31005,
+  CallCancelled: 31008,
   TransportError: 31009,
   MalformedRequest: 31100,
   MissingParameterArray: 31101,
@@ -285,6 +286,17 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     explanation: `${SIGNALLING} Raised when it cannot be opened, or is not answered, in time.`,
     causes: ['The network is down or blocks the connection.', 'A proxy or a firewall closes secure WebSockets.'],
     solutions: SIGNALLING_SOLUTIONS,
+  },
+  [ErrorCode.CallCancelled]: {
+    code: 31008,
+    name: 'CallCancelledError',
+    description: 'The call was cancelled.',
+    explanation: ' raises this of a call stopped before it ran its course, as a preflight test stopped with stop() is.',
+    causes: [
+      'The incoming call was cancelled because it was not answered in time or it was accepted/rejected by another application instance registered with the same identity.',
+      'A preflight test was stopped with stop().',
+    ],
+    solutions: ['Register another instance of the same identity if the call is to be taken there.', 'Let a preflight test run to its end, or stop it and read the failed event.'],
   },
   [ErrorCode.SignalingConnectionDisconnected]: {
     code: 53001,
