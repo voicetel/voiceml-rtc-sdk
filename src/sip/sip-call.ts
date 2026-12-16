@@ -461,6 +461,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private iceGatheringFailed = false;
   private trackedPc: RTCPeerConnection | undefined;
   private onIceStateChange: (() => void) | undefined;
+  private onPeerStateChange: (() => void) | undefined;
   private onGatheringChange: (() => void) | undefined;
   private onCandidate: ((event?: RTCPeerConnectionIceEvent) => void) | undefined;
   private onRemoteTrack: (() => void) | undefined;
@@ -1592,14 +1593,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.onRemoteTrack = () => this.wireMediaHandlers();
       pc.addEventListener('track', this.onRemoteTrack);
       //  feeds both of the browser's inputs — connectionState and
-      // iceConnectionState — through one deduplicated path, and so does
-      // this: one closure, two events.
-      this.onIceStateChange = () => {
-        this.onMediaState(String(pc.iceConnectionState));
-        this.onMediaState(String(pc.connectionState));
-      };
+      // iceConnectionState — through one deduplicated path, each with the
+      // state its event is about. Chromium changes one after the other, so
+      // the other one can still be the old state, and not a new change.
+      this.onIceStateChange = () => this.onMediaState(String(pc.iceConnectionState));
+      this.onPeerStateChange = () => this.onMediaState(String(pc.connectionState));
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
-      pc.addEventListener('connectionstatechange', this.onIceStateChange);
+      pc.addEventListener('connectionstatechange', this.onPeerStateChange);
       // 's gathering timeout and its no-candidates check, which end
       // an ICE cycle the way a failure does.
       this.onGatheringChange = () => this.onGatheringStateChange(pc);
@@ -1662,7 +1662,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (pc && typeof pc.removeEventListener === 'function') {
       if (this.onIceStateChange) {
         pc.removeEventListener('iceconnectionstatechange', this.onIceStateChange);
-        pc.removeEventListener('connectionstatechange', this.onIceStateChange);
+      }
+      if (this.onPeerStateChange) {
+        pc.removeEventListener('connectionstatechange', this.onPeerStateChange);
       }
       if (this.onGatheringChange) {
         pc.removeEventListener('icegatheringstatechange', this.onGatheringChange);
@@ -1679,6 +1681,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.iceGatheringFailed = false;
     this.trackedPc = undefined;
     this.onIceStateChange = undefined;
+    this.onPeerStateChange = undefined;
     this.onGatheringChange = undefined;
     this.onCandidate = undefined;
     this.onRemoteTrack = undefined;
@@ -2021,6 +2024,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.emit('open');
       this.startMonitor();
       this.onIceStateChange?.();
+      this.onPeerStateChange?.();
       // A gathering failure before the answer has waited for a dialog. The
       // connection-state replay above may already have cleared it or started
       // the restart that carries its recovery; never start a second one.
