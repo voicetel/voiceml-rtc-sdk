@@ -441,6 +441,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly retired = new WeakMap<UserAgent, SipCredentials>();
   /** User agents given up for another identity, still reconnecting to flush their dialog terminations. */
   private readonly retiring = new Set<UserAgent>();
+  /** Ends each agent that is being retired, ahead of its time. */
+  private readonly retirements = new Set<() => void>();
   /** The dialog terminations (BYE/CANCEL/486) a retiring user agent still owes, per agent. */
   private readonly retiringTerminations = new Map<UserAgent, Array<{ send: () => void; until: number }>>();
   private sip: SipModule | undefined;
@@ -478,6 +480,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  private registeredAt = 0;
+  private keepTimer: ReturnType<typeof setTimeout> | undefined;
+  private settleUnregister: (() => void) | undefined;
   /** `registering` was raised, and what came of it was not yet. */
   private restoring = false;
   /** The page is in the back/forward cache: no connection is opened. */
@@ -490,7 +495,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDelayMs: number;
   /** The wait the platform asked for with its last refusal. */
-  private retryAfterMs: number | undefined;
+  /** When the registrar asked to be left alone until. It holds back the REGISTER alone. */
+  private registerNotBefore = 0;
+  /** Whether the reconnect that is due waits for that, and nothing else needs the socket. */
+  private waitsToRegister = false;
   /** When the connection was lost that is not back yet. */
   private lostAt: number | undefined;
   private onWindowOnline: (() => void) | undefined;
@@ -844,11 +852,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.retiring.add(ua);
-    setTimeout(() => {
+    const end = (): void => {
+      clearTimeout(timer);
+      this.retirements.delete(end);
       this.retiring.delete(ua);
       this.retiringTerminations.delete(ua);
       void this.shutDown(ua, reg, contact);
-    }, UNSENT_LIFETIME_MS);
+    };
+    const timer = setTimeout(end, UNSENT_LIFETIME_MS);
+    this.retirements.add(end);
+  }
+
+  private endRetirements(): void {
+    for (const end of [...this.retirements]) {
+      end();
+    }
   }
 
   // Whether any call is tied to the present identity: those defer a change of
@@ -981,6 +999,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   async unregister(): Promise<void> {
     this.wantRegistered = false;
+    clearTimeout(this.keepTimer);
     this.bridgeClaims.discardPending();
     this.bridgeRegisterer = undefined;
     this.reregisterQueued = false;
@@ -1004,6 +1023,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     clearRegistererAuthHeaders(reg);
     contact?.offer();
     await new Promise<void>((resolve, reject) => {
+      this.settleUnregister = resolve;
       void reg
         .unregister({
           requestDelegate: {
@@ -1019,6 +1039,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
             },
             onReject: (response) => {
               clearRegistererAuthHeaders(reg);
+              this.keepRegistration(reg);
               reject(
                 mapSipResponseError(
                   response.message.statusCode ?? 500,
@@ -1032,7 +1053,26 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         .catch((error: unknown) => {
           reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
         });
+    }).finally(() => {
+      this.settleUnregister = undefined;
     });
+  }
+
+  // A refused unregister() leaves the device registered, and has to keep it
+  // so: sip.js refreshes no more after it. The registration is refreshed at
+  // half of the time it has left, and restored like any other when it is lost.
+  private keepRegistration(reg: Registerer): void {
+    if (this.destroyed || !this.registered || reg !== this.registerer) {
+      return;
+    }
+
+    this.wantRegistered = true;
+    const left = this.registeredAt + this.registerExpires * 1_000 - Date.now();
+    this.keepTimer = setTimeout(() => {
+      if (this.wantRegistered && this.registered && this.userAgent?.isConnected()) {
+        this.reregister();
+      }
+    }, Math.max(0, left / 2));
   }
 
   async connect(params: Record<string, string>, options?: AcceptOptions): Promise<SipTransportCall> {
@@ -1331,8 +1371,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
     this.calls.clear();
     this.unsent = [];
+    this.endRetirements();
     this.waitingToken = undefined;
     this.wantRegistered = false;
+    clearTimeout(this.keepTimer);
     this.registered = false;
     this.liveness.stop();
     this.clearReconnectTimer();
@@ -1399,6 +1441,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.clearReconnectTimer();
+    this.registerNotBefore = 0;
     this.reconnectDelayMs = this.reconnectMinMs;
     void this.attemptReconnect();
   }
@@ -1908,6 +1951,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
+        clearTimeout(this.keepTimer);
         this.restoring = false;
         this.log.debug(`Registered${wasRegistered ? ' again' : ''}`);
         resolve();
@@ -1958,6 +2002,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       // The refresh sip.js sends by itself may be under way.
       const ready = isWaiting(reg) ? settled(reg) : undefined;
       const send = (): Promise<unknown> => {
+        // It can have waited for another one's answer, and the transport be
+        // over since: a REGISTER now would undo the un-REGISTER.
+        if (done || this.destroyed) {
+          return Promise.resolve();
+        }
         const credential = this.token;
         const discoveryGeneration = this.events.currentGeneration;
         this.registrationPolicy.check(credential);
@@ -1994,7 +2043,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 response.message.reasonPhrase,
                 response.message.getHeader('X-Twilio-Error'),
               );
-              this.retryAfterMs = retryAfter(response.message.getHeader('Retry-After'));
+              this.registerNotBefore = Date.now() + (retryAfter(response.message.getHeader('Retry-After')) ?? 0);
               if (credential === this.token) {
                 err = this.registrationPolicy.rejected(status, err, credential);
                 if (this.registrationPolicy.paused) this.clearReconnectTimer();
@@ -2021,6 +2070,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
     requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request', 'clearTimers']);
+
+    // Each answer that leaves it registered, to the refreshes of sip.js too.
+    waitingChange(reg).addListener(() => {
+      if (!isWaiting(reg) && reg.state === sip.RegistererState.Registered) {
+        this.registeredAt = Date.now();
+      }
+    });
 
     // sip.js refreshes the registration by itself and tells nobody when the
     // registrar refuses. Its state does: a registration that ends without
@@ -2100,6 +2156,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.callsLoseSignalling();
     this.registrationEnded();
+    // The device is unregistered with its socket, which is what unregister()
+    // waits for, as 's does. sip.js would say so after 32 seconds.
+    this.settleUnregister?.();
     this.scheduleReconnect();
   }
 
@@ -2154,15 +2213,33 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return this.connectionWaiters.length > 0;
     }
 
-    return this.canRegister() || (!this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0));
+    return this.canRegister() || this.lacksSocket();
+  }
+
+  /** Whether a call or a caller waits for a socket, whatever becomes of the registration. */
+  private lacksSocket(): boolean {
+    if (!this.userAgent) {
+      return this.connectionWaiters.length > 0;
+    }
+
+    return !this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0);
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer !== undefined || !this.needsSocket()) {
+    if (!this.needsSocket()) {
       return;
     }
+    const urgent = this.lacksSocket();
+    if (this.reconnectTimer !== undefined) {
+      if (!urgent || !this.waitsToRegister) {
+        return;
+      }
+      this.clearReconnectTimer();
+    }
 
-    const delay = this.nextDelay();
+    const held = this.registerNotBefore - Date.now();
+    this.waitsToRegister = !urgent && held > 0;
+    const delay = this.waitsToRegister ? held : this.nextDelay();
     this.log.debug(`Reconnecting in ${delay} ms`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
@@ -2170,14 +2247,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }, delay);
   }
 
-  // The platform says itself when to come back, or the backoff does.
   private nextDelay(): number {
-    const asked = this.retryAfterMs;
-    if (asked !== undefined) {
-      this.retryAfterMs = undefined;
-      return asked;
-    }
-
     const callWaits = this.calls.size > 0 && Date.now() - (this.lostAt ?? Date.now()) < this.maxCallSignalingTimeoutMs;
     const longest = callWaits ? Math.min(CALL_RECONNECT_MAX_MS, this.reconnectMaxMs) : this.reconnectMaxMs;
     const usual = this.reconnectDelayMs;
@@ -2203,7 +2273,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       await this.ensureConnected();
       // A register() that waited for this sends its own.
       if (!this.destroyed && this.canRegister() && this.patientRegisters === 0) {
-        await this.restoreRegistration();
+        if (this.registerNotBefore > Date.now()) {
+          this.reconnectDelayMs = this.reconnectMinMs;
+          this.scheduleReconnect();
+        } else {
+          await this.restoreRegistration();
+        }
       } else {
         this.reconnectDelayMs = this.reconnectMinMs;
       }
