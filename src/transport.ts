@@ -290,6 +290,15 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   getRemoteStream(): MediaStream | undefined;
 
   /**
+   * The reconnect credential the platform delivered with this call, or
+   * minted at its answer: what Call's connectToken carries. An extension
+   * 's media contract does not have (its chunderw protocol carried the
+   * token in the answer frame itself; ours rides the X-VoiceML-Reconnect
+   * reply header, #160).
+   */
+  readonly reconnectToken?: string | undefined;
+
+  /**
    * The call's peer connection, where the transport has one. A preflight
    * test reads the ICE statistics of the call through it.
    */
