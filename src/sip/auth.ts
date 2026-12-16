@@ -1,6 +1,6 @@
 // Access-token SIP digest authentication and SIP error mapping.
 //
-// Platform design (platform task 485): the VoiceML access token itself is
+// By the platform's design the VoiceML access token itself is
 // the SIP digest password. The client registers with username="<identity>",
 // the token as the digest password, and the token appended to the
 // Authorization header as an extra digest parameter (`token="<JWT>"`).

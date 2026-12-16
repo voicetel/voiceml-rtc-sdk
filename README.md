@@ -192,12 +192,12 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
-| `20101` | `AccessTokenInvalidVoice` | The access token cannot be read, or the platform could not validate it |
+| `20101` | `AccessTokenInvalidVoice` | The access token cannot be read or grants no identity, or the platform could not validate it |
 | `20104` | `AccessTokenExpiredVoice` | The access token has expired. Registration stops until `updateToken()` |
-| `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know |
+| `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know. Also the first of the two errors of a connection that cannot be opened, as in 's SDK |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`), the media connection was interrupted in a browser that cannot show an ICE restart finish, or the 30 seconds' ICE retry budget ran out |
-| `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened |
+| `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened: `31000` comes just before it then |
 | `31008` | `CallCancelled` | The call was cancelled: not answered in time, taken by another instance of the same identity, or a preflight test stopped with `stop()` |
 | `31009` | `TransportError` | No transport to send on: it was destroyed, or the push adapter failed |
 | `31100` | `MalformedRequest` | The `To` of a call cannot be made into a SIP address |
@@ -209,7 +209,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
 | `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`, `503`), or a request had no answer in 10 seconds |
 | `53001` | `SignalingConnectionDisconnected` | Given with a call's `reconnecting`: its signalling connection was lost, or could not be reopened. The audio goes on meanwhile |
-| `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
+| `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key; 's SDK only logs it) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
 
@@ -264,7 +264,7 @@ The promise boundaries match 's: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
 `connect()` rejects an initial input or INVITE setup failure before
 returning a Call. Neither `register()` nor `connect()` gives up on a connection
-that cannot be opened: each attempt raises `error` (31005), and they go on
+that cannot be opened: each attempt raises `error` twice (31000 and 31005), and they go on
 once the network is back. After it resolves, later call failures use the Call `error`
 and `disconnect` events, so both promise handling and event handling belong in
 the migrated code.
@@ -306,7 +306,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 
 ### What differs
 
-These differences are intended. [Approved differences](docs/rtc-parity.md#approved-differences) gives the reasons for those that a migration is most likely to meet.
+These are the differences a migration is most likely to meet. **[Differences from 's Voice SDK](docs/-differences.md) is the whole list, with the reason for each and what to check.**
 
 |  | This SDK |
 | --- | --- |
@@ -319,7 +319,7 @@ These differences are intended. [Approved differences](docs/rtc-parity.md#approv
 
 ### What is absent
 
-From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [Approved differences](docs/rtc-parity.md#approved-differences).
+From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [What is absent](docs/-differences.md#what-is-absent).
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
@@ -418,12 +418,13 @@ npm run demo
 
 - `npm run build` writes ESM to `dist/esm` with its declarations in `dist/types`, and CommonJS with its declarations to `dist/cjs`. The source maps contain the source.
 - `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also loads the built package with native ESM `import` and CommonJS `require`, and compiles TypeScript projects of each kind against the packed tarball. `npm run check:exports` checks the same resolution with `@arethetypeswrong/cli`.
-- Set `VOICEML_SERVER_DIR` to a trusted VoiceML checkout to run [Voice contract tests](docs/voice-parity.md) automatically after `npm test`. `npm run test:voice -- --twilio` also compares selected live  responses with the recorded goldens.
+- Set `VOICEML_SERVER_DIR` to a trusted checkout of the VoiceML server to run [Voice contract tests](docs/voice-parity.md) automatically after `npm test`. `npm run test:voice -- --twilio` also compares selected live  responses with the recorded goldens.
 - `npm run test:rtc` runs [browser SDK comparisons](docs/rtc-parity.md) against the captured  Voice SDK reference. Install Chromium first with `npx playwright-core install chromium`. Live comparisons require explicit flags.
 - `npm run demo` builds the package and serves a demo page at `http://localhost:8080/demo/` (override the port with `PORT`) that registers a device and places or takes calls.
 
 ## 📖 API Documentation
 
+- **Differences from 's SDK:** [docs/-differences.md](docs/-differences.md)
 - **State machines:** [docs/state-machines.md](docs/state-machines.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)

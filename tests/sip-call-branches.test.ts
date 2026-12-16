@@ -196,8 +196,8 @@ describe('SipTransportCall uncovered branches', () => {
 
   // Approved difference (#168, owner decision 2026-12-16):  delivers DTMF
   // and messages during ringback; this SDK refuses both until the dialog is
-  // Established. The platform delivers no digits before the answer yet
-  // (platform task 584), and sip.js 0.21.2 refuses an in-dialog MESSAGE on an
+  // Established. The platform delivers no digits before the answer yet,
+  // and sip.js 0.21.2 refuses an in-dialog MESSAGE on an
   // early dialog (SessionDialog.message throws "Dialog not confirmed") and does
   // not retain the early dialog of a plain 180, so neither send can reach the
   // wire while ringing without working around sip.js internals. The refusal is

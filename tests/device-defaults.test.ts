@@ -109,7 +109,7 @@ describe('the codecPreferences Device option', () => {
 
 describe('the client domain the token names', () => {
   // The account of the shared test token: AC plus 32 hex digits. The alias
-  // is its lower-case spelling under the managed suffix (platform task 502).
+  // is its lower-case spelling under the managed suffix.
   const ALIAS = 'ac11111111111111111111111111111111.vml.voice.tel';
 
   it('is the account SID of the token, lower case, under the suffix', () => {
