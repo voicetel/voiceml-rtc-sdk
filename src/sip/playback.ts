@@ -13,17 +13,18 @@ export class PlaybackError extends VoiceMLError {
   }
 }
 
-/**
- * How long an element that is refused has to start by itself, once there is
- * audio. Safari refuses `play()` on a page without a gesture, and still
- * starts the element when the page has the microphone and the far side's
- * audio arrives, which can be long after the refusal. It does so for an
- * element without `autoplay` too.
- */
-const START_GRACE_MS = 2_000;
-const HAVE_CURRENT_DATA = 2;
+const needsGesture = (error: unknown): boolean => (error as Error | null)?.name === 'NotAllowedError';
 
-/** Retry blocked audio once, inside the gesture so user activation is still valid. */
+/**
+ * Plays the audio on the given speaker. What the browser refuses for want of
+ * a user gesture is tried again once, inside the next one, while the user
+ * activation is still valid:
+ *
+ * - Playing. It is reported, because nothing is heard until then.
+ * - Choosing the speaker, which Safari refuses on a page nobody has clicked.
+ *   The audio plays on the default one meanwhile, so it is reported only when
+ *   the second try fails too.
+ */
 export function startPlayback(
   audio: HTMLAudioElement,
   deviceId: string,
@@ -32,18 +33,14 @@ export function startPlayback(
   const controller = new AbortController();
   const { signal } = controller;
 
-  function reportUnlessStarted(error: PlaybackError): void {
-    const wait = (): void => {
-      const timer = setTimeout(() => {
-        if (audio.paused !== false) report(error);
-      }, START_GRACE_MS);
-      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  function onGesture(action: () => void): void {
+    const run = (): void => {
+      document.removeEventListener('click', run);
+      document.removeEventListener('keydown', run);
+      action();
     };
-    if (audio.readyState < HAVE_CURRENT_DATA) {
-      audio.addEventListener('loadeddata', wait, { once: true, signal });
-    } else {
-      wait();
-    }
+    document.addEventListener('click', run, { signal });
+    document.addEventListener('keydown', run, { signal });
   }
 
   async function play(retry: boolean): Promise<void> {
@@ -51,30 +48,34 @@ export function startPlayback(
       await audio.play?.();
     } catch (error) {
       if (signal.aborted) return;
-      const failure = new PlaybackError('Could not play remote audio.', error);
-      if (retry && (error as Error | null)?.name === 'NotAllowedError') {
-        const resume = (): void => {
-          document.removeEventListener('click', resume);
-          document.removeEventListener('keydown', resume);
+      if (retry && needsGesture(error)) {
+        onGesture(() => {
           if (audio.paused !== false) void play(false);
-        };
-        document.addEventListener('click', resume, { signal });
-        document.addEventListener('keydown', resume, { signal });
-        reportUnlessStarted(failure);
+        });
+      }
+      report(new PlaybackError('Could not play remote audio.', error));
+    }
+  }
+
+  async function choose(retry: boolean): Promise<void> {
+    const before = audio.sinkId;
+    try {
+      await audio.setSinkId(deviceId);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (retry && needsGesture(error)) {
+        onGesture(() => {
+          // Another speaker may have been chosen since.
+          if (audio.sinkId === before) void choose(false);
+        });
         return;
       }
-      report(failure);
+      report(new PlaybackError('Could not select the audio output.', error));
     }
   }
 
   async function start(): Promise<void> {
-    if (deviceId && typeof audio.setSinkId === 'function') {
-      try {
-        await audio.setSinkId(deviceId);
-      } catch (error) {
-        if (!signal.aborted) report(new PlaybackError('Could not select the audio output.', error));
-      }
-    }
+    if (deviceId && typeof audio.setSinkId === 'function') await choose(true);
     if (!signal.aborted) await play(true);
   }
 

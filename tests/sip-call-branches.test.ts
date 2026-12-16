@@ -244,9 +244,7 @@ describe('SipTransportCall uncovered branches', () => {
     const errors: VoiceMLError[] = [];
     call.on('error', (error) => errors.push(error));
     await waitForOpen(call);
-    // Safari starts such an element by itself, so it is given time to.
-    expect(errors).toEqual([]);
-    await vi.waitFor(() => expect(errors).toMatchObject([{ name: 'PlaybackError', originalError: blocked }]), { timeout: 3_000 });
+    expect(errors).toMatchObject([{ name: 'PlaybackError', originalError: blocked }]);
     if (ended) call.disconnect();
     page.dispatchEvent(new Event('click'));
     page.dispatchEvent(new Event('keydown'));

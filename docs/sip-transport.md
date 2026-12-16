@@ -68,9 +68,10 @@ pass or failure for each step. Omit tokens, phone numbers and raw logs.
 4. Reverse the call and accept in Safari. Check playback with the site's
    default autoplay policy. A `PlaybackError` on the call is nonfatal.
    When `play()` is refused with `NotAllowedError`, the SDK retries once
-   on the next click or keydown. The error is raised when the audio is
-   still not playing two seconds after it arrived: Safari refuses on a page
-   without a click, and then starts it by itself. Verify audible recovery, not just packets.
+   on the next click or keydown. Safari plays without a gesture
+   once the page has the microphone, and refuses to choose a speaker: the
+   call is then heard on the default one, and moves to the chosen one on the
+   next click or keydown. Verify audible recovery, not just packets.
 5. Background and restore Safari during a call. Record any interruption,
    recovery time and call state. After hangup, sleep and wake the device,
    then verify that a fresh incoming browser call reaches Safari.
