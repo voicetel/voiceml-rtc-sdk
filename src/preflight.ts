@@ -165,7 +165,8 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   static readonly Status = PreflightTestStatus;
   static readonly CallQuality = PreflightCallQuality;
 
-  private readonly device: Device;
+  /** The device, unless making it was refused: a token that is not a string leaves none. */
+  private readonly device?: Device;
   private readonly options: Required<Pick<PreflightTestOptions, 'signalingTimeoutMs' | 'fakeMicInput'>> &
     PreflightTestOptions;
   private readonly samples: PreflightSample[] = [];
@@ -214,7 +215,17 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (this.options.iceServers) deviceOptions.sip = { ...deviceOptions.sip, iceServers: this.options.iceServers };
 
     const factory = this.options.deviceFactory ?? ((value: string, opts: DeviceOptions) => new DefaultDevice(value, opts));
-    this.device = factory(token, deviceOptions);
+    let made: Device;
+    try {
+      made = factory(token, deviceOptions);
+    } catch (error) {
+      //  returns the test and raises `failed` on a later tick, so that the
+      // consumer can capture the event: its _initDevice catches on purpose.
+      const refusal = error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error));
+      setTimeout(() => this.finishFailed(refusal), 0);
+      return;
+    }
+    this.device = made;
 
     this.device.on('error', error => this.onDeviceError(error));
     this.device.on('registered', () => void this.onRegistered());
@@ -224,7 +235,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       // The registration is given up on: its settling no longer gates the
       // verdict, which a gated transport would hold back forever.
       this.registerSettled = true;
-      this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionClosed, 'WebSocket Connection Timeout'));
+      this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionError, 'WebSocket Connection Timeout'));
     }, this.options.signalingTimeoutMs);
 
     void this.device.register().then(
@@ -254,15 +265,25 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     }
     this.stopped = true;
     this.deviceError = voiceMLError(ErrorCode.CallCancelled);
-    this.device.destroy();
+    const { device } = this;
+    if (device === undefined) {
+      // Nothing to take down first, as when the token was refused.
+      this.finishFailed(this.deviceError);
+      return;
+    }
+    device.destroy();
   }
 
   private async onRegistered(): Promise<void> {
+    const { device } = this;
+    if (device === undefined) {
+      return;
+    }
     clearTimeout(this.signalingTimer);
     this.signalingTiming.end = Date.now();
     this.signalingTiming.duration = this.signalingTiming.end - this.signalingTiming.start;
     try {
-      this.call = await this.device.connect();
+      this.call = await device.connect();
     } catch {
       // A call that cannot even be placed ends the test through the device.
       return;
@@ -291,13 +312,17 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       return;
     }
     this.deviceError = error;
+    const { device } = this;
+    if (device === undefined) {
+      return;
+    }
     // A device already down raises no `unregistered` for its destroy, so the
     // verdict is given here - a registration that failed is above all this.
-    if (this.device.state === 'unregistered' || this.device.state === 'destroyed') {
+    if (device.state === 'unregistered' || device.state === 'destroyed') {
       this.finishFailed(error);
       return;
     }
-    this.device.destroy();
+    device.destroy();
   }
 
   private onCallAccepted(): void {
@@ -310,7 +335,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     this.emit('connected');
     if (this.options.fakeMicInput) {
       void this.startFakeMic();
-      this.echoTimer = setTimeout(() => this.device.disconnectAll(), ECHO_TEST_DURATION_MS);
+      const { device } = this;
+      if (device !== undefined) {
+        this.echoTimer = setTimeout(() => device.disconnectAll(), ECHO_TEST_DURATION_MS);
+      }
     }
   }
 
@@ -322,7 +350,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     // bounded, and the best it gathered is what the report carries.
     void (async () => {
       await Promise.race([this.harvestIce(), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
-      this.device.destroy();
+      this.device?.destroy();
     })();
   }
 
@@ -385,7 +413,11 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private onUnregistered(): void {
-    if (!this.registerSettled) {
+    // A verdict that is already known, a device error recorded, is not held for
+    // the registration's settling: a device destroyed from inside the handler
+    // of its own error may never settle it, as one does when the network is
+    // down and the signaling socket cannot be opened.
+    if (!this.registerSettled && this.deviceError === undefined) {
       this.unregisteredEarly = true;
       return;
     }
@@ -403,6 +435,11 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private finishFailed(error: VoiceMLError): void {
+    // One verdict: a refusal scheduled at the making of the test arrives after
+    // a stop() of the same test has ended it.
+    if (this.status === PreflightTestStatus.Failed || this.status === PreflightTestStatus.Completed) {
+      return;
+    }
     clearTimeout(this.signalingTimer);
     clearTimeout(this.echoTimer);
     this.endTime = Date.now();
