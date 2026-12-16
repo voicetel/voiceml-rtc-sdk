@@ -480,6 +480,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  private registeredAt = 0;
+  private keepTimer: ReturnType<typeof setTimeout> | undefined;
   private settleUnregister: (() => void) | undefined;
   /** `registering` was raised, and what came of it was not yet. */
   private restoring = false;
@@ -994,6 +996,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   async unregister(): Promise<void> {
     this.wantRegistered = false;
+    clearTimeout(this.keepTimer);
     this.bridgeClaims.discardPending();
     this.bridgeRegisterer = undefined;
     this.reregisterQueued = false;
@@ -1033,6 +1036,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
             },
             onReject: (response) => {
               clearRegistererAuthHeaders(reg);
+              this.keepRegistration(reg);
               reject(
                 mapSipResponseError(
                   response.message.statusCode ?? 500,
@@ -1049,6 +1053,23 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }).finally(() => {
       this.settleUnregister = undefined;
     });
+  }
+
+  // A refused unregister() leaves the device registered, and has to keep it
+  // so: sip.js refreshes no more after it. The registration is refreshed at
+  // half of the time it has left, and restored like any other when it is lost.
+  private keepRegistration(reg: Registerer): void {
+    if (this.destroyed || !this.registered || reg !== this.registerer) {
+      return;
+    }
+
+    this.wantRegistered = true;
+    const left = this.registeredAt + this.registerExpires * 1_000 - Date.now();
+    this.keepTimer = setTimeout(() => {
+      if (this.wantRegistered && this.registered && this.userAgent?.isConnected()) {
+        this.reregister();
+      }
+    }, Math.max(0, left / 2));
   }
 
   async connect(params: Record<string, string>, options?: AcceptOptions): Promise<SipTransportCall> {
@@ -1350,6 +1371,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.endRetirements();
     this.waitingToken = undefined;
     this.wantRegistered = false;
+    clearTimeout(this.keepTimer);
     this.registered = false;
     this.liveness.stop();
     this.clearReconnectTimer();
@@ -1925,6 +1947,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.reconnectDelayMs = this.reconnectMinMs;
         const wasRegistered = this.registered;
         this.registered = true;
+        clearTimeout(this.keepTimer);
         this.restoring = false;
         this.log.debug(`Registered${wasRegistered ? ' again' : ''}`);
         resolve();
@@ -2043,6 +2066,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
     requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request', 'clearTimers']);
+
+    // Each answer that leaves it registered, to the refreshes of sip.js too.
+    waitingChange(reg).addListener(() => {
+      if (!isWaiting(reg) && reg.state === sip.RegistererState.Registered) {
+        this.registeredAt = Date.now();
+      }
+    });
 
     // sip.js refreshes the registration by itself and tells nobody when the
     // registrar refuses. Its state does: a registration that ends without
