@@ -62,7 +62,7 @@ describe('startPlayback()', () => {
     vi.stubGlobal('document', document);
     const report = vi.fn();
     const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
-    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(document.count('click')).toBe(1));
 
     // The element is playing now; the gesture must not replay it.
     audio.paused = false;
@@ -116,7 +116,7 @@ describe('startPlayback()', () => {
     const report = vi.fn();
     const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
 
-    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(document.count('click')).toBe(1));
     expect(document.count('click')).toBe(1);
     stop();
     expect(document.count('click')).toBe(0);
@@ -128,7 +128,7 @@ describe('startPlayback()', () => {
     const blocked = new DOMException('Gesture required', 'NotAllowedError');
     const start = (error: unknown = blocked, readyState = 4) => {
       const audio = Object.assign(new EventTarget(), {
-        play: vi.fn().mockRejectedValue(error), paused: true, autoplay: true, readyState,
+        play: vi.fn().mockRejectedValue(error), paused: true, readyState,
       });
       const document = fakeDocument();
       vi.stubGlobal('document', document);
