@@ -14,12 +14,13 @@ export class PlaybackError extends VoiceMLError {
 }
 
 /**
- * How long an element that is refused has to start by its `autoplay`, once
- * there is audio. Safari refuses `play()` on a page without a gesture, and
- * still starts the element when the page has the microphone and the far
- * side's audio arrives, which can be long after the refusal.
+ * How long an element that is refused has to start by itself, once there is
+ * audio. Safari refuses `play()` on a page without a gesture, and still
+ * starts the element when the page has the microphone and the far side's
+ * audio arrives, which can be long after the refusal. It does so for an
+ * element without `autoplay` too.
  */
-const AUTOPLAY_GRACE_MS = 2_000;
+const START_GRACE_MS = 2_000;
 const HAVE_CURRENT_DATA = 2;
 
 /** Retry blocked audio once, inside the gesture so user activation is still valid. */
@@ -35,7 +36,7 @@ export function startPlayback(
     const wait = (): void => {
       const timer = setTimeout(() => {
         if (audio.paused !== false) report(error);
-      }, AUTOPLAY_GRACE_MS);
+      }, START_GRACE_MS);
       signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
     };
     if (audio.readyState < HAVE_CURRENT_DATA) {
@@ -59,10 +60,8 @@ export function startPlayback(
         };
         document.addEventListener('click', resume, { signal });
         document.addEventListener('keydown', resume, { signal });
-        if (audio.autoplay) {
-          reportUnlessStarted(failure);
-          return;
-        }
+        reportUnlessStarted(failure);
+        return;
       }
       report(failure);
     }
