@@ -47,6 +47,7 @@ import { EndpointEvents } from '../endpoint-events.js';
 import { decodeToken } from '../token.js';
 import { SipTransportCall, encodeParamHeaders, RECONNECT_HEADER } from './sip-call.js';
 import { decodeConnectToken } from '../connect-token.js';
+import type { ConnectTokenEnvelope } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
 
@@ -2367,20 +2368,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 }
 
-
-/** The redeem string a validated connectToken contributes to the INVITE, or
- * undefined when the call carries none. The raw option, already validated
- * synchronously by the Device, is decoded again here - cheap, and the
- * transport's own copy of the same contract. */
-function connectTokenOf(options: AcceptOptions | undefined): string | undefined {
+/** What a validated connectToken holds, or undefined when the call has none.
+ * The raw option, already validated synchronously by the Device, is decoded
+ * again here - cheap, and the transport's own copy of the same contract. */
+function connectTokenOf(options: AcceptOptions | undefined): ConnectTokenEnvelope | undefined {
   const presented = (options as { connectToken?: unknown } | undefined)?.connectToken;
   if (typeof presented !== 'string' || presented === '') {
     return undefined;
   }
 
   try {
-    const envelope = decodeConnectToken(presented);
-    return `${envelope.parameters.CallSid}:${envelope.signalingReconnectToken}`;
+    return decodeConnectToken(presented);
   } catch {
     // The Device already threw for this fault; the transport never sees one.
     return undefined;

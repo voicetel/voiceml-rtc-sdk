@@ -22,6 +22,7 @@ import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
+import type { ConnectTokenEnvelope } from '../connect-token.js';
 import { outboundConnectionId } from '../sid.js';
 import { isClientIdentity } from '../token.js';
 import { mapSipResponseError, requireMembers } from './auth.js';
@@ -634,9 +635,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /** Sets the reconnect the INVITE carries. The transport calls this after
-   * the Device validated the connectToken; the INVITE's extra header reads it. */
-  setReconnect(redeem: string): void {
-    this.reconnectValue = redeem;
+   * the Device validated the connectToken; the INVITE's extra header reads it.
+   * As 's, the call has the parameters of the one it takes over until
+   * the platform names it. */
+  setReconnect({ parameters, signalingReconnectToken }: ConnectTokenEnvelope): void {
+    this.reconnectValue = `${parameters.CallSid}:${signalingReconnectToken}`;
+    Object.assign(this.parameters, parameters);
   }
 
   /** The reconnect credential the platform delivered with this call: on its
@@ -706,6 +710,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onAccept: (response) => {
             onHeard();
             readCallHeaders(response.message, this.parameters);
+            this.captureReconnect(response.message);
             const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
             if (events) this.mediaConfig.discoverEvents?.(events);
             const negotiated = extractPrimaryCodec(response.message.body);
