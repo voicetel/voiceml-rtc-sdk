@@ -107,6 +107,17 @@ const sample = (over: Partial<CallSample>): CallSample => ({
   ...over,
 });
 
+// The ICE statistics of a call: two candidates with the pair chosen between
+// them, and the two candidates alone, before a pair is chosen.
+const pairReport = (): Map<string, object> =>
+  new Map([
+    ['t1', { id: 't1', type: 'transport', timestamp: 1, selectedCandidatePairId: 'p1' }],
+    ['p1', { id: 'p1', type: 'candidate-pair', timestamp: 1, localCandidateId: 'c1', remoteCandidateId: 'c2', selected: true }],
+    ['c1', { id: 'c1', type: 'local-candidate', timestamp: 1, address: '192.0.2.10', port: 5000, candidateType: 'host', protocol: 'udp' }],
+    ['c2', { id: 'c2', type: 'remote-candidate', timestamp: 1, address: '192.0.2.20', port: 6000, candidateType: 'relay', protocol: 'udp' }],
+  ]);
+const candidatesOnly = (): Map<string, object> => new Map([...pairReport()].filter(([id]) => id.startsWith('c')));
+
 describe('Device.runPreflight', () => {
   it('exists and returns a test at once, in connecting state', () => {
     const { factory, token } = fakeDeviceFactory();
@@ -650,6 +661,79 @@ describe('a preflight test', () => {
     });
     // Only a relay on the LOCAL side asks for a TURN server.
     expect(report.isTurnRequired).toBe(false);
+  });
+
+  it('reads the ICE statistics at the first sample, as ’s does, and not at the answer', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0] as FakeTransportCall & { getPeerConnection?: () => unknown };
+    const connection = { getStats: vi.fn(async () => pairReport()) };
+    media.getPeerConnection = () => connection;
+    media.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    // At the answer the candidates are few and no pair is chosen: nothing is read.
+    expect(connection.getStats).not.toHaveBeenCalled();
+
+    media.emit('sample', sample({}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.getStats).toHaveBeenCalledTimes(1);
+    // A pair has been seen, so a later sample does not ask again.
+    media.emit('sample', sample({}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.getStats).toHaveBeenCalledTimes(1);
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('keeps what the open call said when the closed connection answers nothing', async () => {
+    // As Chromium is once the call has ended on this side: no candidate, no pair.
+    const audio = stubAudioContext();
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    test.on('completed', report => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0] as FakeTransportCall & { getPeerConnection?: () => unknown };
+    let closed = false;
+    const connection = { getStats: async () => (closed ? new Map() : pairReport()) };
+    media.getPeerConnection = () => connection;
+    media.answer();
+    media.emit('sample', sample({}));
+    await vi.advanceTimersByTimeAsync(0);
+    closed = true;
+
+    // The test ends itself, as one with a fake microphone does: the call is closed here.
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0].iceCandidateStats).toHaveLength(2);
+    expect(reports[0].selectedIceCandidatePairStats).toMatchObject({ localCandidate: { address: '192.0.2.10' } });
+    expect(reports[0].isTurnRequired).toBe(false);
+    expect(audio.contexts[0].state).toBe('closed');
+  });
+
+  it('takes a later reading that says more than the first', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0] as FakeTransportCall & { getPeerConnection?: () => unknown };
+    let chosen = false;
+    const connection = { getStats: async () => (chosen ? pairReport() : candidatesOnly()) };
+    media.getPeerConnection = () => connection;
+    media.answer();
+    // The first sample: the candidates, before a pair is chosen.
+    media.emit('sample', sample({}));
+    await vi.advanceTimersByTimeAsync(0);
+    chosen = true;
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0].iceCandidateStats).toHaveLength(2);
+    expect(reports[0].selectedIceCandidatePairStats).toMatchObject({ remoteCandidate: { address: '192.0.2.20' } });
   });
 
   it('passes its options through: the codecs, the ICE servers and the log level', async () => {

@@ -33,6 +33,17 @@ const FAKE_MIC_TONES: readonly Tone[] = [
   { frequencies: [], seconds: 0.05 },
 ];
 
+/**
+ * Whether a reading of the ICE statistics says more than the one held: a
+ * chosen pair over none, and more candidates over fewer. Chromium answers
+ * nothing for a connection that was closed, and that must not undo what the
+ * open call said.
+ */
+function richer(read: HarvestedIceStats, held: HarvestedIceStats): boolean {
+  const pairs = Number(read.selectedIceCandidatePairStats !== null) - Number(held.selectedIceCandidatePairStats !== null);
+  return pairs > 0 || (pairs === 0 && read.iceCandidateStats.length > held.iceCandidateStats.length);
+}
+
 /** The fake microphone: its context, the source of its tone, and the stream it plays to. */
 interface FakeMic {
   readonly context: AudioContext;
@@ -402,6 +413,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     // the test: the test completes with an empty report, as 's does
     // . What fails a test is a fault of the device.
     this.call.on('sample', sample => {
+      // The statistics are ready at the first sample, as 's reads them:
+      // at the answer the candidates are few and no pair is chosen yet. They
+      // are read again while no pair has been seen.
+      if (this.iceStats?.selectedIceCandidatePairStats == null) {
+        void this.harvestIce();
+      }
       this.samples.push(sample);
       this.emit('sample', sample);
     });
@@ -429,7 +446,6 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (this.status !== PreflightTestStatus.Connecting) {
       return;
     }
-    void this.harvestIce();
     this.status = PreflightTestStatus.Connected;
     this.connectedOnce = true;
     this.emit('connected');
@@ -445,11 +461,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private onCallDisconnected(): void {
-    // The statistics are read while the connection can still be asked, and
-    // only then is the device - and so the test - wound down. A browser that
-    // never answers the statistics of a closed connection (Firefox's
-    // getStats can hang there) must not hold the teardown back: the read is
-    // bounded, and the best it gathered is what the report carries.
+    // The statistics are read once more while the connection can still be
+    // asked, and only then is the device - and so the test - wound down. A
+    // browser that never answers the statistics of a closed connection
+    // (Firefox's getStats can hang there) must not hold the teardown back: the
+    // read is bounded, and a reading that says less than one already held is
+    // not kept, so the best it gathered is what the report carries.
     this.callOver = true;
     void (async () => {
       await Promise.race([this.harvestIce(), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
@@ -593,9 +610,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       return;
     }
     try {
-      this.iceStats = await harvestIceStats(connection);
+      const read = await harvestIceStats(connection);
+      if (this.iceStats === undefined || richer(read, this.iceStats)) {
+        this.iceStats = read;
+      }
     } catch {
-      // Statistics that cannot be read leave the report's ICE fields empty.
+      // Statistics that cannot be read leave what was read before as it is.
     }
   }
 }
