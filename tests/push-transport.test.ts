@@ -353,6 +353,37 @@ describe('SipTransport push registration', () => {
     expect(headerOf(authenticated[1]!, 'x-voiceml-bridge-token')).toBe(BRIDGE_TWO);
   });
 
+  it('redeems a claim that comes after the authenticated request of a registration without one', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    let release!: () => void;
+    registrar.script.registerGate = new Promise<void>(resolve => { release = resolve; });
+    const registering = device.register();
+    const authenticated = () => registrar.received.filter(message =>
+      !message.isResponse && message.method === 'REGISTER' && headerOf(message, 'authorization')).length;
+    await vi.waitFor(() => expect(authenticated()).toBe(1));
+
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    // The wake joins the registration that is under way.
+    await vi.advanceTimersByTimeAsync(10);
+    release();
+    await registering;
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(authenticated()).toBe(2);
+    expect(device.state).toBe('registered');
+  });
+
+  it('does not register for ever for a claim the registrar never asks for', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    registrar.script.challengeRegister = false;
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(registrar.received.filter(message => !message.isResponse && message.method === 'REGISTER').length).toBeLessThan(3);
+  });
+
   it('captures adapter-delivered client notifications through the same one-shot path', async () => {
     const mock = makeAdapter(null);
     const { device, registrar } = makeRig(mock.adapter);
