@@ -918,6 +918,50 @@ describe('a preflight test', () => {
     expect(dtls).toBeUndefined();
   });
 
+  it('times an ICE that was already checking from there, and no later restart', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = Object.assign(runningConnection(), { connectionState: 'connecting', iceConnectionState: 'checking' });
+    withPeerConnection(transport, connection);
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+    const begun = Date.now();
+    transport.calls[0].answer();
+    for (const state of ['connected', 'checking', 'connected']) {
+      await vi.advanceTimersByTimeAsync(30);
+      connection.iceConnectionState = state;
+      connection.dispatchEvent(new Event('iceconnectionstatechange'));
+    }
+    transport.calls[0].hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.report?.networkTiming.ice).toEqual({ start: begun, end: begun + 30, duration: 30 });
+  });
+
+  it.each(['connecting', 'connected'])('takes no restart for an ICE that was over before, the connection %s', async (connectionState) => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = Object.assign(runningConnection(), { connectionState, iceConnectionState: 'connected' });
+    withPeerConnection(transport, connection);
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+    transport.calls[0].answer();
+    for (const state of ['checking', 'connected']) {
+      await vi.advanceTimersByTimeAsync(30);
+      connection.iceConnectionState = state;
+      connection.dispatchEvent(new Event('iceconnectionstatechange'));
+    }
+    if (connectionState === 'connected') {
+      for (const state of ['connecting', 'connected']) {
+        await vi.advanceTimersByTimeAsync(30);
+        connection.connectionState = state;
+        connection.dispatchEvent(new Event('connectionstatechange'));
+      }
+    }
+    transport.calls[0].hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+    const { ice, dtls, peerConnection } = test.report!.networkTiming;
+    expect([ice, dtls]).toEqual([undefined, undefined]);
+    if (connectionState === 'connected') expect(peerConnection).toBeUndefined();
+  });
+
   it('passes its options through: the codecs, the ICE servers and the log level', async () => {
     const { transport, token } = fakeDeviceFactory();
     const seen: DeviceOptions[] = [];

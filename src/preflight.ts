@@ -550,15 +550,22 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (connection === undefined) {
       return;
     }
+    this.measureSignaling(connection);
+    connection.addEventListener('signalingstatechange', () => this.measureSignaling(connection));
+    // Every stage is over: what comes now is a restart.
+    if (connection.connectionState === 'connected') {
+      return;
+    }
     const at = Date.now();
     if (connection.connectionState === 'connecting') {
       this.stageTimings.peerConnection = { start: at };
     }
+    if (connection.iceConnectionState === 'checking') {
+      this.stageTimings.ice = { start: at };
+    }
     if (iceThrough(connection.iceConnectionState)) {
       this.iceThroughAt = at;
     }
-    this.measureSignaling(connection);
-    connection.addEventListener('signalingstatechange', () => this.measureSignaling(connection));
     connection.addEventListener('connectionstatechange', () => this.onConnectionState(connection));
     connection.addEventListener('iceconnectionstatechange', () => this.onIceState(connection));
   }
@@ -593,9 +600,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     const at = Date.now();
     const state = connection.iceConnectionState;
     if (state === 'new' || state === 'checking') {
-      this.stageTimings.ice ??= { start: at };
-    }
-    if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
+      // One that has been through is restarting, which is not timed.
+      if (this.iceThroughAt === undefined) this.stageTimings.ice ??= { start: at };
+    } else if (state !== 'disconnected') {
       endStage(this.stageTimings.ice, at);
       if (iceThrough(state)) {
         this.iceThroughAt ??= at;
