@@ -126,8 +126,10 @@ describe('startPlayback()', () => {
 
   describe('an element that may start by itself', () => {
     const blocked = new DOMException('Gesture required', 'NotAllowedError');
-    const start = (error: unknown = blocked) => {
-      const audio = { play: vi.fn().mockRejectedValue(error), paused: true, autoplay: true };
+    const start = (error: unknown = blocked, readyState = 4) => {
+      const audio = Object.assign(new EventTarget(), {
+        play: vi.fn().mockRejectedValue(error), paused: true, autoplay: true, readyState,
+      });
       const document = fakeDocument();
       vi.stubGlobal('document', document);
       const report = vi.fn();
@@ -162,6 +164,27 @@ describe('startPlayback()', () => {
 
       document.dispatch('click');
       expect(audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('is given its time from when there is audio to play', async () => {
+      const { audio, report } = start(blocked, 0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(report).not.toHaveBeenCalled();
+
+      audio.dispatchEvent(new Event('loadeddata'));
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(report).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(report).toHaveBeenCalledOnce();
+    });
+
+    it('is not reported when the call is over before there is any audio', async () => {
+      const { audio, report, stop } = start(blocked, 0);
+      await vi.advanceTimersByTimeAsync(0);
+      stop();
+      audio.dispatchEvent(new Event('loadeddata'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(report).not.toHaveBeenCalled();
     });
 
     it('is not reported after the call is over', async () => {
