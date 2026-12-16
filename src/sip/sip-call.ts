@@ -1090,11 +1090,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
     if (status === 491) {
       clearTimeout(this.iceRetryTimer);
+      const deadline = this.iceRestartTimer;
       this.iceRetryTimer = setTimeout(() => {
         this.iceRetryTimer = undefined;
-        if (this.iceRestartPending && String(session.state) === SIP_STATE.Established) {
-          void this.offerIceRestart(session);
-        }
+        // The socket can have gone meanwhile. The offer waits for the next
+        // one as the first did, unless another attempt has taken its place.
+        this.whenConnected(() => {
+          if (this.iceRestartPending && this.iceRestartTimer === deadline && String(session.state) === SIP_STATE.Established) {
+            void this.offerIceRestart(session);
+          }
+        });
       }, this.glareDelay());
       return;
     }
@@ -1131,7 +1136,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     } finally {
       this.offerPending = false;
     }
-    const status = answered === 408 && losses !== this.signallingLosses ? 491 : answered;
+    // sip.js answers for a socket that goes while an offer is out: 503 when
+    // it cannot be sent, and 408 in the end when nothing comes back.
+    const unsent = (answered === 408 || answered === 503) && losses !== this.signallingLosses;
+    const status = unsent ? 491 : answered;
     this.settleSignalling(losses === this.signallingLosses ? status : 491);
     return status;
   }
