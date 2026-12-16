@@ -422,7 +422,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly bridgeClaims = new BridgeClaimQueue();
   /** Only this exchange may consume a claim; persistent/periodic REGISTERs never do. */
   private bridgeRegisterer: Registerer | undefined;
-  private bridgeRedemptions = 0;
   private pushStartup: Promise<void> | undefined;
   private releasePushStartup: (() => void) | undefined;
   private readonly calls = new Set<SipTransportCall>();
@@ -1864,7 +1863,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const token = this.bridgeClaims.take(this.token, this.currentCredentials?.identity);
     if (token) {
       request.extraHeaders.push(`X-VoiceML-Bridge-Token: ${token}`);
-      this.bridgeRedemptions += 1;
     }
   }
 
@@ -1888,7 +1886,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const reg = this.registerer;
     await new Promise<void>((resolve, reject) => {
       let done = false;
-      let redemptionsBefore = 0;
       let unanswered: ReturnType<typeof setTimeout> | undefined;
       // The registerer is kept for the next exchange, and its listeners with
       // it: this one's are removed as it ends.
@@ -1900,6 +1897,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         waitingChange(reg).removeListener(onChange);
       };
       const accepted = (): void => {
+        // It is cleared as the request that answers a challenge is built,
+        // which is when a claim is taken along.
+        const authenticated = this.bridgeRegisterer !== reg;
         finish();
         this.registrationPolicy.accepted(this.token);
         if (this.contact && this.userAgent) {
@@ -1915,8 +1915,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           this.emit('registered');
         }
         // Each authenticated registration can redeem one waiting call. Drain
-        // distinct claims in order without sharing a token with a refresh.
-        if (this.bridgeRedemptions > redemptionsBefore && this.bridgeClaims.size > 0) this.reregister();
+        // distinct claims in order without sharing a token with a refresh,
+        // and one that came after this request was built. A registrar that
+        // asks for no credentials takes no claim: there it would never end.
+        if (authenticated && this.bridgeClaims.size > 0) this.reregister();
       };
       const refused = (error: VoiceMLError): void => {
         finish();
@@ -1964,7 +1966,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         waitingChange(reg).addListener(onChange);
         this.contact?.offer();
         this.log.debug('REGISTER sent');
-        redemptionsBefore = this.bridgeRedemptions;
         this.bridgeRegisterer = reg;
         unanswered = setTimeout(() => this.liveness.check(), REGISTER_ANSWER_MS);
         return reg.register({
