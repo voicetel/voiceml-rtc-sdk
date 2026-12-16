@@ -6,8 +6,10 @@
 
 import { harvestIceStats } from './media/stats.js';
 import type { HarvestedIceStats, PreflightIceCandidate } from './media/stats.js';
+import { toneBuffer } from './media/tones.js';
+import type { Tone } from './media/tones.js';
 import { Emitter } from './emitter.js';
-import { ErrorCode, voiceMLError } from './errors.js';
+import { ErrorCode, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import type { Device, DeviceOptions } from './device.js';
 import { Device as DefaultDevice } from './device.js';
@@ -18,8 +20,47 @@ import type { CallSample, WarningData } from './types.js';
 /** How long a test with a fake microphone runs before it ends itself, as 's does. */
 const ECHO_TEST_DURATION_MS = 20_000;
 
-/** The tone a fake microphone plays: 's own file, fetched and looped. */
-const FAKE_MIC_URL = 'https://sdk..com/js/client/sounds/releases/1.0.0/cowbell.mp3';
+/**
+ * What a fake microphone plays: a tone of the SDK's own, keyed so that a noise
+ * suppressor does not take it for background noise. 's is a file from
+ * its CDN; this one is made here, so nothing is fetched and no other server
+ * hears of the test.
+ */
+const FAKE_MIC_TONES: readonly Tone[] = [
+  { frequencies: [350, 440], seconds: 0.25 },
+  { frequencies: [], seconds: 0.05 },
+  { frequencies: [440, 480], seconds: 0.25 },
+  { frequencies: [], seconds: 0.05 },
+];
+
+/** The fake microphone: its context, the source of its tone, and the stream it plays to. */
+interface FakeMic {
+  readonly context: AudioContext;
+  readonly source: AudioBufferSourceNode;
+  readonly stream: MediaStream;
+}
+
+function makeFakeMic(): FakeMic {
+  if (typeof AudioContext === 'undefined') {
+    throw new NotSupportedError('Cannot fake input audio stream: AudioContext is not supported by this browser.');
+  }
+  const context = new AudioContext();
+  try {
+    const source = context.createBufferSource();
+    source.buffer = toneBuffer(context, FAKE_MIC_TONES);
+    source.loop = true;
+    const destination = context.createMediaStreamDestination();
+    source.connect(destination);
+    source.start();
+    // A context the browser keeps suspended for want of a gesture is asked to
+    // run here, and again once the call is up.
+    void context.resume().catch(() => undefined);
+    return { context, source, stream: destination.stream };
+  } catch (error) {
+    void context.close().catch(() => undefined);
+    throw error;
+  }
+}
 
 /**
  * What a preflight test is started with. 's option names, and the
@@ -37,7 +78,8 @@ export interface PreflightTestOptions {
   edge?: string;
   /**
    * Whether the microphone is replaced with a looped tone for the test, so
-   * no permission is asked for. Chrome only, as 's is. The test ends
+   * no permission is asked for and no microphone is opened. The tone is made
+   * here, as the SDK's sounds are, and nothing is fetched. The test ends
    * itself after twenty seconds when it is set.
    */
   fakeMicInput?: boolean;
@@ -180,6 +222,8 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private deviceError?: VoiceMLError;
   private signalingTimer?: ReturnType<typeof setTimeout>;
   private echoTimer?: ReturnType<typeof setTimeout>;
+  private tone: FakeMic | undefined;
+  private wakeTone: AbortController | undefined;
   private stopped = false;
   private connectedOnce = false;
   private registerSettled = false;
@@ -220,8 +264,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     const factory = this.options.deviceFactory ?? ((value: string, opts: DeviceOptions) => new DefaultDevice(value, opts));
     let made: Device;
     try {
+      this.armFakeMic(deviceOptions);
       made = factory(token, deviceOptions);
     } catch (error) {
+      this.releaseFakeMic();
       //  returns the test and raises `failed` on a later tick, so that the
       // consumer can capture the event: its _initDevice catches on purpose.
       const refusal = error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error));
@@ -229,6 +275,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       return;
     }
     this.device = made;
+    this.silenceTheDevice();
 
     this.device.on('error', error => this.onDeviceError(error));
     // Once: a device that lost its connection registers again during the call.
@@ -260,6 +307,46 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   /**
+   * The fake microphone, made before the device and given to it as its input
+   * from its first call on: no microphone is opened and nothing is asked of
+   * the user, as with 's fileInputStream. A browser without an
+   * AudioContext refuses the test here, as 's does.
+   */
+  private armFakeMic(deviceOptions: DeviceOptions): void {
+    if (!this.options.fakeMicInput) {
+      return;
+    }
+    this.tone = makeFakeMic();
+    deviceOptions.fileInputStream = this.tone.stream;
+    if (typeof document === 'undefined') {
+      return;
+    }
+    // A context the browser keeps suspended until the page is touched, on a
+    // page nobody has clicked, runs from the first touch. The listener is the
+    // tone's: it goes when the tone does.
+    const controller = new AbortController();
+    const wake = (): void => void this.tone?.context.resume().catch(() => undefined);
+    for (const name of ['pointerdown', 'keydown']) {
+      document.addEventListener(name, wake, { capture: true, signal: controller.signal });
+    }
+    this.wakeTone = controller;
+  }
+
+  /**
+   * 's test is silent: the sounds of the device are off while the fake
+   * microphone is in use. Its test also mutes what the call plays, through
+   * what it keeps private; here the far side is heard.
+   */
+  private silenceTheDevice(): void {
+    const { device } = this;
+    if (this.tone === undefined || device === undefined) {
+      return;
+    }
+    device.audio?.disconnect(false);
+    device.audio?.outgoing(false);
+  }
+
+  /**
    * Stops the test and raises `failed` with a CallCancelledError, as
    * 's does, once the device is down.
    */
@@ -284,6 +371,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
    */
   private takeDown(device: Device): void {
     device.destroy();
+    this.releaseFakeMic();
     this.deliverVerdict();
   }
 
@@ -346,7 +434,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     this.connectedOnce = true;
     this.emit('connected');
     if (this.options.fakeMicInput) {
-      void this.startFakeMic();
+      // A context the browser kept suspended for want of a gesture is asked
+      // again to run once the call is up.
+      void this.tone?.context.resume().catch(() => undefined);
       const { device } = this;
       if (device !== undefined) {
         this.echoTimer = setTimeout(() => device.disconnectAll(), ECHO_TEST_DURATION_MS);
@@ -367,31 +457,18 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     })();
   }
 
-  private async startFakeMic(): Promise<void> {
-    const call = this.call;
-    if (call === undefined) {
+  /** Stops the fake microphone, however the test ended: its context is closed. */
+  private releaseFakeMic(): void {
+    const tone = this.tone;
+    this.tone = undefined;
+    this.wakeTone?.abort();
+    this.wakeTone = undefined;
+    if (tone === undefined) {
       return;
     }
-    // Chrome only, as 's is: the AudioContext and the file decode are
-    // what it takes. A browser without one leaves the call on its microphone.
-    if (typeof AudioContext === 'undefined') {
-      return;
-    }
-    try {
-      const response = await fetch(FAKE_MIC_URL);
-      const buffer = await response.arrayBuffer();
-      const context = new AudioContext();
-      const decoded = await context.decodeAudioData(buffer);
-      const destination = context.createMediaStreamDestination();
-      const source = context.createBufferSource();
-      source.buffer = decoded;
-      source.loop = true;
-      source.connect(destination);
-      source.start();
-      await call.setLocalStream(destination.stream);
-    } catch {
-      // A tone that cannot be had leaves the call on its own microphone.
-    }
+    tone.source.stop();
+    tone.stream.getTracks().forEach((track) => track.stop());
+    void tone.context.close().catch(() => undefined);
   }
 
   private watchPeerConnection(connection: RTCPeerConnection | undefined): void {
