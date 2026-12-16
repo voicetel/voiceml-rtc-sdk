@@ -58,6 +58,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- In Chromium, one lost connection of the media raises `ice-connectivity-lost` once, and no longer twice with a clearing in between, and one recovery raises `reconnected` once.
 - In Safari, on a page the user has not clicked yet, a call no longer raises an `error` (53405) over the speaker: the choice of one is tried again on the next click or key, and the default one plays meanwhile.
 - `Device.runPreflight()` goes on when the platform closes its connection in good order during the call. Before, it raised `completed` at once and left the call and the microphone open. Its device is also destroyed when the registration fails; it could connect again and place a call.
 - `Device.runPreflight()` fails when its call cannot be placed, with the reason: 31401 for a microphone that was refused. Before, the test stayed in `connecting` for good.
