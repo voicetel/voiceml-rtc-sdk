@@ -222,6 +222,7 @@ These come only from the platform, which names the code in its answer:
 | `31202` | `AccessTokenSignatureValidationFailed` | The token was not signed with the secret of its key |
 | `31203` | `NoValidAccount` | The token's account does not exist or is disabled |
 | `31207` | `AccessTokenExpirationTooLong` | The token lives longer than 24 hours |
+| `31209` | `ReconnectAttempt` | The `connectToken` is another identity's |
 
 The signalling has numbers of its own for two faults of a token. As in 's SDK, the errors you get carry the general code instead, so do not check for these:
 
