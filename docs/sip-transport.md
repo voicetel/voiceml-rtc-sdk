@@ -45,8 +45,14 @@ OpenSIPS forwards the raw authorization header verbatim to `register-auth`, whic
 
 ## Safari validation
 
-Safari on macOS and iOS has not passed a device check yet. A WebKit test
-runner cannot verify Safari's permissions, audio routing or sleep behavior.
+Safari on macOS is checked against the deployed platform by the "Live Safari
+check" workflow, which drives Safari itself: a call each way between two
+devices in one page, with audio, muting, a fresh token, a lost signalling
+connection and a hangup. An automated Safari has a simulated microphone and
+asks for no permission. **Not checked yet:** the permission prompt, what a
+person hears, other output devices, sleep and wake on a live call, and Safari
+on iOS. For those, go through the steps below on a device.
+
 Record each OS and Safari version separately, with the SDK revision and a
 pass or failure for each step. Omit tokens, phone numbers and raw logs.
 
@@ -62,7 +68,9 @@ pass or failure for each step. Omit tokens, phone numbers and raw logs.
 4. Reverse the call and accept in Safari. Check playback with the site's
    default autoplay policy. A `PlaybackError` on the call is nonfatal.
    When `play()` is refused with `NotAllowedError`, the SDK retries once
-   on the next click or keydown. Verify audible recovery, not just packets.
+   on the next click or keydown. The error is raised when the audio is
+   still not playing two seconds after it arrived: Safari refuses on a page
+   without a click, and then starts it by itself. Verify audible recovery, not just packets.
 5. Background and restore Safari during a call. Record any interruption,
    recovery time and call state. After hangup, sleep and wake the device,
    then verify that a fresh incoming browser call reaches Safari.
