@@ -160,13 +160,18 @@ interface PendingWakeEntry {
 
 // A registration read that never settles would hang every register() and
 // connect() behind it: after the deadline the device goes on without push,
-// and the timer is let go when the read settles first.
-function withDeadline(promise: Promise<PushRegistration | null>): Promise<PushRegistration | null> {
+// and the timer is let go when the read settles first. A read that settles
+// later, as behind a permission prompt, is given to `late`.
+function withDeadline(
+  promise: Promise<PushRegistration | null>,
+  late: (read: Promise<PushRegistration | null>) => void,
+): Promise<PushRegistration | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<PushRegistration | null>((resolve) => {
     timer = setTimeout(() => {
       timer = undefined;
       resolve(null);
+      late(promise);
     }, GET_REGISTRATION_TIMEOUT_MS);
   });
 
@@ -248,7 +253,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       // Keep subscriptions synchronous so callers can forward adapter events
       // immediately after start(), but turn host throws into promise rejections.
       this.subscribeAdapter();
-      initialRegistration = withDeadline(Promise.resolve().then(() => this.adapter.getRegistration()));
+      initialRegistration = withDeadline(
+        Promise.resolve().then(() => this.adapter.getRegistration()),
+        (read) => void this.takeLateRegistration(read),
+      );
     } catch (error) {
       initialRegistration = Promise.reject(error);
     }
@@ -426,6 +434,21 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       });
       if (typeof unsub === 'function') {
         this.unsubscribers.push(unsub);
+      }
+    }
+  }
+
+  // The device went on without push. What the adapter answers after all is a
+  // change of the registration, unless it has announced a newer one.
+  private async takeLateRegistration(read: Promise<PushRegistration | null>): Promise<void> {
+    try {
+      const registration = await read;
+      if (registration && !this.registrationUpdateReceived) {
+        this.handleTokenChange(registration);
+      }
+    } catch (error) {
+      if (!this.destroyed) {
+        this.reportError(error);
       }
     }
   }
