@@ -461,7 +461,8 @@ describe('the offer that asks for the dialog on a new socket', () => {
     await tick(4_000);
 
     const failed = ['device:31005', 'reconnecting:53001'];
-    expect(events).toEqual([...failed, ...failed, ...failed, 'reconnected']);
+    const unopened = ['device:31000', ...failed];
+    expect(events).toEqual([...failed, ...unopened, ...unopened, 'reconnected']);
   });
 });
 

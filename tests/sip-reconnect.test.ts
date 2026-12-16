@@ -81,7 +81,7 @@ describe('placing a call after the socket dropped', () => {
     expect(placed).toBeUndefined();
     expect(device.calls).toEqual([]);
     expect(errors.length).toBeGreaterThan(1);
-    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.SignalingConnectionClosed]));
+    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.UnknownError, ErrorCode.SignalingConnectionClosed]));
     await expect(device.connect()).rejects.toThrow('A Call is already active');
 
     registrar.script.connectError = undefined;
@@ -138,7 +138,7 @@ describe('register() after the socket dropped', () => {
     expect(done).toBe(false);
     expect(device.state).toBe('registering');
     expect(errors.length).toBeGreaterThan(1);
-    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.SignalingConnectionClosed]));
+    expect(new Set(errors.map((error) => error.code))).toEqual(new Set([ErrorCode.UnknownError, ErrorCode.SignalingConnectionClosed]));
 
     registrar.script.connectError = undefined;
     await vi.advanceTimersByTimeAsync(1_000);
@@ -228,7 +228,8 @@ describe('requests that overlap', () => {
     transport.reconnectNow();
     await flush();
 
-    expect(errors).toHaveLength(1);
+    // One attempt, which raises both of its errors.
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.UnknownError, ErrorCode.SignalingConnectionClosed]);
   });
 
   it('leaves a registration under way alone when the page wakes', async () => {
