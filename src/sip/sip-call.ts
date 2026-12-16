@@ -587,13 +587,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * Whether the call has an established SIP dialog. A call that is still
-   * connecting (its INVITE unanswered) has none, and its identity can be
-   * replaced without deferral; an established dialog belongs to the identity
-   * it was placed from and must defer replacement until it ends.
+   * Whether the call has a SIP session, which belongs to the user agent and
+   * the identity it was made with: ringing in either direction, or answered.
+   * Without that agent it could neither be answered nor ended. A call that
+   * still waits for the connection has none, and can take another identity.
    */
-  hasEstablishedDialog(): boolean {
-    return String(this.session?.state) === SIP_STATE.Established;
+  hasSession(): boolean {
+    return this.session !== undefined && String(this.session.state) !== SIP_STATE.Terminated;
   }
 
   /** Acquires the first microphone under this call's ownership. */
