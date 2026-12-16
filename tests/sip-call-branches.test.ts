@@ -201,7 +201,7 @@ describe('SipTransportCall uncovered branches', () => {
   // early dialog (SessionDialog.message throws "Dialog not confirmed") and does
   // not retain the early dialog of a plain 180, so neither send can reach the
   // wire while ringing without working around sip.js internals. The refusal is
-  // recorded in docs/rtc-parity.md's approved differences.
+  // recorded in docs/-differences.md.
   it('reports SignalingConnectionError when sendDigits or sendMessage runs before the dialog is established', async () => {
     const { device, registrar } = makeRig();
     registrar.script.inviteBehavior = {
