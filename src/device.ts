@@ -76,7 +76,8 @@ export interface ConnectOptions extends AcceptOptions {
    * 's 'Cannot parse connectToken', one without a CallSid or credential
    * with 'Invalid connectToken' - and the call the token names must be one
    * this same account, identity and registration domain can take: the
-   * platform checks it and refuses otherwise .
+   * platform checks it and refuses otherwise . `params` is ignored then,
+   * as by 's: the custom parameters of that call are sent again.
    */
   connectToken?: string;
 }
@@ -258,13 +259,12 @@ async function playOn(transport: Transport, deviceIds: readonly string[]): Promi
   }
 }
 
-// The parameters of a call, checked. A connectToken takes a call over: its
-// captured parameters ride in the token's place, and the token itself
+// The parameters of a call, checked. A connectToken takes a call over: the
+// custom parameters it captured are sent, and not `params`, and the token itself
 // reaches the INVITE's reconnect header (the platform's redemption, #568).
 // A malformed token throws at once, 's text, before anything is sent.
 function paramsOf(options: ConnectOptions): Record<string, string> {
-  const tokenParams = connectTokenParams(options);
-  const params = { ...tokenParams, ...options.params };
+  const params = { ...(connectTokenParams(options) ?? options.params) };
   const encoder = new TextEncoder();
   let bytes = 0;
   for (const [key, value] of Object.entries(params)) {
@@ -274,15 +274,14 @@ function paramsOf(options: ConnectOptions): Record<string, string> {
   return params;
 }
 
-/** The customParameters a connectToken captured, merged before the call is
- * placed - 's rule (device.js:687: twimlParams = customParameters ||
- * twimlParams): the application's own parameters ride, the call's captured
- * From/To/CallSid do NOT become the INVITE's target. A malformed token
- * throws at once, 's text, before anything is sent. */
-function connectTokenParams(options: ConnectOptions): Record<string, string> {
+/** The customParameters a connectToken captured, or undefined without one.
+ * 's rule (device.js:685-694): they take the place of `params`, and the
+ * call's captured From/To/CallSid do NOT become the INVITE's target. A
+ * malformed token throws at once, 's text, before anything is sent. */
+function connectTokenParams(options: ConnectOptions): Record<string, string> | undefined {
   const presented: unknown = options.connectToken;
   if (presented === undefined || presented === null || presented === '') {
-    return {};
+    return undefined;
   }
 
   if (typeof presented !== 'string') {
@@ -576,8 +575,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * later failures are raised by its events. The device need not be
    * registered to place a call.
    *
-   * Throws if it is given a connectToken, or if the device is destroyed, is already on a call, or has another
-   * outgoing call in early setup.
+   * Throws if the connectToken it is given cannot be read, or if the device
+   * is destroyed, is already on a call, or has another outgoing call in
+   * early setup.
    */
   async connect(options: ConnectOptions = {}): Promise<Call> {
     this.throwIfDestroyed();
