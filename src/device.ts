@@ -19,6 +19,7 @@ import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
+import { decodeConnectToken, invalidConnectTokenError } from './connect-token.js';
 import type { PreflightTestOptions } from './preflight.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
@@ -67,6 +68,17 @@ export interface ConnectOptions extends AcceptOptions {
    * given here ('s precedence, applied by the platform).
    */
   params?: Record<string, string>;
+
+  /**
+   * The {@link Call.connectToken} of a call this device takes over: the
+   * manual reconnect of 's Voice SDK (the #100 contract). The token is
+   * parsed before the call is placed - a malformed one throws at once with
+   * 's 'Cannot parse connectToken', one without a CallSid or credential
+   * with 'Invalid connectToken' - and the call the token names must be one
+   * this same account, identity and registration domain can take: the
+   * platform checks it and refuses otherwise .
+   */
+  connectToken?: string;
 }
 
 /**
@@ -246,15 +258,13 @@ async function playOn(transport: Transport, deviceIds: readonly string[]): Promi
   }
 }
 
-// The parameters of a call, checked. 's connectToken takes an unanswered
-// call again. The platform has nothing like it, and ignoring one would place
-// another call in its stead, so JavaScript that gives one is told.
+// The parameters of a call, checked. A connectToken takes a call over: its
+// captured parameters ride in the token's place, and the token itself
+// reaches the INVITE's reconnect header (the platform's redemption, #568).
+// A malformed token throws at once, 's text, before anything is sent.
 function paramsOf(options: ConnectOptions): Record<string, string> {
-  if ((options as { connectToken?: unknown }).connectToken) {
-    throw new NotSupportedError('connectToken is not supported: the platform cannot give a call to another connection.');
-  }
-
-  const params = { ...options.params };
+  const tokenParams = connectTokenParams(options);
+  const params = { ...tokenParams, ...options.params };
   const encoder = new TextEncoder();
   let bytes = 0;
   for (const [key, value] of Object.entries(params)) {
@@ -262,6 +272,21 @@ function paramsOf(options: ConnectOptions): Record<string, string> {
     if (bytes > 800) throw voiceMLError(ErrorCode.MaxParameterLengthExceeded);
   }
   return params;
+}
+
+/** The parameters a connectToken captured, merged before the call is placed.
+ * A malformed token throws at once, 's text, before anything is sent. */
+function connectTokenParams(options: ConnectOptions): Record<string, string> {
+  const presented: unknown = options.connectToken;
+  if (presented === undefined || presented === null || presented === '') {
+    return {};
+  }
+
+  if (typeof presented !== 'string') {
+    throw invalidConnectTokenError('Cannot parse connectToken');
+  }
+
+  return decodeConnectToken(presented).parameters;
 }
 
 export class Device extends PublicEmitter<DeviceEvents> {
