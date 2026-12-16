@@ -58,6 +58,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- In Chromium, one lost connection of the media raises `ice-connectivity-lost` once, and no longer twice with a clearing in between, and one recovery raises `reconnected` once.
 - In Safari, on a page the user has not clicked yet, a call no longer raises an `error` (53405) over the speaker: the choice of one is tried again on the next click or key, and the default one plays meanwhile.
 - `Device.runPreflight()` fails when its call cannot be placed, with the reason: 31401 for a microphone that was refused. Before, the test stayed in `connecting` for good.
 - `Device.runPreflight()` ends when the signaling socket cannot be opened. Before, with no network or with a port that cannot be opened, the test stayed in `connecting` for good: a device destroyed from inside the handler of its own error left its registration unsettled, and the test waited for that. The test also raises `ConnectionError` with 53000, and no longer 31005, at the signaling timeout, as 's SDK does; `CallCancelledError` (31008) says `Unable to answer because the call has ended`, which is 's text and no longer a note of ours; and a token that is not a string fails the test on a later tick with `InvalidArgumentError` instead of being thrown, as 's does, so that the consumer can capture the event.
