@@ -121,10 +121,12 @@ describe('a listener that throws', () => {
 
     registrar.script.connectError = new Error('network unreachable');
     registrar.dropConnection();
-    // The first retry fails, with an error event of its own.
+    // The first retry fails, with two error events of its own.
     await vi.advanceTimersByTimeAsync(100);
     expect(device.state).toBe('unregistered');
-    expect(failures()).toEqual(['error listener failed', 'unregistered listener failed', 'error listener failed']);
+    expect(failures()).toEqual([
+      'error listener failed', 'unregistered listener failed', 'error listener failed', 'error listener failed',
+    ]);
 
     registrar.script.connectError = undefined;
     await vi.advanceTimersByTimeAsync(200);

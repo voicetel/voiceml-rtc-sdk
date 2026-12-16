@@ -94,6 +94,11 @@ describe('SIP token credentials and digest authentication', () => {
     expect(() => resolveTokenCredentials(`header.${payload}.sig`, 'example.org')).toThrowError(/31105/);
   });
 
+  it.each([{}, { grants: {} }, { grants: { voice: { incoming: { allow: true } } } }])('throws 20101 for a token that grants no identity: %j', (claims) => {
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    expect(() => resolveTokenCredentials(`header.${payload}.sig`, 'example.org')).toThrowError(/20101.*unable to validate your Access Token/);
+  });
+
   it('throws AccessTokenInvalid (20101) when the token cannot be decoded', () => {
     expect(() => resolveTokenCredentials('not-a-jwt', 'example.vml.voice.tel')).toThrowError(/^AccessTokenInvalid \(20101\)/);
   });

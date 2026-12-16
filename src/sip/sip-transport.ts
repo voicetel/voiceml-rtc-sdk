@@ -948,6 +948,19 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // A REGISTER nobody awaits has failed: reported once, and tried again
   // while there is a token worth trying.
+  // A WebSocket that cannot be opened raises an `error` and then a `close`,
+  // and 's SDK raises an error for each: 31000, and then 31005.
+  private emitFailure(error: VoiceMLError): void {
+    if (error === this.unopened) {
+      this.emit('error', voiceMLError(
+        ErrorCode.UnknownError,
+        'An unknown error has occurred. See error details for more information.',
+        error.originalError,
+      ));
+    }
+    this.emit('error', error);
+  }
+
   private onRegisterFailed(error: VoiceMLError): void {
     // What became of a token replaced since is no news of the one in use,
     // whose REGISTER follows. A page that is put away gave this one up.
@@ -958,7 +971,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registrationEnded();
     // A socket that dropped during the attempt has been reported already.
     if (error !== this.dropped) {
-      this.emit('error', error);
+      this.emitFailure(error);
       this.reportUnopened(error);
     }
     this.scheduleReconnect();
@@ -1606,7 +1619,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       if (this.destroyed || this.suspended || failure.code !== ErrorCode.SignalingConnectionClosed) {
         throw failure;
       }
-      this.emit('error', failure);
+      this.emitFailure(failure);
       this.reportUnopened(failure);
       // A listener may have ended the transport on that error. Nothing will
       // open a socket for a waiter now: that destroy() has already been past
