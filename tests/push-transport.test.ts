@@ -1,14 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
-import type { PushAdapter, PushNotification, PushRegistration } from '../src/index.js';
+import type { PushAdapter, PushNotification, PushRegistration, PushUnsubscribe } from '../src/index.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 const DOMAIN = 'client.vml.voice.tel';
 const TOKEN = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice');
+const BRIDGE_ONE = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXYtb25l.Y2lwaGVyLWFsbGE.dGFnLW9uZQ';
+const BRIDGE_TWO = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXYtdHdv.Y2lwaGVyLWJlbGE.dGFnLXR3bw';
 const devices: Device[] = [];
+
+function bridgePayload(token: string): Record<string, unknown> {
+  return {
+    twi_call_sid: 'CA55555555555555555555555555555555',
+    twi_from: '+15550001111', twi_to: 'client:alice', twi_bridge_token: token,
+  };
+}
+
+function bridgeHeaders(registrar: FakeRegistrar): string[] {
+  return registrar.received
+    .filter(message => !message.isResponse && message.method === 'REGISTER')
+    .map(message => headerOf(message, 'x-voiceml-bridge-token'))
+    .filter((value): value is string => value !== undefined);
+}
 
 async function flush(turns = 100): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
@@ -49,12 +65,12 @@ function makeAdapter(initial: PushRegistration | null) {
   };
 }
 
-function makeRig(adapter: PushAdapter, logLevel?: 'trace') {
+function makeRig(adapter?: PushAdapter, logLevel?: 'trace') {
   const registrar = new FakeRegistrar(DOMAIN);
   const transport = new SipTransport({
     server: 'wss://edge.example.com/ws',
     domain: DOMAIN,
-    push: adapter,
+    ...(adapter ? { push: adapter } : {}),
     reconnectMinMs: 60_000,
     reconnectJitter: false,
     transportConstructor: registrar.transportConstructor(),
@@ -272,5 +288,233 @@ describe('SipTransport push registration', () => {
 
     expect(incoming).not.toHaveBeenCalled();
     expect(registrar.received.some((message) => message.isResponse && message.statusCode === 486)).toBe(true);
+  });
+
+  it('redeems a manual client notification once on authenticated REGISTER, then rings ordinarily', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    const incoming = vi.fn();
+    const incomingPush = vi.fn();
+    const wakeTimeout = vi.fn();
+    device.on('incoming', incoming);
+    device.on('incomingPush', incomingPush);
+    device.on('wakeTimeout', wakeTimeout);
+
+    const parsed = device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    expect(parsed).toEqual({ type: 'incoming_call', callerNumber: '+15550001111' });
+    expect(JSON.stringify(parsed)).not.toContain(BRIDGE_ONE);
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(device.state).toBe('registered');
+
+    const registers = registrar.received.filter(message => !message.isResponse && message.method === 'REGISTER');
+    expect(headerOf(registers[0]!, 'x-voiceml-bridge-token')).toBeUndefined();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incoming).toHaveBeenCalledOnce();
+
+    // A same-principal token refresh cannot replay the consumed claim.
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+
+    // Redelivery after consumption neither wakes nor puts the token on a later
+    // REGISTER. The consumed tombstone survives the token refresh above.
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incomingPush).toHaveBeenCalledOnce();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(wakeTimeout).not.toHaveBeenCalled();
+  });
+
+  it('redeems two distinct waiting calls FIFO while the first response is held', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    let release!: () => void;
+    registrar.script.registerGate = new Promise<void>(resolve => { release = resolve; });
+
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]));
+    device.handlePushNotification(bridgePayload(BRIDGE_TWO));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+
+    release();
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE, BRIDGE_TWO]));
+    const authenticated = registrar.received.filter(message =>
+      !message.isResponse && message.method === 'REGISTER' && headerOf(message, 'authorization'));
+    expect(headerOf(authenticated[0]!, 'x-voiceml-bridge-token')).toBe(BRIDGE_ONE);
+    expect(headerOf(authenticated[1]!, 'x-voiceml-bridge-token')).toBe(BRIDGE_TWO);
+  });
+
+  it('captures adapter-delivered client notifications through the same one-shot path', async () => {
+    const mock = makeAdapter(null);
+    const { device, registrar } = makeRig(mock.adapter);
+    await device.register();
+    mock.emitNotification(bridgePayload(BRIDGE_ONE));
+    await flush();
+    expect(device.state).toBe('registered');
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+  });
+
+  it('never moves a pending claim from Alice to Bob before the socket opens', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    let release!: () => void;
+    registrar.script.connectGate = new Promise<void>(resolve => { release = resolve; });
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.advanceTimersByTimeAsync(0);
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'bob'));
+    release();
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+
+    expect(device.identity).toBe('bob');
+    expect(bridgeHeaders(registrar)).toEqual([]);
+  });
+
+  it('does not replay a claim when the socket drops after its authenticated request was constructed', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    let release!: () => void;
+    registrar.script.registerGate = new Promise<void>(resolve => { release = resolve; });
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]));
+
+    registrar.dropConnection('lost after authentication');
+    release();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(device.state).toBe('registered');
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+  });
+
+  it('does not inherit the claim on a stale-digest retry', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.staleRegister = true;
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+  });
+
+  it('wakes without a claim for a malformed bridge token', async () => {
+    const { device, registrar } = makeRig();
+    const parsed = device.handlePushNotification({
+      twi_from: '+15550001111', twi_bridge_token: 'not-a-jwe',
+    });
+    expect(parsed).toEqual({ type: 'incoming_call', callerNumber: '+15550001111' });
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    expect(bridgeHeaders(registrar)).toEqual([]);
+  });
+
+  it('does not loop registrations when a registrar answers without a challenge', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    registrar.script.challengeRegister = false;
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(device.state).toBe('registered');
+    const requests = registrar.received.filter(message => !message.isResponse && message.method === 'REGISTER').length;
+    expect(requests).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(registrar.received.filter(message => !message.isResponse && message.method === 'REGISTER')).toHaveLength(requests);
+    expect(bridgeHeaders(registrar)).toEqual([]);
+  });
+
+  it('preserves class-based adapters while capturing their notifications', async () => {
+    class ClassAdapter implements PushAdapter {
+      #registration: PushRegistration | null = null;
+      private listener: ((payload: PushNotification | Record<string, unknown>) => void) | undefined;
+      getRegistration(): PushRegistration | null { return this.#registration; }
+      onNotification(listener: (payload: PushNotification | Record<string, unknown>) => void): PushUnsubscribe {
+        this.listener = listener;
+        return () => { this.listener = undefined; };
+      }
+      emit(payload: Record<string, unknown>): void { this.listener?.(payload); }
+    }
+    const adapter = new ClassAdapter();
+    const { device, registrar } = makeRig(adapter);
+    await device.register();
+    adapter.emit(bridgePayload(BRIDGE_ONE));
+    await flush();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+  });
+
+  it('retains the consumed tombstone across unregister and a later register', async () => {
+    const { device, registrar } = makeRig();
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+    await device.unregister();
+
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    await flush();
+    expect(device.state).toBe('unregistered');
+    await device.register();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+  });
+
+  it('processes call_ended even when its bridge token is already pending', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    let release!: () => void;
+    registrar.script.connectGate = new Promise<void>(resolve => { release = resolve; });
+    const ended = vi.fn();
+    const wakeTimeout = vi.fn();
+    device.on('callEndedPush', ended);
+    device.on('wakeTimeout', wakeTimeout);
+    const incoming = { ...bridgePayload(BRIDGE_ONE), callId: 'bridge-call-one' };
+    device.handlePushNotification(incoming);
+    device.handlePushNotification({ ...incoming, type: 'call_ended', reason: 'cancelled' });
+    expect(ended).toHaveBeenCalledOnce();
+
+    release();
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    expect(bridgeHeaders(registrar)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(wakeTimeout).not.toHaveBeenCalled();
+  });
+
+  it('does not resurrect a claim declined by a synchronous incomingPush listener', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    device.on('incomingPush', notification => {
+      if (notification.callId) device.declinePushCall(notification.callId);
+    });
+    device.handlePushNotification({ ...bridgePayload(BRIDGE_ONE), callId: 'decline-during-event' });
+    await flush();
+    expect(device.state).toBe('registered');
+    expect(bridgeHeaders(registrar)).toEqual([]);
+  });
+
+  it('drops a pending anonymous claim when its INVITE arrives before the wake registration', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const incoming = vi.fn();
+    device.on('incoming', incoming);
+    device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await flush();
+    expect(incoming).toHaveBeenCalledOnce();
+
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    await flush();
+    expect(bridgeHeaders(registrar)).toEqual([]);
+  });
+
+  it('still registers when an incomingPush listener redelivers the same Call-ID', async () => {
+    const { device, registrar } = makeRig();
+    const payload = { ...bridgePayload(BRIDGE_ONE), callId: 'nested-redelivery' };
+    device.on('incomingPush', () => { device.handlePushNotification(payload); });
+    device.handlePushNotification(payload);
+    await vi.waitFor(() => expect(device.state).toBe('registered'));
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
   });
 });

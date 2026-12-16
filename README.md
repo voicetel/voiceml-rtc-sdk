@@ -146,7 +146,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `disableAudioContextSounds`, `logLevel`, `sounds`, `tokenRefreshMs` |
-| `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake or call-ended push to the SDK, and declines a pushed call before its INVITE arrives. See [docs/push.md](docs/push.md) |
+| `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
 | `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls, as 's is; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |

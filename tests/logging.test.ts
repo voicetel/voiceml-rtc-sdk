@@ -72,6 +72,11 @@ describe('redact()', () => {
     [`x token="abc", response="def", uri="sip:a"`, 'x token="[redacted]", response="[redacted]", uri="sip:a"'],
     [`refused ${TOKEN}.`, 'refused [redacted].'],
     [
+      'X-VoiceML-Bridge-Token: eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXY.Y2lwaGVy.dGFn\r\nCSeq: 1',
+      'X-VoiceML-Bridge-Token: [redacted]\r\nCSeq: 1',
+    ],
+    ['refused eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXY.Y2lwaGVy.dGFn.', 'refused [redacted].'],
+    [
       'Contact: <sip:alice@host;transport=ws;pn-provider=fcm;pn-prid=secret_push_token;pn-param=project>',
       'Contact: <sip:alice@host;transport=ws;pn-provider=fcm;pn-prid=<redacted>;pn-param=project>',
     ],

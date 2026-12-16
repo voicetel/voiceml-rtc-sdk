@@ -8,6 +8,7 @@
 // established lazily on the first register() or connect().
 
 import type {
+  Core,
   Invitation,
   Registerer,
   Session,
@@ -24,8 +25,9 @@ import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
 import { buildPushContactParams } from '../push/contact-params.js';
 import { PushContact } from '../push/push-contact.js';
-import { PushWakeController } from '../push/wake-controller.js';
-import type { PushAdapter, PushNotification } from '../push/types.js';
+import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
+import { PushWakeController, parsePushNotification } from '../push/wake-controller.js';
+import type { PushAdapter, PushNotification, PushRegistration } from '../push/types.js';
 import type { AcceptOptions } from '../types.js';
 import type { Transport, TransportEvents, TransportUpdateOptions } from '../transport.js';
 import { VERSION } from '../version.js';
@@ -409,7 +411,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly transportConstructor: UserAgentOptions['transportConstructor'] | undefined;
   private readonly extraTransportOptions: Record<string, unknown> | undefined;
   private readonly sessionDescriptionHandlerFactory: SessionDescriptionHandlerFactory | undefined;
-  private readonly pushController: PushWakeController | undefined;
+  private pushController: PushWakeController | undefined;
+  /** Client-notification bridge claims not yet constructed on an authenticated REGISTER. */
+  private readonly bridgeClaims = new BridgeClaimQueue();
+  /** Only this exchange may consume a claim; persistent/periodic REGISTERs never do. */
+  private bridgeRegisterer: Registerer | undefined;
+  private bridgeRedemptions = 0;
   private pushStartup: Promise<void> | undefined;
   private releasePushStartup: (() => void) | undefined;
   private readonly calls = new Set<SipTransportCall>();
@@ -519,20 +526,43 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       { appName: options.appName, appVersion: options.appVersion },
     );
     if (options.push) {
-      this.pushController = new PushWakeController({
-        adapter: options.push,
-        onWake: () => this.register(),
-        onRegistrationChange: () => this.onPushRegistrationChange(),
-        onError: (error) => {
-          if (!this.destroyed) {
-            this.emit('error', asVoiceMLError(error, ErrorCode.TransportError));
-          }
-        },
-      });
-      this.pushController.on('incomingPush', (notification) => this.emit('incomingPush', notification));
-      this.pushController.on('callEndedPush', (notification) => this.emit('callEndedPush', notification));
-      this.pushController.on('wakeTimeout', (notification) => this.emit('wakeTimeout', notification));
+      this.ensurePushController(options.push);
     }
+  }
+
+  /** Manual Client Call Notifications need no RFC 8599 adapter. */
+  private ensurePushController(adapter?: PushAdapter): PushWakeController {
+    if (this.pushController) return this.pushController;
+    const subscribed: PushAdapter | undefined = adapter && typeof adapter.onNotification === 'function'
+      ? {
+          // Delegate instead of spreading: class-based adapters keep their
+          // prototype methods and their private `this` state.
+          getRegistration: () => adapter.getRegistration(),
+          ...(typeof adapter.onTokenChange === 'function'
+            ? { onTokenChange: (listener: (registration: PushRegistration | null) => void) => adapter.onTokenChange!(listener) }
+            : {}),
+          onNotification: () => adapter.onNotification!((payload) => this.handlePushNotification(payload)),
+        }
+      : adapter;
+    const controller = new PushWakeController({
+      adapter: subscribed ?? { getRegistration: () => null },
+      onWake: () => this.register(),
+      onAnonymousWakeConsumed: (notification) => this.bridgeClaims.dropWake(notification),
+      onRegistrationChange: () => this.onPushRegistrationChange(),
+      onError: (error) => {
+        if (!this.destroyed) {
+          this.emit('error', asVoiceMLError(error, ErrorCode.TransportError));
+        }
+      },
+    });
+    controller.on('incomingPush', (notification) => this.emit('incomingPush', notification));
+    controller.on('callEndedPush', (notification) => this.emit('callEndedPush', notification));
+    controller.on('wakeTimeout', (notification) => {
+      this.bridgeClaims.dropWake(notification);
+      this.emit('wakeTimeout', notification);
+    });
+    this.pushController = controller;
+    return controller;
   }
 
   setLogger(logger: Logger): void {
@@ -546,13 +576,31 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return this.currentCredentials?.identity;
   }
 
-  /** Forwards a host push payload when the adapter has no notification subscription. */
+  /** Forwards a host push payload, including an unchanged Client Call Notification. */
   handlePushNotification(payload: unknown): PushNotification | null {
-    return this.pushController?.handleNotification(payload) ?? null;
+    if (this.destroyed) return null;
+    const parsed = parsePushNotification(payload);
+    if (!parsed) return null;
+    const claim = captureBridgeClaim(payload, this.token, this.currentCredentials?.identity);
+    if (parsed.type === 'incoming_call' && claim && this.bridgeClaims.has(claim.token)) {
+      // Suppress another wake cycle and any replay, but never swallow a
+      // call_ended notification merely because it also carries the token.
+      return parsed;
+    }
+    const handled = this.ensurePushController().handleNotificationDetailed(payload);
+    if (!handled) return null;
+    this.dropEndedClaim(handled.notification);
+    if (claim && handled.wake) this.bridgeClaims.add(claim, handled.wake);
+    return handled.notification;
+  }
+
+  private dropEndedClaim(notification: PushNotification): void {
+    if (notification.type === 'call_ended') this.bridgeClaims.dropCall(notification.callId);
   }
 
   /** Declines a pushed call before its parked SIP INVITE reaches this device. */
   declinePushCall(callId: string): void {
+    this.bridgeClaims.dropCall(callId);
     this.pushController?.declinePendingCall(callId);
   }
 
@@ -669,11 +717,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (!this.userAgent || !current) {
       // No user agent yet: adopt the token and clear the stale credentials so
       // the next user agent resolves the new identity, not the old one.
+      this.retainBridgeClaims(token);
       this.adoptToken(token);
       return;
     }
 
     const next = this.resolveCredentials(token, this.defaultDomain);
+    this.retainBridgeClaims(token, next);
     // Invalidate old-principal feedback immediately, even when an established
     // call or REGISTER makes the signalling identity change wait.
     this.clearEventsForPrincipalChange(current, next, token);
@@ -687,6 +737,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
     }
+  }
+
+  /** A claim may be used only by the account and identity that received it. */
+  private retainBridgeClaims(token: string, credentials?: SipCredentials): void {
+    const identity = credentials?.identity ?? decodeToken(token)?.grants?.identity;
+    this.bridgeClaims.retain(token, identity);
   }
 
   private clearEventsForPrincipalChange(current: SipCredentials, next: SipCredentials, token: string): void {
@@ -920,6 +976,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   async unregister(): Promise<void> {
     this.wantRegistered = false;
+    this.bridgeClaims.discardPending();
+    this.bridgeRegisterer = undefined;
     this.reregisterQueued = false;
     this.clearReconnectTimer();
     // A call may still need the socket.
@@ -1261,6 +1319,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.destroyed = true;
     this.releasePushStartup?.();
     this.pushController?.destroy();
+    this.bridgeClaims.clear();
+    this.bridgeRegisterer = undefined;
     for (const call of this.calls) {
       call.release();
     }
@@ -1733,7 +1793,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
       receive?.call(transport, message);
     };
-    installTokenAuthentication(ua, () => this.retired.get(ua) ?? this.requireCredentials());
+    installTokenAuthentication(
+      ua,
+      () => this.retired.get(ua) ?? this.requireCredentials(),
+      (request) => this.attachBridgeClaim(ua, request),
+    );
 
     this.userAgent = ua;
     this.contact = new PushContact(ua.contact.uri, `${creds.identity}@${creds.domain}`);
@@ -1777,6 +1841,27 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return this.registerPromise;
   }
 
+  /** Adds a one-shot claim only to the active, challenged REGISTER request. */
+  private attachBridgeClaim(ua: UserAgent, request: Core.OutgoingRequestMessage): void {
+    // A stale=true challenge reuses sip.js's message and extraHeaders. Never
+    // let that become a second on-the-wire use of the consumed claim.
+    request.extraHeaders = request.extraHeaders.filter((header) => !/^X-VoiceML-Bridge-Token:/i.test(header));
+    if (!this.isBridgeRegisterRequest(ua, request)) return;
+    this.bridgeRegisterer = undefined;
+    const token = this.bridgeClaims.take(this.token, this.currentCredentials?.identity);
+    if (token) {
+      request.extraHeaders.push(`X-VoiceML-Bridge-Token: ${token}`);
+      this.bridgeRedemptions += 1;
+    }
+  }
+
+  private isBridgeRegisterRequest(ua: UserAgent, request: Core.OutgoingRequestMessage): boolean {
+    const reg = this.registerer;
+    const registerRequest = (reg as unknown as { request?: Core.OutgoingRequestMessage } | undefined)?.request;
+    return ua === this.userAgent && reg !== undefined && this.bridgeRegisterer === reg &&
+      request.method === 'REGISTER' && registerRequest === request;
+  }
+
   private async exchangeRegister(): Promise<void> {
     if (this.destroyed || !this.userAgent || !this.sip) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport is not available.');
@@ -1790,11 +1875,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const reg = this.registerer;
     await new Promise<void>((resolve, reject) => {
       let done = false;
+      let redemptionsBefore = 0;
       let unanswered: ReturnType<typeof setTimeout> | undefined;
       // The registerer is kept for the next exchange, and its listeners with
       // it: this one's are removed as it ends.
       const finish = (): void => {
         done = true;
+        if (this.bridgeRegisterer === reg) this.bridgeRegisterer = undefined;
         clearTimeout(unanswered);
         reg.stateChange.removeListener(onChange);
         waitingChange(reg).removeListener(onChange);
@@ -1814,6 +1901,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         if (!wasRegistered) {
           this.emit('registered');
         }
+        // Each authenticated registration can redeem one waiting call. Drain
+        // distinct claims in order without sharing a token with a refresh.
+        if (this.bridgeRedemptions > redemptionsBefore && this.bridgeClaims.size > 0) this.reregister();
       };
       const refused = (error: VoiceMLError): void => {
         finish();
@@ -1861,6 +1951,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         waitingChange(reg).addListener(onChange);
         this.contact?.offer();
         this.log.debug('REGISTER sent');
+        redemptionsBefore = this.bridgeRedemptions;
+        this.bridgeRegisterer = reg;
         unanswered = setTimeout(() => this.liveness.check(), REGISTER_ANSWER_MS);
         return reg.register({
           requestDelegate: {
@@ -2004,6 +2096,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return;
     }
 
+    this.bridgeClaims.dropCall(invitation.request.callId);
     if (this.pushController?.noteInviteArrived(invitation.request.callId) === 'reject') {
       this.log.debug(`Rejected pushed call ${invitation.request.callId}: ended before INVITE`);
       void invitation.reject({ statusCode: 486, reasonPhrase: 'Busy Here' }).catch(() => undefined);
