@@ -441,6 +441,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly retired = new WeakMap<UserAgent, SipCredentials>();
   /** User agents given up for another identity, still reconnecting to flush their dialog terminations. */
   private readonly retiring = new Set<UserAgent>();
+  /** Ends each agent that is being retired, ahead of its time. */
+  private readonly retirements = new Set<() => void>();
   /** The dialog terminations (BYE/CANCEL/486) a retiring user agent still owes, per agent. */
   private readonly retiringTerminations = new Map<UserAgent, Array<{ send: () => void; until: number }>>();
   private sip: SipModule | undefined;
@@ -844,11 +846,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.retiring.add(ua);
-    setTimeout(() => {
+    const end = (): void => {
+      clearTimeout(timer);
+      this.retirements.delete(end);
       this.retiring.delete(ua);
       this.retiringTerminations.delete(ua);
       void this.shutDown(ua, reg, contact);
-    }, UNSENT_LIFETIME_MS);
+    };
+    const timer = setTimeout(end, UNSENT_LIFETIME_MS);
+    this.retirements.add(end);
+  }
+
+  private endRetirements(): void {
+    for (const end of [...this.retirements]) {
+      end();
+    }
   }
 
   // Whether any call is tied to the present identity: those defer a change of
@@ -1331,6 +1343,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
     this.calls.clear();
     this.unsent = [];
+    this.endRetirements();
     this.waitingToken = undefined;
     this.wantRegistered = false;
     this.registered = false;
