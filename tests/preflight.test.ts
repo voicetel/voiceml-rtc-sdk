@@ -215,6 +215,25 @@ describe('a preflight test', () => {
     expect(reports[0].callSid).toBeUndefined();
   });
 
+  it('winds down even when a closed connection never answers its statistics', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0] as FakeTransportCall & { getPeerConnection?: () => unknown };
+    // Firefox can leave getStats() of a closed connection pending forever;
+    // the teardown must not wait for it.
+    media.getPeerConnection = () => ({ getStats: () => new Promise(() => undefined) });
+    media.answer();
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(reports.length).toBe(1);
+    expect(reports[0].iceCandidateStats).toEqual([]);
+  });
+
   it('fails with a connection error when the registration does not take in time', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const release = transport.holdRegistration();
