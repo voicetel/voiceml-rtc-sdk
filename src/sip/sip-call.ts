@@ -706,6 +706,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onAccept: (response) => {
             onHeard();
             readCallHeaders(response.message, this.parameters);
+            this.captureReconnect(response.message);
             const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
             if (events) this.mediaConfig.discoverEvents?.(events);
             const negotiated = extractPrimaryCodec(response.message.body);
