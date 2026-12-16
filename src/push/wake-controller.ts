@@ -48,6 +48,8 @@ export interface PushWakeControllerOptions {
   adapter: PushAdapter;
   /** Called when an incoming-call push should wake and re-register the SIP transport. */
   onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
+  /** Called when an actual INVITE consumes an anonymous wake. */
+  onAnonymousWakeConsumed?: ((notification: PushIncomingCallNotification) => void) | undefined;
   /** Called when the push registration changes after startup (token rotation or opt-out). */
   onRegistrationChange?: ((registration: PushRegistration | null) => void | Promise<void>) | undefined;
   /** Called when an adapter or callback raises an error. */
@@ -110,15 +112,35 @@ function parseCallEnded(record: Record<string, unknown>): PushNotification | nul
   };
 }
 
+/** The bridge token in a Client Call Notification, without exposing it in the normalized event. */
+export function bridgeTokenFromPayload(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return validBridgeToken((raw as Record<string, unknown>).twi_bridge_token);
+}
+
+function validBridgeToken(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const token = raw.trim();
+  // The platform currently mints compact direct-encryption JWEs. Bound the
+  // bearer value and forbid all whitespace/control characters before it can
+ // reach a SIP header. The direct encrypted-key segment is empty.
+  if (token.length === 0 || token.length > 4096 || !/^[\w-]+\.[\w-]*\.[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
+    return undefined;
+  }
+  return token;
+}
+
 function parseIncomingCall(record: Record<string, unknown>): PushNotification | null {
   const callId = readStringField(record, 'callId', 'call_id');
-  const callerNumber = readStringField(record, 'callerNumber', 'caller_id');
+  const callerNumber = readStringField(record, 'callerNumber', 'caller_id', 'twi_from');
   const callerName = readStringField(record, 'callerName', 'caller_name');
   const verStat = readStringField(record, 'verStat', 'verstat');
+  const bridgeToken = validBridgeToken(record.twi_bridge_token);
 
   // Both typed FCM payloads and type-less APNs VoIP payloads must identify a
-  // call. Verification metadata alone is not enough to wake for an INVITE.
-  if (!callId && !callerNumber && !callerName) {
+  // call. Verification metadata alone is not enough. A bridge token identifies
+  // a waiting call without confusing its CA CallSid with the SIP Call-ID.
+  if (!callId && !callerNumber && !callerName && !bridgeToken) {
     return null;
   }
 
@@ -158,6 +180,7 @@ function withDeadline(promise: Promise<PushRegistration | null>): Promise<PushRe
 export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly adapter: PushAdapter;
   private readonly onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
+  private readonly onAnonymousWakeConsumed: ((notification: PushIncomingCallNotification) => void) | undefined;
   private readonly onRegistrationChange:
     | ((registration: PushRegistration | null) => void | Promise<void>)
     | undefined;
@@ -181,6 +204,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     super();
     this.adapter = options.adapter;
     this.onWake = options.onWake;
+    this.onAnonymousWakeConsumed = options.onAnonymousWakeConsumed;
     this.onRegistrationChange = options.onRegistrationChange;
     this.onError = options.onError;
     this.wakeTimeoutMs =
@@ -262,22 +286,21 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
    * forward push events directly).
    */
   handleNotification(raw: unknown): PushNotification | null {
-    if (this.destroyed) {
-      return null;
-    }
+    return this.handleNotificationDetailed(raw)?.notification ?? null;
+  }
 
+  /** Includes the accepted wake, which follows metadata merging, for claim ownership. */
+  handleNotificationDetailed(raw: unknown): { notification: PushNotification; wake?: PushIncomingCallNotification } | null {
+    if (this.destroyed) return null;
     const parsed = parsePushNotification(raw);
-    if (!parsed) {
-      return null;
-    }
+    if (!parsed) return null;
 
     if (parsed.type === 'call_ended') {
       this.handleCallEnded(parsed);
-      return parsed;
+      return { notification: parsed };
     }
-
-    this.handleIncomingPush(parsed);
-    return parsed;
+    const wake = this.handleIncomingPush(parsed);
+    return { notification: parsed, ...(wake ? { wake } : {}) };
   }
 
   /**
@@ -438,25 +461,26 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
   }
 
-  private handleIncomingPush(notification: PushIncomingCallNotification): void {
+  private handleIncomingPush(notification: PushIncomingCallNotification): PushIncomingCallNotification | undefined {
     const callId = notification.callId;
     if (callId) {
       if (this.endedCallTimers.has(callId)) {
-        return;
+        return undefined;
       }
       if (this.deliveredCallTimers.has(callId) || this.answeredCallTimers.has(callId)) {
         // The INVITE for this Call-ID was already delivered, or the call was
         // answered here: a redelivery of a consumed wake. Re-arming it would
         // repeat incomingPush and end in a wakeTimeout nothing can cancel,
         // for a call that is live or already gone.
-        return;
+        return undefined;
       }
       const existing = this.pendingByCallId.get(callId);
       if (existing) {
         // Duplicate wake push for the same parked call: update metadata in
-        // place without triggering a duplicate wake cycle.
+        // place without triggering a duplicate wake cycle. Return the merged
+        // object so a newly introduced claim follows its eventual timeout.
         existing.notification = { ...existing.notification, ...notification };
-        return;
+        return existing.notification;
       }
 
       const timer = setTimeout(() => {
@@ -489,9 +513,25 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
 
     this.emit('incomingPush', notification);
+    // Application listeners are synchronous. A decline, call_ended, destroy or
+    // actual INVITE during that event owns the wake now; do not resurrect it.
+    if (!this.isPendingNotification(notification)) return undefined;
     void Promise.resolve()
       .then(() => this.onWake(notification))
       .catch((error: unknown) => this.reportError(error));
+    return notification;
+  }
+
+  private isPendingNotification(notification: PushIncomingCallNotification): boolean {
+    if (notification.callId) {
+      // The entry is stable while metadata merges replace its notification.
+      // Decline/end/INVITE/destroy remove the entry itself.
+      return this.pendingByCallId.has(notification.callId);
+    }
+    for (const entry of this.anonymousWakes) {
+      if (entry.notification === notification) return true;
+    }
+    return false;
   }
 
   private handleCallEnded(notification: PushCallEndedNotification): void {
@@ -522,6 +562,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     if (first) {
       clearTimeout(first.timer);
       this.anonymousWakes.delete(first);
+      this.onAnonymousWakeConsumed?.(first.notification);
     }
   }
 

@@ -82,11 +82,17 @@ export function resolveTokenCredentials(token: string, defaultDomain: string): S
 export class TokenDigestAuthentication {
   private readonly inner: Core.DigestAuthentication;
   private readonly getCredentials: () => SipCredentials;
+  private readonly onAuthenticated: ((request: Core.OutgoingRequestMessage) => void) | undefined;
 
-  constructor(inner: Core.DigestAuthentication, credentials: SipCredentials | (() => SipCredentials)) {
+  constructor(
+    inner: Core.DigestAuthentication,
+    credentials: SipCredentials | (() => SipCredentials),
+    onAuthenticated?: (request: Core.OutgoingRequestMessage) => void,
+  ) {
     requireMembers('DigestAuthentication', inner, ['ha1', 'username', 'password']);
     this.inner = inner;
     this.getCredentials = typeof credentials === 'function' ? credentials : (): SipCredentials => credentials;
+    this.onAuthenticated = onAuthenticated;
   }
 
   get stale(): boolean | undefined {
@@ -124,7 +130,9 @@ export class TokenDigestAuthentication {
   ): boolean {
     this.adoptCurrent();
 
-    return this.inner.authenticate(request, challenge, body);
+    const authenticated = this.inner.authenticate(request, challenge, body);
+    if (authenticated) this.onAuthenticated?.(request);
+    return authenticated;
   }
 
   toString(): string {
@@ -144,7 +152,11 @@ export class TokenDigestAuthentication {
  * challenged SIP request (REGISTER, INVITE, MESSAGE, INFO) authenticates
  * with the latest token and carries `token="<JWT>"` in its digest header.
  */
-export function installTokenAuthentication(userAgent: UserAgent, getCredentials: () => SipCredentials): void {
+export function installTokenAuthentication(
+  userAgent: UserAgent,
+  getCredentials: () => SipCredentials,
+  onAuthenticated?: (request: Core.OutgoingRequestMessage) => void,
+): void {
   requireMembers('UserAgentCore.configuration', userAgent.userAgentCore.configuration, ['authenticationFactory']);
   const baseFactory = userAgent.userAgentCore.configuration.authenticationFactory;
   userAgent.userAgentCore.configuration.authenticationFactory = (): Core.DigestAuthentication | undefined => {
@@ -152,7 +164,7 @@ export function installTokenAuthentication(userAgent: UserAgent, getCredentials:
     if (!inner) {
       return undefined;
     }
-    return new TokenDigestAuthentication(inner, getCredentials) as unknown as Core.DigestAuthentication;
+    return new TokenDigestAuthentication(inner, getCredentials, onAuthenticated) as unknown as Core.DigestAuthentication;
   };
 }
 

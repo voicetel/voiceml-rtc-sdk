@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Core } from 'sip.js';
 import { ErrorCode } from '../src/errors.js';
 import {
@@ -119,6 +119,22 @@ describe('SIP token credentials and digest authentication', () => {
     expect(parsed.token).toBe(token);
     expect(verifyDigest(parsed, 'REGISTER', token)).toBe(true);
     expect(verifyDigest(parsed, 'REGISTER', 'wrong-secret')).toBe(false);
+  });
+
+  it('runs the authenticated-request hook only after digest authentication succeeds', () => {
+    const token = tokenExpiringAt(2_000_000_000, 'alice');
+    const inner = new Core.DigestAuthentication(new Core.LoggerFactory(), undefined, 'alice', token);
+    const onAuthenticated = vi.fn();
+    const auth = new TokenDigestAuthentication(inner, {
+      identity: 'alice', domain: 'example.vml.voice.tel', token,
+    }, onAuthenticated);
+    const request = { method: 'REGISTER', ruri: 'sip:example.vml.voice.tel', extraHeaders: [] };
+
+    expect(auth.authenticate(
+      request as never,
+      { realm: 'example.vml.voice.tel', nonce: 'n-hook', algorithm: 'MD5', qop: ['auth'] },
+    )).toBe(true);
+    expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(request);
   });
 
   it('picks up a refreshed token from the credentials getter on subsequent challenges', () => {

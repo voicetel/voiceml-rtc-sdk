@@ -6,6 +6,31 @@ payload to `device.handlePushNotification(payload)`. It returns the
 normalized notification, or `null` when unsupported or unrecognized.
 Use one delivery path per notification.
 
+## Client Call Notification bridge tokens
+
+A platform `clientNotificationUrl` request may carry `twi_bridge_token` for a
+call waiting for a mobile app. Pass the **whole JSON object unchanged** to
+`device.handlePushNotification(payload)`. An RFC 8599 adapter is not required
+for this manual path. The SDK accepts the compact-JWE token, but does not put it
+in the normalized `incomingPush` event: `twi_call_sid` is a platform Call SID,
+not the SIP `callId` used by that event.
+
+On the next authenticated SIP REGISTER, the SDK presents
+`X-VoiceML-Bridge-Token` once. The initial unauthenticated challenge request,
+later refreshes, INVITEs and unregistration never inherit it. A claim is
+consumed when its authenticated request is constructed, so a lost response or a
+BFCache/socket retry does not replay it. Distinct waiting calls use separate
+registrations in arrival order; duplicate delivery of one token creates one
+claim. A pending claim is tied to the account and identity that received it and
+is discarded on unregister or destroy.
+
+After successful platform redemption, the waiting invitation arrives as an
+ordinary `incoming` call. The identity's registered contacts may ring, and the
+registration's validity—not the short-lived mobile socket—controls how long the
+redeemed call can ring. Invalid, expired, consumed or already-ended claims do
+not produce a synthetic call or a new public error. This terminal behavior is
+provisional until the corresponding  mobile behavior has been captured.
+
 - `incomingPush` signals a pending invitation. Show the incoming-call UI
   and retain the notification's `callId`. Wait for `incoming` to accept
   the actual call.
