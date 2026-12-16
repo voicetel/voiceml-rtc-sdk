@@ -145,8 +145,8 @@ export interface PreflightTiming {
 
 /** The network timings of the report. The media stages are there when the peer connection reported them. */
 export interface PreflightNetworkTiming {
-  /** From the registration starting to the call being connected. */
-  signaling: PreflightTiming;
+  /** From the call being placed to the media being agreed on with the far side. Without an end when it was not. */
+  signaling?: PreflightTiming;
   /** The ICE connection, when the peer connection reported it. */
   ice?: PreflightTiming;
   /** The DTLS handshake, when the peer connection reported it. */
@@ -155,38 +155,49 @@ export interface PreflightNetworkTiming {
   peerConnection?: PreflightTiming;
 }
 
+/** A warning of the test call, as 's report has it. */
+export interface PreflightWarning {
+  name: string;
+  description: string;
+  /** What the call's own `warning` event carried. */
+  rtcWarning?: WarningData;
+}
+
+/** The average, the highest and the lowest of a measure. */
+export interface PreflightSpan {
+  average: number;
+  max: number;
+  min: number;
+}
+
 /** The whole report of a completed test, as 's is, of what was measured. */
 export interface PreflightReport {
-  /** The call's Sid, once the call had one. A declined call leaves it out. */
-  callSid?: string;
-  /** The call quality, of the mean opinion score. */
-  callQuality: PreflightCallQuality;
+  /** The call's Sid, when it was answered. */
+  callSid: string | undefined;
+  /** The call quality, of the mean opinion score. Absent without one. */
+  callQuality?: PreflightCallQuality;
   /** The ICE candidates the browser reported, with 's field spellings. */
   iceCandidateStats: PreflightIceCandidate[];
-  /** Whether the selected pair's local candidate is a relay. */
-  isTurnRequired: boolean;
-  /** The network timings. The signaling one is always measured. */
+  /** Whether a candidate of the selected pair is a relay. Absent when no pair was selected. */
+  isTurnRequired?: boolean;
+  /** The network timings. */
   networkTiming: PreflightNetworkTiming;
   /** The samples of the call, one a second while it was up. */
   samples: PreflightSample[];
   /** The selected pair, when the browser had chosen one. */
-  selectedIceCandidatePairStats: HarvestedIceStats['selectedIceCandidatePairStats'];
+  selectedIceCandidatePairStats?: NonNullable<HarvestedIceStats['selectedIceCandidatePairStats']>;
   /** The edge  reports. VoiceML has none: the platform's DNS chose the node. */
   edge?: string;
-  /** The edge  reports as selected. VoiceML has none. */
+  /** The `edge` the test was given, which is not used. */
   selectedEdge?: string;
-  /** The statistics of the samples: jitter, mean opinion score and round trip. */
-  stats: {
-    jitter: { average: number; max: number; min: number };
-    mos: { average: number; max: number; min: number };
-    rtt: { average: number; max: number; min: number };
-  };
+  /** The statistics of the samples from the first with a mean opinion score on. Absent without one. */
+  stats?: { jitter: PreflightSpan; mos: PreflightSpan; rtt: PreflightSpan };
   /** The test's own timing. */
   testTiming: { start: number; end: number; duration: number };
   /** The call's totals. */
   totals: CallSample['totals'] | undefined;
   /** The warnings the call raised. */
-  warnings: WarningData[];
+  warnings: PreflightWarning[];
 }
 
 /** The events a preflight test raises. */
@@ -200,7 +211,7 @@ export interface PreflightEvents {
   /** A sample of the call's media, one a second while it is up. */
   sample: (sample: PreflightSample) => void;
   /** The call raised a quality warning. */
-  warning: (name: string, data?: WarningData) => void;
+  warning: (warning: PreflightWarning) => void;
 }
 
 /** The statuses a test passes through. */
@@ -236,15 +247,16 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private readonly options: Required<Pick<PreflightTestOptions, 'signalingTimeoutMs' | 'fakeMicInput'>> &
     PreflightTestOptions;
   private readonly samples: PreflightSample[] = [];
-  private readonly warnings: WarningData[] = [];
-  private readonly signalingTiming: PreflightTiming = { start: Date.now() };
+  private readonly warnings: PreflightWarning[] = [];
+  private signalingTiming: PreflightTiming | undefined;
   private readonly stageTimings: { ice?: PreflightTiming; dtls?: PreflightTiming; peerConnection?: PreflightTiming } = {};
   /** When the ICE was seen through, and when the connection was seen up: what the DTLS handshake is measured between. */
   private iceThroughAt: number | undefined;
   private connectionUpAt: number | undefined;
-  private readonly startTime = new Date();
-  private endTime?: number;
-  private status: PreflightTestStatus = PreflightTestStatus.Connecting;
+  private readonly began = Date.now();
+  private ended?: number;
+  private finalReport?: PreflightReport;
+  private currentState: PreflightTestStatus = PreflightTestStatus.Connecting;
   private call?: Call;
   private deviceError?: VoiceMLError;
   private signalingTimer?: ReturnType<typeof setTimeout>;
@@ -261,18 +273,35 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private iceStats?: HarvestedIceStats;
 
   /** The status of the test. */
-  get testStatus(): PreflightTestStatus {
-    return this.status;
+  get status(): PreflightTestStatus {
+    return this.currentState;
   }
 
-  /** 's status accessor, spelled as its reference has it. */
-  get currentStatus(): PreflightTestStatus {
-    return this.status;
+  /** When the test was started, in milliseconds. */
+  get startTime(): number {
+    return this.began;
   }
 
-  /** When the test was started. */
-  get startedAt(): Date {
-    return this.startTime;
+  /** When the test ended, in milliseconds. */
+  get endTime(): number | undefined {
+    return this.ended;
+  }
+
+  /** The Sid of the test call, once it was answered. */
+  get callSid(): string | undefined {
+    // 's SDK learns it with the answer. Ours has it earlier, and gives
+    // it then, so that a call that was declined has none in either.
+    return this.connectedOnce ? this.call?.parameters.CallSid : undefined;
+  }
+
+  /** The latest sample of the call. */
+  get latestSample(): PreflightSample | undefined {
+    return this.samples.at(-1);
+  }
+
+  /** The report, once the test has completed. */
+  get report(): PreflightReport | undefined {
+    return this.finalReport;
   }
 
   constructor(token: string, options: PreflightTestOptions = {}) {
@@ -378,7 +407,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
    * 's does, once the device is down.
    */
   stop(): void {
-    if (this.stopped || this.status === PreflightTestStatus.Completed || this.status === PreflightTestStatus.Failed) {
+    if (this.stopped || this.currentState === PreflightTestStatus.Completed || this.currentState === PreflightTestStatus.Failed) {
       return;
     }
     this.stopped = true;
@@ -409,8 +438,6 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     }
     clearTimeout(this.signalingTimer);
     this.placed = true;
-    this.signalingTiming.end = Date.now();
-    this.signalingTiming.duration = this.signalingTiming.end - this.signalingTiming.start;
     try {
       this.call = await device.connect();
     } catch (error) {
@@ -422,6 +449,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (this.call === undefined) {
       return;
     }
+    this.signalingTiming = { start: Date.now() };
     this.watchPeerConnection(this.call.getPeerConnection());
     this.call.on('accept', () => this.onCallAccepted());
     this.call.on('disconnect', () => this.onCallDisconnected());
@@ -439,13 +467,18 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       this.emit('sample', sample);
     });
     this.call.on('warning', (name, data) => {
-      if (data) this.warnings.push(data);
-      this.emit('warning', name, data);
+      const warning: PreflightWarning = {
+        name,
+        description: 'Received an RTCWarning. See .rtcWarning for the RTCWarning',
+        ...(data ? { rtcWarning: data } : {}),
+      };
+      this.warnings.push(warning);
+      this.emit('warning', warning);
     });
   }
 
   private onDeviceError(error: VoiceMLError): void {
-    if (this.status === PreflightTestStatus.Completed || this.status === PreflightTestStatus.Failed || this.deviceError !== undefined) {
+    if (this.currentState === PreflightTestStatus.Completed || this.currentState === PreflightTestStatus.Failed || this.deviceError !== undefined) {
       return;
     }
     this.deviceError = error;
@@ -459,10 +492,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private onCallAccepted(): void {
-    if (this.status !== PreflightTestStatus.Connecting) {
+    if (this.currentState !== PreflightTestStatus.Connecting) {
       return;
     }
-    this.status = PreflightTestStatus.Connected;
+    this.currentState = PreflightTestStatus.Connected;
     this.connectedOnce = true;
     this.emit('connected');
     if (this.options.fakeMicInput) {
@@ -524,8 +557,21 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (iceThrough(connection.iceConnectionState)) {
       this.iceThroughAt = at;
     }
+    this.measureSignaling(connection);
+    connection.addEventListener('signalingstatechange', () => this.measureSignaling(connection));
     connection.addEventListener('connectionstatechange', () => this.onConnectionState(connection));
     connection.addEventListener('iceconnectionstatechange', () => this.onIceState(connection));
+  }
+
+  // The offer is out when the call has been placed. Its answer makes the state
+  // stable, which is where 's test stops the time.
+  private measureSignaling(connection: RTCPeerConnection): void {
+    const timing = this.signalingTiming;
+    if (timing === undefined || timing.end !== undefined || connection.signalingState !== 'stable') {
+      return;
+    }
+    timing.end = Date.now();
+    timing.duration = timing.end - timing.start;
   }
 
   private onConnectionState(connection: RTCPeerConnection): void {
@@ -593,64 +639,64 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       this.finishFailed(this.deviceError);
       return;
     }
-    this.finishCompleted(this.buildReport());
+    this.finishCompleted();
   }
 
   private finishFailed(error: VoiceMLError): void {
     // One verdict: a refusal scheduled at the making of the test arrives after
     // a stop() of the same test has ended it.
-    if (this.status === PreflightTestStatus.Failed || this.status === PreflightTestStatus.Completed) {
+    if (this.currentState === PreflightTestStatus.Failed || this.currentState === PreflightTestStatus.Completed) {
       return;
     }
     clearTimeout(this.signalingTimer);
     clearTimeout(this.echoTimer);
-    this.endTime = Date.now();
-    this.status = PreflightTestStatus.Failed;
+    this.ended = Date.now();
+    this.currentState = PreflightTestStatus.Failed;
     this.emit('failed', error);
   }
 
-  private finishCompleted(report: PreflightReport): void {
-    if (this.status === PreflightTestStatus.Failed || this.status === PreflightTestStatus.Completed) {
+  private finishCompleted(): void {
+    if (this.currentState === PreflightTestStatus.Failed || this.currentState === PreflightTestStatus.Completed) {
       return;
     }
     clearTimeout(this.signalingTimer);
     clearTimeout(this.echoTimer);
-    this.endTime = Date.now();
-    this.status = PreflightTestStatus.Completed;
-    this.emit('completed', report);
+    this.ended = Date.now();
+    this.currentState = PreflightTestStatus.Completed;
+    this.finalReport = this.buildReport();
+    this.emit('completed', this.finalReport);
   }
 
   private buildReport(): PreflightReport {
     const stats = statisticsOf(this.samples);
-    // 's SDK has the call's Sid only once the call answered, so its
-    // report of a declined call carries none; ours learns it earlier, and
-    // gives it only for a call that connected, as 's report reads.
-    const callSid = this.connectedOnce ? this.call?.parameters.CallSid : undefined;
+    const totals = this.latestSample?.totals;
     return {
-      ...(callSid ? { callSid } : {}),
-      callQuality: callQualityOf(stats.mos.average),
+      callSid: this.callSid,
+      ...(stats ? { stats, callQuality: callQualityOf(stats.mos.average) } : {}),
       ...this.iceFields(),
-      networkTiming: { signaling: this.signalingTiming, ...this.stageTimings },
+      networkTiming: { ...(this.signalingTiming ? { signaling: this.signalingTiming } : {}), ...this.stageTimings },
       samples: [...this.samples],
-      stats,
+      ...(this.options.edge !== undefined ? { selectedEdge: this.options.edge } : {}),
       testTiming: this.testTimingOf(),
-      totals: this.samples.at(-1)?.totals,
+      totals: totals && { ...totals },
       warnings: [...this.warnings],
     };
   }
 
   private iceFields(): Pick<PreflightReport, 'iceCandidateStats' | 'selectedIceCandidatePairStats' | 'isTurnRequired'> {
+    const pair = this.iceStats?.selectedIceCandidatePairStats;
     return {
       iceCandidateStats: this.iceStats?.iceCandidateStats ?? [],
-      selectedIceCandidatePairStats: this.iceStats?.selectedIceCandidatePairStats ?? null,
-      isTurnRequired: this.iceStats?.isTurnRequired ?? false,
+      ...(pair ? {
+        selectedIceCandidatePairStats: pair,
+        isTurnRequired: [pair.localCandidate, pair.remoteCandidate].some(({ candidateType }) => candidateType === 'relay'),
+      } : {}),
     };
   }
 
-  private testTimingOf(): PreflightReport["testTiming"] {
-    const end = this.endTime ?? Date.now();
-    const start = this.startTime.getTime();
-    return { start, end, duration: end - start };
+  private testTimingOf(): PreflightReport['testTiming'] {
+    const end = this.ended ?? Date.now();
+    return { start: this.began, end, duration: end - this.began };
   }
 
   private async harvestIce(): Promise<void> {
@@ -669,16 +715,26 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 }
 
-function statisticsOf(samples: PreflightSample[]): PreflightReport['stats'] {
-  const span = (values: number[]): { average: number; max: number; min: number } => ({
-    average: values.length === 0 ? 0 : values.reduce((total, value) => total + value, 0) / values.length,
-    max: values.length === 0 ? 0 : Math.max(...values),
-    min: values.length === 0 ? 0 : Math.min(...values),
-  });
+// 's statistics: from the first sample with a score on, the averages to
+// five digits, and none at all without a score.
+function statisticsOf(all: PreflightSample[]): PreflightReport['stats'] {
+  const first = all.findIndex(({ mos }) => mos !== null && mos > 0);
+  if (first < 0) {
+    return undefined;
+  }
+  const samples = all.slice(first);
+  const span = (measured: Array<number | null | undefined>): PreflightSpan => {
+    const values = measured.filter((value): value is number => typeof value === 'number');
+    return {
+      average: values.length === 0 ? 0 : Number((values.reduce((total, value) => total + value, 0) / values.length).toPrecision(5)),
+      max: values.length === 0 ? 0 : Math.max(...values),
+      min: values.length === 0 ? 0 : Math.min(...values),
+    };
+  };
   return {
-    jitter: span(samples.map(sample => sample.jitter)),
-    mos: span(samples.map(sample => sample.mos).filter((mos): mos is number => mos !== null)),
-    rtt: span(samples.map(sample => sample.rtt).filter((rtt): rtt is number => rtt !== undefined)),
+    jitter: span(samples.map(({ jitter }) => jitter)),
+    mos: span(samples.map(({ mos }) => mos)),
+    rtt: span(samples.map(({ rtt }) => rtt)),
   };
 }
 

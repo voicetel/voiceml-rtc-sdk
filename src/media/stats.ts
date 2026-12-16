@@ -93,8 +93,6 @@ export interface PreflightIceCandidate {
 export interface HarvestedIceStats {
   iceCandidateStats: PreflightIceCandidate[];
   selectedIceCandidatePairStats: { localCandidate: PreflightIceCandidate; remoteCandidate: PreflightIceCandidate } | null;
-  /** Whether the selected pair's local candidate is a relay, which a TURN server was needed for. */
-  isTurnRequired: boolean;
 }
 
 function asIceCandidate(entry: StatsEntry): PreflightIceCandidate {
@@ -142,7 +140,6 @@ export async function harvestIceStats(connection: RTCPeerConnection): Promise<Ha
       local !== undefined && remote !== undefined
         ? { localCandidate: asIceCandidate(local), remoteCandidate: asIceCandidate(remote) }
         : null,
-    isTurnRequired: local?.candidateType === 'relay',
   };
 }
 
