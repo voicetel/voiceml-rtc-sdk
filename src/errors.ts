@@ -53,6 +53,7 @@ export const ErrorCode = {
   AccessTokenExpired: 31205,
   RateExceeded: 31206,
   AccessTokenExpirationTooLong: 31207,
+  ReconnectAttempt: 31209,
   MicrophonePermissionDenied: 31401,
   MicrophoneAcquisitionFailed: 31402,
   SignalingConnectionError: 53000,
@@ -258,6 +259,14 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     explanation: 'Raised when the token expires more than 24 hours after it was issued.',
     causes: ['The token was minted with too long a lifetime.'],
     solutions: ['Mint the token with a lifetime of 24 hours or less, and the shortest that serves.'],
+  },
+  [ErrorCode.ReconnectAttempt]: {
+    code: 31209,
+    name: 'ReconnectAttemptError',
+    description: 'Reconnect attempt is not authorized.',
+    explanation: 'Raised when a call is taken over with a connectToken that another identity was given.',
+    causes: ['The access tokens of the two devices name different identities.'],
+    solutions: ['Give both devices an access token of the same identity.'],
   },
   [ErrorCode.MicrophonePermissionDenied]: {
     code: 31401,
