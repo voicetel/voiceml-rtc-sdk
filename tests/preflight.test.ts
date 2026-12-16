@@ -150,10 +150,9 @@ describe('Device.runPreflight', () => {
     const { factory, token } = fakeDeviceFactory();
     const test = Device.runPreflight(token, { deviceFactory: factory });
     expect(test).toBeInstanceOf(PreflightTest);
-    expect(test.testStatus).toBe('connecting');
-    expect(test.currentStatus).toBe('connecting');
-    expect(test.startedAt).toBeInstanceOf(Date);
-    expect(test.startedAt.getTime()).toBeGreaterThan(0);
+    expect(test.status).toBe('connecting');
+    expect(test.startTime).toBeGreaterThan(0);
+    expect([test.endTime, test.callSid, test.latestSample, test.report]).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   it('carries ’s statics: Events, Status and CallQuality', () => {
@@ -206,13 +205,13 @@ describe('a preflight test', () => {
       samples: [],
       threshold: { name: 'max', value: 5 },
     });
-    expect(test.testStatus).toBe('connected');
+    expect(test.status).toBe('connected');
 
     media.hangUp();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(events).toEqual(['connected', 'sample', 'sample', 'completed']);
-    expect(test.testStatus).toBe('completed');
+    expect(test.status).toBe('completed');
   });
 
   it('measures what the report says: the Sid, the samples, the statistics, the timings and the warning', async () => {
@@ -233,16 +232,20 @@ describe('a preflight test', () => {
     const report = reports[0];
     expect(report.callSid).toBe(media.parameters.CallSid);
     expect(report.samples.length).toBe(2);
-    expect(report.stats.jitter).toEqual({ average: 6, max: 7, min: 5 });
-    expect(report.stats.mos).toEqual({ average: 4.25, max: 4.3, min: 4.2 });
-    expect(report.stats.rtt).toEqual({ average: 25, max: 30, min: 20 });
+    expect(report.stats?.jitter).toEqual({ average: 6, max: 7, min: 5 });
+    expect(report.stats?.mos).toEqual({ average: 4.25, max: 4.3, min: 4.2 });
+    expect(report.stats?.rtt).toEqual({ average: 25, max: 30, min: 20 });
     expect(report.totals?.packetsSent).toBe(50);
     expect(report.warnings.length).toBe(0);
-    expect(report.testTiming.start).toBe(test.startedAt.getTime());
+    expect(report.testTiming.start).toBe(test.startTime);
     expect(report.testTiming.end).toBeGreaterThan(report.testTiming.start);
     expect(report.testTiming.duration).toBe(report.testTiming.end - report.testTiming.start);
-    expect(report.networkTiming.signaling.start).toBeGreaterThan(0);
-    expect(report.networkTiming.signaling.duration).toBeGreaterThanOrEqual(0);
+    expect(report.networkTiming.signaling?.start).toBeGreaterThan(0);
+    // What the test itself says once it is over.
+    expect(test.report).toBe(report);
+    expect(test.callSid).toBe(report.callSid);
+    expect(test.latestSample).toBe(report.samples[1]);
+    expect(test.endTime).toBe(report.testTiming.end);
     expect(report.callQuality).toBe('excellent');
   });
 
@@ -275,6 +278,68 @@ describe('a preflight test', () => {
     }
   });
 
+  it('reports a warning as ’s does: its name, a description and what the call raised', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const test = Device.runPreflight(token, { deviceFactory: factory, edge: 'ashburn' });
+    const raised = vi.fn();
+    test.on('warning', raised);
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    const data = { name: 'jitter', values: [7], samples: [], threshold: { name: 'max' as const, value: 5 } };
+    media.emit('warning', 'high-jitter', data);
+    media.emit('warning', 'ice-connectivity-lost');
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const description = 'Received an RTCWarning. See .rtcWarning for the RTCWarning';
+    const warnings = [{ name: 'high-jitter', description, rtcWarning: data }, { name: 'ice-connectivity-lost', description }];
+    expect(raised.mock.calls).toEqual(warnings.map((warning) => [warning]));
+    expect(test.report?.warnings).toEqual(warnings);
+    expect(test.report?.selectedEdge).toBe('ashburn');
+  });
+
+  it('counts the samples from the first with a score on, as ’s does, and averages to five digits', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    media.emit('sample', sample({ jitter: 900, mos: null }));
+    media.emit('sample', sample({ jitter: 1, mos: 4, rtt: 10 }));
+    media.emit('sample', sample({ jitter: 1, mos: 4.1, rtt: undefined }));
+    media.emit('sample', sample({ jitter: 2, mos: 4.2, rtt: 20 }));
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(test.report?.stats).toEqual({
+      jitter: { average: 1.3333, max: 2, min: 1 },
+      mos: { average: 4.1, max: 4.2, min: 4 },
+      rtt: { average: 15, max: 20, min: 10 },
+    });
+    expect(test.report?.samples).toHaveLength(4);
+  });
+
+  it('times the signalling from the call being placed to its answer', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = Object.assign(runningConnection(), { signalingState: 'have-local-offer' });
+    withPeerConnection(transport, connection);
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+    const placed = Date.now();
+
+    await vi.advanceTimersByTimeAsync(300);
+    connection.signalingState = 'stable';
+    connection.dispatchEvent(new Event('signalingstatechange'));
+    transport.calls[0].answer();
+    await vi.advanceTimersByTimeAsync(700);
+    // A later exchange, as of an ICE restart, is not the call's setup.
+    connection.dispatchEvent(new Event('signalingstatechange'));
+    transport.calls[0].hangUp();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(test.report?.networkTiming.signaling).toEqual({ start: placed, end: placed + 300, duration: 300 });
+  });
+
   it('completes empty - and does not fail - when the application declines the call', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const events: string[] = [];
@@ -297,14 +362,17 @@ describe('a preflight test', () => {
 
     expect(events).toEqual(['completed']);
     expect(failures).toEqual([]);
-    expect(test.testStatus).toBe('completed');
+    expect(test.status).toBe('completed');
     // The empty report of #172: no Sid, no samples, no pair.
     expect(reports[0].callSid).toBeUndefined();
     expect(reports[0].samples).toEqual([]);
     expect(reports[0].totals).toBeUndefined();
     expect(reports[0].iceCandidateStats).toEqual([]);
-    expect(reports[0].selectedIceCandidatePairStats).toBeNull();
-    expect(reports[0].callQuality).toBe('degraded');
+    // 's report leaves these out when there is nothing to say.
+    for (const field of ['selectedIceCandidatePairStats', 'isTurnRequired', 'stats', 'callQuality']) {
+      expect(reports[0], field).not.toHaveProperty(field);
+    }
+    expect(test.callSid).toBeUndefined();
   });
 
   it('leaves the Sid out of the report of a call that never connected, though the platform had named it', async () => {
@@ -352,7 +420,7 @@ describe('a preflight test', () => {
     await vi.advanceTimersByTimeAsync(60);
     release();
 
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
     expect(failures.length).toBe(1);
     expect(failures[0].code).toBe(53000);
     expect(failures[0].message).toContain('WebSocket Connection Timeout');
@@ -367,7 +435,7 @@ describe('a preflight test', () => {
 
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
     expect(failures.length).toBe(1);
 
     // The device is down, so a later wake finds nothing to register or call.
@@ -404,7 +472,7 @@ describe('a preflight test', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
     expect(failures).toEqual([denied]);
     expect(completed).not.toHaveBeenCalled();
     expect(transport.destroyed).toBe(true);
@@ -439,7 +507,7 @@ describe('a preflight test', () => {
 
     transport.emit('unregistered');
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(test.testStatus).toBe('connected');
+    expect(test.status).toBe('connected');
     expect(transport.destroyed).toBe(false);
 
     transport.emit('registered');
@@ -473,9 +541,9 @@ describe('a preflight test', () => {
     test.on('failed', error => failures.push(error));
 
     // Returned in connecting, so that the consumer can capture the event.
-    expect(test.testStatus).toBe('connecting');
+    expect(test.status).toBe('connecting');
     await vi.advanceTimersByTimeAsync(0);
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
     expect(failures.length).toBe(1);
     expect(failures[0].name).toBe('InvalidArgumentError');
     expect(failures[0].code).toBeUndefined();
@@ -492,11 +560,11 @@ describe('a preflight test', () => {
     test.on('failed', error => failures.push(error));
 
     await vi.advanceTimersByTimeAsync(10);
-    expect(test.testStatus).toBe('connecting');
+    expect(test.status).toBe('connecting');
     transport.refuse(31005, 'WebSocket closed wss:// signaling (code: 1006)');
     await vi.advanceTimersByTimeAsync(10);
 
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
     expect(failures.length).toBe(1);
     expect(failures[0].code).toBe(31005);
     expect(failures[0].message).toContain('WebSocket closed wss:// signaling (code: 1006)');
@@ -513,7 +581,7 @@ describe('a preflight test', () => {
     expect(failures.length).toBe(1);
     expect(failures[0].code).toBe(31008);
     expect(failures[0].message).toBe('CallCancelledError (31008): Unable to answer because the call has ended.');
-    expect(test.testStatus).toBe('failed');
+    expect(test.status).toBe('failed');
 
     // After connected, the same: a fresh device, so a fresh call.
     const again = fakeDeviceFactory();
@@ -522,7 +590,7 @@ describe('a preflight test', () => {
     second.on('failed', error => more.push(error));
     await vi.advanceTimersByTimeAsync(0);
     again.transport.calls[0].answer();
-    expect(second.testStatus).toBe('connected');
+    expect(second.status).toBe('connected');
     second.stop();
     await vi.advanceTimersByTimeAsync(0);
     expect(more.length).toBe(1);
@@ -607,7 +675,7 @@ describe('a preflight test', () => {
     const refusals: VoiceMLError[] = [];
     const test = Device.runPreflight(third.token, { deviceFactory: third.factory, fakeMicInput: true });
     test.on('failed', error => refusals.push(error));
-    expect(test.testStatus).toBe('connecting');
+    expect(test.status).toBe('connecting');
     await vi.advanceTimersByTimeAsync(0);
     expect(refusals).toHaveLength(1);
     expect(refusals[0].name).toBe('NotSupportedError');
@@ -686,8 +754,8 @@ describe('a preflight test', () => {
       localCandidate: { address: '192.0.2.10' },
       remoteCandidate: { address: '192.0.2.20' },
     });
-    // Only a relay on the LOCAL side asks for a TURN server.
-    expect(report.isTurnRequired).toBe(false);
+    // 's counts a relay on either side.
+    expect(report.isTurnRequired).toBe(true);
   });
 
   it('reads the ICE statistics at the first sample, as ’s does, and not at the answer', async () => {
@@ -736,7 +804,7 @@ describe('a preflight test', () => {
     expect(reports).toHaveLength(1);
     expect(reports[0].iceCandidateStats).toHaveLength(2);
     expect(reports[0].selectedIceCandidatePairStats).toMatchObject({ localCandidate: { address: '192.0.2.10' } });
-    expect(reports[0].isTurnRequired).toBe(false);
+    expect(reports[0].isTurnRequired).toBe(true);
     expect(audio.contexts[0].state).toBe('closed');
   });
 

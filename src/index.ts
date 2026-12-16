@@ -13,8 +13,10 @@ export type {
   PreflightNetworkTiming,
   PreflightReport,
   PreflightSample,
+  PreflightSpan,
   PreflightTestOptions,
   PreflightTiming,
+  PreflightWarning,
 } from './preflight.js';
 export { PreflightCallQuality, PreflightTestStatus } from './preflight.js';
 export { Emitter } from './emitter.js';

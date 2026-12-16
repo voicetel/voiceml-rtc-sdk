@@ -6,6 +6,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- The preflight test has 's accessors: `status`, `startTime`, `endTime`, `callSid`, `latestSample` and `report`. **`testStatus`, `currentStatus` and `startedAt` of v0.3.0-rc.1 are gone.** Its `warning` event carries one object with `name`, `description` and `rtcWarning`, and its report has 's shape: what was not measured is left out and no longer `null`, `false` or zero, a relay on either side counts for `isTurnRequired`, and `networkTiming.signaling` runs from the call being placed to its answer.
+- An attempt to open the connection that fails raises two errors, 31000 and then 31005, as in 's SDK. It raised 31005 alone.
+- A token that grants no identity is 20101, and no longer 31105.
 - `warning-cleared` for a quality warning now carries `null` as its second argument, exactly as 's does, and `warning` and `warning-cleared` for `ice-connectivity-lost` carry the name alone — no second argument that is `undefined` — as 's do. The argument lists of the two events are 's, event for event.
 - `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
@@ -59,6 +62,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A woken application whose push comes while its registration is under way is rung: the claim in it is redeemed by another registration.
+- A push registration that takes more than ten seconds, as behind a permission prompt, is used once it is there.
+- A device that stays `registered` after a refused `unregister()` has its registration refreshed, and restored when the connection is lost.
+- `unregister()` settles when the connection is lost, and no longer 32 seconds later.
+- A registrar that asks to be left alone with `Retry-After` no longer holds back the connection of a call.
+- An ICE restart that is tried again waits for a connection that was lost meanwhile. It ended the call.
+- `destroy()` closes the connections kept for a former identity, and sends no registration behind a refresh that is under way.
 - The preflight report has `networkTiming.peerConnection` and `networkTiming.dtls`. Before, both were always missing in Chromium and Firefox: the peer connection was timed from a change to `new`, the state a connection begins in and no event announces, and the DTLS timing was computed and then dropped. The peer connection is now timed from `connecting` to `connected`, as 's test times it, and the DTLS from the ICE being through to the connection being up. A stage that was over before the test watched is left out, not made up.
 - The preflight report keeps the ICE candidates and the selected pair of the open call when the call ends on this side. Before, in Chromium, the statistics were read again after the connection was closed, which answers nothing there, and the report had no candidates and `isTurnRequired: false`, over a relay too. They are read from the first sample, as 's reads them, and no longer at the answer, where no pair is chosen yet; a later reading never replaces a richer one.
 - `Device.runPreflight({ fakeMicInput })` no longer opens the microphone. Before, the call was placed with the ordinary input, the user was asked for the microphone, and a looped file fetched from `sdk..com` replaced it after the answer. The tone is now made by the SDK, as its sounds are; it is the input of the call from the start, through `fileInputStream`; the sounds of the device are off while it is in use, as 's keeps its test silent; and the tone's context is closed however the test ends, where before one was left running after every test. A browser without an `AudioContext` now fails the test with `NotSupportedError`, in 's words, where before the call went ahead on its own microphone.
