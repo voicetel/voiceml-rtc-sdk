@@ -284,8 +284,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     this.signalingTiming.duration = this.signalingTiming.end - this.signalingTiming.start;
     try {
       this.call = await device.connect();
-    } catch {
-      // A call that cannot even be placed ends the test through the device.
+    } catch (error) {
+      // A call that cannot be placed, above all for want of the microphone,
+      // rejects here alone: neither the device nor a Call raises it.
+      this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error)));
       return;
     }
     if (this.call === undefined) {
