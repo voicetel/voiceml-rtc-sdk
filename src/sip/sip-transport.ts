@@ -724,15 +724,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const next = this.resolveCredentials(token, this.defaultDomain);
     this.retainBridgeClaims(token, next);
-    // Invalidate old-principal feedback immediately, even when an established
-    // call or REGISTER makes the signalling identity change wait.
+    // Invalidate old-principal feedback immediately, even when a call or a
+    // REGISTER makes the signalling identity change wait.
     this.clearEventsForPrincipalChange(current, next, token);
     this.waitingToken = undefined;
     if (next.identity === current.identity && next.domain === current.domain) {
       const resume = this.registrationPolicy.paused;
       this.adoptToken(token, next);
       this.registerAgain(this.userAgent, resume);
-    } else if (this.hasEstablishedDialog() || this.registerPromise) {
+    } else if (this.hasTiedCall() || this.registerPromise) {
       this.waitingToken = token;
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
@@ -846,16 +846,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }, UNSENT_LIFETIME_MS);
   }
 
-  // Whether any call has an established dialog: only those defer an identity
-  // change. A call that is still connecting has no dialog yet, so it can be
-  // switched to the new identity at once.
-  private hasEstablishedDialog(): boolean {
-    return [...this.calls].some((call) => call.hasEstablishedDialog());
+  // Whether any call is tied to the present identity: those defer a change of
+  // it, from the moment they ring. One that still waits for the connection
+  // is placed as the new identity.
+  private hasTiedCall(): boolean {
+    return [...this.calls].some((call) => call.hasSession());
   }
 
   private useWaitingToken(): void {
     const token = this.waitingToken;
-    if (token === undefined || this.hasEstablishedDialog() || this.registerPromise) {
+    if (token === undefined || this.hasTiedCall() || this.registerPromise) {
       return;
     }
 
