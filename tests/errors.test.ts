@@ -35,6 +35,7 @@ const TWILIO_NAMES: Record<number, string> = {
   31205: 'JWTTokenExpiredError',
   31206: 'RateExceededError',
   31207: 'JWTTokenExpirationTooLongError',
+  31209: 'ReconnectAttemptError',
   31401: 'PermissionDeniedError',
   31402: 'AcquisitionFailedError',
   53000: 'ConnectionError',
