@@ -370,6 +370,8 @@ export interface RegistrarScript {
   challengeRegister: boolean;
   /** Require 407 proxy auth challenge on INVITE (default true). */
   challengeInvite: boolean;
+  /** If set, challenge the first authenticated REGISTER once with stale=true. */
+  staleRegister?: boolean | undefined;
   /** If set, reject authenticated REGISTER with this status/reason/X-Twilio-Error. */
   registerReject?: { status: number; reason: string; errorCode?: number } | undefined;
   /** Outgoing INVITE behaviour after auth succeeds. */
@@ -764,6 +766,12 @@ export class FakeRegistrar {
       return;
     }
 
+    if (this.script.staleRegister) {
+      this.script.staleRegister = false;
+      this.issueChallenge(msg, 'REGISTER', 401, true);
+      return;
+    }
+
     // Capture the old exchange's metadata before its response is delayed. The
     // gate is one-shot so the replacement registration can complete normally.
     const endpointEventsUrl = this.script.endpointEventsUrl;
@@ -911,11 +919,11 @@ export class FakeRegistrar {
     return true;
   }
 
-  private issueChallenge(msg: ParsedSipMessage, method: 'REGISTER' | 'INVITE', status: 401 | 407): void {
+  private issueChallenge(msg: ParsedSipMessage, method: 'REGISTER' | 'INVITE', status: 401 | 407, stale = false): void {
     const header = method === 'REGISTER' ? 'WWW-Authenticate' : 'Proxy-Authenticate';
     const reason = status === 401 ? 'Unauthorized' : 'Proxy Authentication Required';
     this.reply(msg, status, reason, [
-      `${header}: Digest realm="${this.realm}", nonce="${this.nextNonce()}", algorithm=MD5, qop="auth"`,
+      `${header}: Digest realm="${this.realm}", nonce="${this.nextNonce()}", algorithm=MD5, qop="auth"${stale ? ', stale=true' : ''}`,
     ]);
   }
 
