@@ -20,7 +20,7 @@ describe.each(workflows)('%s', (_name, source) => {
     const runners = all(source, /^\s*runs-on: (.+)$/gm);
 
     expect(runners.length).toBeGreaterThan(0);
-    expect(runners.filter((runner) => !/^ubuntu-\d+\.\d+$/.test(runner))).toEqual([]);
+    expect(runners.filter((runner) => !/^(ubuntu-\d+\.\d+|macos-\d+)$/.test(runner))).toEqual([]);
   });
 
   it('does not leave the token of the checkout in the working tree', () => {
@@ -32,7 +32,7 @@ describe('the credentials of the test account', () => {
   const live = workflows.filter(([, source]) => /secrets\.TEST_/.test(source));
 
   it('are read by the live checks alone', () => {
-    expect(live.map(([name]) => name).sort()).toEqual(['live-call.yml', 'live-pstn.yml', 'live-push.yml', 'live-register.yml']);
+    expect(live.map(([name]) => name).sort()).toEqual(['live-call.yml', 'live-pstn.yml', 'live-push.yml', 'live-register.yml', 'live-safari.yml']);
   });
 
   it.each(live)('%s reads them in the environment that only main deploys to', (_name, source) => {
