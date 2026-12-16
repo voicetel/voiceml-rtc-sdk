@@ -1560,6 +1560,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
       this.emit('error', failure);
       this.reportUnopened(failure);
+      // A listener may have ended the transport on that error. Nothing will
+      // open a socket for a waiter now: that destroy() has already been past
+      // abandonWaiters(), and it schedules no reconnect. The waiter is told
+      // what destroy() tells one, so that register() settles as it does then.
+      if (this.destroyed) {
+        throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+      }
     }
 
     await new Promise<void>((resolve, reject) => {
