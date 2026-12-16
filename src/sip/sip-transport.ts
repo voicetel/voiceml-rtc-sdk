@@ -53,7 +53,13 @@ type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' }
 let cachedSipModule: Promise<SipModule> | undefined;
 
 function loadSipModule(): Promise<SipModule> {
-  cachedSipModule ??= import('sip.js');
+  // One that fails, as a chunk that is fetched while the network is down, is
+  // forgotten, so that the next attempt to connect loads it anew. It counts
+  // as a connection that could not be opened, which is waited for.
+  cachedSipModule ??= import('sip.js').catch((error: unknown) => {
+    cachedSipModule = undefined;
+    throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'The SIP library could not be loaded.', error);
+  });
   return cachedSipModule;
 }
 
@@ -2138,8 +2144,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   /** Whether there is something for a reconnect to do. */
   private needsSocket(): boolean {
-    if (this.destroyed || this.suspended || !this.userAgent) {
+    if (this.destroyed || this.suspended) {
       return false;
+    }
+    // Without a user agent there is nothing to restore, and still a caller
+    // may wait for the first connection.
+    if (!this.userAgent) {
+      return this.connectionWaiters.length > 0;
     }
 
     return this.canRegister() || (!this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0));

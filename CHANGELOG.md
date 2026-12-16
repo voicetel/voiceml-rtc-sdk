@@ -58,7 +58,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- In Chromium, one lost connection of the media raises `ice-connectivity-lost` once, and no longer twice with a clearing in between, and one recovery raises `reconnected` once.
 - In Safari, on a page the user has not clicked yet, a call no longer raises an `error` (53405) over the speaker: the choice of one is tried again on the next click or key, and the default one plays meanwhile.
+- `Device.runPreflight()` goes on when the platform closes its connection in good order during the call. Before, it raised `completed` at once and left the call and the microphone open. Its device is also destroyed when the registration fails; it could connect again and place a call.
 - `Device.runPreflight()` fails when its call cannot be placed, with the reason: 31401 for a microphone that was refused. Before, the test stayed in `connecting` for good.
 - `updateToken()` for another identity waits for a call that is still ringing, as it does for one that is answered. Before, such a call could be neither answered nor cancelled.
 - `Device.runPreflight()` ends when the signaling socket cannot be opened. Before, with no network or with a port that cannot be opened, the test stayed in `connecting` for good: a device destroyed from inside the handler of its own error left its registration unsettled, and the test waited for that. The test also raises `ConnectionError` with 53000, and no longer 31005, at the signaling timeout, as 's SDK does; `CallCancelledError` (31008) says `Unable to answer because the call has ended`, which is 's text and no longer a note of ours; and a token that is not a string fails the test on a later tick with `InvalidArgumentError` instead of being thrown, as 's does, so that the consumer can capture the event.
@@ -98,6 +100,7 @@ The first version that places and takes calls.
 - Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
 - The `Call` statics of 's SDK: `Codec`, `MediaFailure`, `IceGatheringFailureReason`, `FeedbackIssue` and `FeedbackScore`.
 - `device.audio`: the microphones and speakers there are, and which is used, during a call too. A change applies to every call in progress or to none.
+- `register()` and `connect()` go on once the network is back when `sip.js` itself could not be loaded, as in an application whose bundler loads it apart. Before, they hung until the page was loaded again.
 - Remote audio that the browser refuses to play raises a `PlaybackError`, which does not end the call, and is tried again on the next click or key.
 - `sip.codecPreferences`, `sip.iceServers` and `sip.iceGatheringTimeoutMs`.
 
