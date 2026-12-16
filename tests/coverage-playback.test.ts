@@ -2,7 +2,7 @@
 // lands before the refusal, a gesture on audio that is already playing, and a
 // sink choice that fails after the stop.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlaybackError, startPlayback } from '../src/sip/playback.js';
 
 function fakeDocument() {
@@ -62,7 +62,7 @@ describe('startPlayback()', () => {
     vi.stubGlobal('document', document);
     const report = vi.fn();
     const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
-    await vi.waitFor(() => expect(document.count('click')).toBe(1));
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
 
     // The element is playing now; the gesture must not replay it.
     audio.paused = false;
@@ -116,7 +116,7 @@ describe('startPlayback()', () => {
     const report = vi.fn();
     const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
 
-    await vi.waitFor(() => expect(document.count('click')).toBe(1));
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
     expect(document.count('click')).toBe(1);
     stop();
     expect(document.count('click')).toBe(0);
@@ -124,81 +124,55 @@ describe('startPlayback()', () => {
     vi.unstubAllGlobals();
   });
 
-  describe('an element that may start by itself', () => {
-    const blocked = new DOMException('Gesture required', 'NotAllowedError');
-    const start = (error: unknown = blocked, readyState = 4) => {
-      const audio = Object.assign(new EventTarget(), {
-        play: vi.fn().mockRejectedValue(error), paused: true, readyState,
-      });
+  describe('a speaker that needs a gesture', () => {
+    const refused = new DOMException('A user gesture is required', 'NotAllowedError');
+    const start = (setSinkId: ReturnType<typeof vi.fn>) => {
+      const audio = { play: vi.fn().mockResolvedValue(undefined), setSinkId, sinkId: '', paused: false };
       const document = fakeDocument();
       vi.stubGlobal('document', document);
       const report = vi.fn();
-      const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
+      const stop = startPlayback(audio as unknown as HTMLAudioElement, 'headset', report);
       return { audio, document, report, stop };
     };
 
-    beforeEach(() => {
-      vi.useFakeTimers();
-    });
-
     afterEach(() => {
-      vi.useRealTimers();
       vi.unstubAllGlobals();
     });
 
-    it('raises nothing when it does', async () => {
-      const { audio, report } = start();
-      await vi.advanceTimersByTimeAsync(1_000);
-      audio.paused = false;
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(report).not.toHaveBeenCalled();
-    });
-
-    it('is reported once when it stays blocked, and still plays on a click', async () => {
-      const { audio, document, report } = start();
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(report).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(report).toHaveBeenCalledOnce();
-      expect(report.mock.calls[0][0].originalError).toBe(blocked);
+    it('is chosen on the next click, and the audio plays meanwhile without an error', async () => {
+      const setSinkId = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue(undefined);
+      const { audio, document, report } = start(setSinkId);
+      await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+      expect(setSinkId).toHaveBeenCalledOnce();
 
       document.dispatch('click');
-      expect(audio.play).toHaveBeenCalledTimes(2);
-    });
-
-    it('is given its time from when there is audio to play', async () => {
-      const { audio, report } = start(blocked, 0);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(report).not.toHaveBeenCalled();
-
-      audio.dispatchEvent(new Event('loadeddata'));
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(report).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(report).toHaveBeenCalledOnce();
-    });
-
-    it('is not reported when the call is over before there is any audio', async () => {
-      const { audio, report, stop } = start(blocked, 0);
-      await vi.advanceTimersByTimeAsync(0);
-      stop();
-      audio.dispatchEvent(new Event('loadeddata'));
-      await vi.advanceTimersByTimeAsync(10_000);
+      document.dispatch('keydown');
+      expect(setSinkId.mock.calls).toEqual([['headset'], ['headset']]);
+      expect(audio.play).toHaveBeenCalledOnce();
       expect(report).not.toHaveBeenCalled();
     });
 
-    it('is not reported after the call is over', async () => {
-      const { report, stop } = start();
-      await vi.advanceTimersByTimeAsync(1_000);
-      stop();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(report).not.toHaveBeenCalled();
+    it('is reported when it is refused again', async () => {
+      const { audio, document, report } = start(vi.fn().mockRejectedValue(refused));
+      await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+      document.dispatch('click');
+      await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+      expect(report.mock.calls[0][0]).toMatchObject({ explanation: 'Could not select the audio output.', originalError: refused });
+      expect(document.count('click')).toBe(0);
     });
 
-    it('is reported at once when it fails for another reason', async () => {
-      const { report } = start(new DOMException('No', 'NotSupportedError'));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(report).toHaveBeenCalledOnce();
+    it('is left alone when another one was chosen since, or the call is over', async () => {
+      const setSinkId = vi.fn().mockRejectedValue(refused);
+      const { audio, document } = start(setSinkId);
+      await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+      audio.sinkId = 'loudspeaker';
+      document.dispatch('click');
+      expect(setSinkId).toHaveBeenCalledOnce();
+
+      const other = start(vi.fn().mockRejectedValue(refused));
+      await vi.waitFor(() => expect(other.audio.play).toHaveBeenCalledOnce());
+      other.stop();
+      expect(other.document.count('click')).toBe(0);
     });
   });
 });
