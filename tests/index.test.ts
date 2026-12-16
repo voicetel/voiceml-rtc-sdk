@@ -85,7 +85,7 @@ describe('the public API surface', () => {
   });
 
   it('exports the version, state constants and error codes', () => {
-    expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(VERSION).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/);
     expect(Device.version).toBe(VERSION);
     expect(Device.packageName).toBe('@voicetel/voiceml-rtc-sdk');
     expect(typeof Device.isSupported).toBe('boolean');
