@@ -122,13 +122,11 @@ function recordOf(value: unknown, what: string): Record<string, string> | undefi
     throw new InvalidArgumentError(`Invalid connectToken: ${what}`);
   }
 
-  const out: Record<string, string> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof item !== 'string') {
-      throw new InvalidArgumentError(`Invalid connectToken: ${what}`);
-    }
-    out[key] = item;
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (!entries.every((entry): entry is [string, string] => typeof entry[1] === 'string')) {
+    throw new InvalidArgumentError(`Invalid connectToken: ${what}`);
   }
 
-  return out;
+  // Not by assignment, which would lose one named __proto__.
+  return Object.fromEntries(entries);
 }
