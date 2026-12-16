@@ -7,6 +7,16 @@ export { Call } from './call.js';
 export type { CallEvents } from './call.js';
 export { Device } from './device.js';
 export type { ConnectOptions, DeviceEvents, DeviceOptions, UpdateDeviceOptions } from './device.js';
+export { PreflightTest } from './preflight.js';
+export type {
+  PreflightEvents,
+  PreflightNetworkTiming,
+  PreflightReport,
+  PreflightSample,
+  PreflightTestOptions,
+  PreflightTiming,
+} from './preflight.js';
+export { PreflightCallQuality, PreflightTestStatus } from './preflight.js';
 export { Emitter } from './emitter.js';
 export type { EventMap } from './emitter.js';
 // Custom transports use the conversion helpers to report failures in the
