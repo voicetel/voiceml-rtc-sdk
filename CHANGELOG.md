@@ -99,6 +99,7 @@ The first version that places and takes calls.
 - Call quality: `sample` once a second, `volume` twenty times a second, and `warning` / `warning-cleared`, with the measures, thresholds and public names of 's Voice SDK 2.19 (`network-quality-*` and `audio-level-*`).
 - The `Call` statics of 's SDK: `Codec`, `MediaFailure`, `IceGatheringFailureReason`, `FeedbackIssue` and `FeedbackScore`.
 - `device.audio`: the microphones and speakers there are, and which is used, during a call too. A change applies to every call in progress or to none.
+- `register()` and `connect()` go on once the network is back when `sip.js` itself could not be loaded, as in an application whose bundler loads it apart. Before, they hung until the page was loaded again.
 - Remote audio that the browser refuses to play raises a `PlaybackError`, which does not end the call, and is tried again on the next click or key.
 - `sip.codecPreferences`, `sip.iceServers` and `sip.iceGatheringTimeoutMs`.
 
