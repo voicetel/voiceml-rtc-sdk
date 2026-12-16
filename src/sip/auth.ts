@@ -58,6 +58,9 @@ export function resolveTokenCredentials(token: string, defaultDomain: string): S
   if (!claims) {
     throw voiceMLError(ErrorCode.AccessTokenInvalidVoice, 'The access token cannot be read.');
   }
+  // 's platform says 20101 of a token that grants nobody anything. An
+  // identity that is there and malformed is another matter.
+  if (identity === undefined) throw voiceMLError(ErrorCode.AccessTokenInvalidVoice);
   if (!isClientIdentity(identity)) throw voiceMLError(ErrorCode.InvalidClientName);
 
   return {
