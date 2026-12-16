@@ -41,8 +41,9 @@ export function parseLogLevel(level: LogLevel | undefined, fallback: LogLevelNam
  */
 export function redact(message: string): string {
   return redactPushToken(message)
-    .replace(/^((?:Proxy-)?Authorization:).*$/gim, '$1 [redacted]')
+    .replace(/^((?:Proxy-)?Authorization:|X-VoiceML-Bridge-Token:).*$/gim, '$1 [redacted]')
     .replace(/\b(token|response)="[^"]*"/gi, '$1="[redacted]"')
+    .replace(/\beyJ[\w-]*(?:\.[\w-]*){4}/g, '[redacted]')
     .replace(/\beyJ[\w-]*\.[\w-]+(?:\.[\w-]*)?/g, '[redacted]');
 }
 
