@@ -24,6 +24,7 @@ import type {
   PushNotification,
   PushRegistration,
 } from '../src/push/index.js';
+import { BridgeClaimQueue, captureBridgeClaim } from '../src/push/bridge-claims.js';
 import { installTokenAuthentication, resolveTokenCredentials } from '../src/sip/auth.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
@@ -267,6 +268,84 @@ describe('parsePushNotification', () => {
     expect(parsePushNotification({ type: 'incoming_call', callId: '  ', callerName: '' })).toBeNull();
     expect(parsePushNotification({ type: 'incoming_call', verStat: 'TN-Validation-Passed-A' })).toBeNull();
     expect(parsePushNotification({ type: 'call_ended' })).toBeNull();
+  });
+
+  it('accepts a compact-JWE client notification without exposing its token', () => {
+    const token = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXY.Y2lwaGVy.dGFn';
+    const parsed = parsePushNotification({
+      twi_call_sid: 'CA55555555555555555555555555555555',
+      twi_from: '+15550001111', twi_to: 'client:alice', twi_bridge_token: token,
+    });
+    expect(parsed).toEqual({ type: 'incoming_call', callerNumber: '+15550001111' });
+    expect(JSON.stringify(parsed)).not.toContain(token);
+  });
+
+  it.each([
+    '', '   ', 'not-a-jwe', 'one.two.three', 42, null,
+    'eyJh..aXY.Y2lwaGVy.dGFn\r\nX-Injected: true',
+  ])('rejects only the malformed bridge capability %j, not the ordinary wake', token => {
+    expect(parsePushNotification({ twi_bridge_token: token, twi_from: '+15550001111' })).toEqual({
+      type: 'incoming_call', callerNumber: '+15550001111',
+    });
+  });
+});
+
+describe('Client Call Notification bridge claims', () => {
+  const one = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXYtb25l.Y2lwaGVyLWFsbGE.dGFnLW9uZQ';
+  const two = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXYtdHdv.Y2lwaGVyLWJlbGE.dGFnLXR3bw';
+  const payload = (token: string, to = 'client:alice') => ({
+    twi_call_sid: 'CA55555555555555555555555555555555', twi_to: to, twi_bridge_token: token,
+  });
+
+  it('binds a claim to the current account/identity and refuses a different target', () => {
+    expect(captureBridgeClaim(payload(one), TOKEN)).toEqual({
+      token: one, account: 'AC11111111111111111111111111111111', identity: 'alice',
+    });
+    expect(captureBridgeClaim(payload(one, 'client:bob'), TOKEN)).toBeUndefined();
+    expect(captureBridgeClaim(payload(one), 'opaque-token')).toBeUndefined();
+  });
+
+  it('deduplicates, consumes once, retains FIFO order and drops only the matching wake', () => {
+    const queue = new BridgeClaimQueue();
+    const first = captureBridgeClaim(payload(one), TOKEN)!;
+    const second = captureBridgeClaim(payload(two), TOKEN)!;
+    const wakeOne: PushIncomingCallNotification = { type: 'incoming_call' };
+    const wakeDuplicate: PushIncomingCallNotification = { type: 'incoming_call' };
+    const wakeTwo: PushIncomingCallNotification = { type: 'incoming_call' };
+    queue.add(first, wakeOne);
+    queue.add(first, wakeDuplicate);
+    queue.add(second, wakeTwo);
+    expect(queue.size).toBe(2);
+
+    // A metadata merge replaces the controller's notification object. The
+    // queue follows that replacement, so only the old reference is harmless.
+    queue.dropWake(wakeOne);
+    expect(queue.size).toBe(2);
+    queue.dropWake(wakeDuplicate);
+    expect(queue.size).toBe(1);
+    expect(queue.take(TOKEN, 'alice')).toBe(two);
+    expect(queue.take(TOKEN, 'alice')).toBeUndefined();
+    expect(queue.has(two)).toBe(true);
+    queue.add(second, wakeTwo);
+    expect(queue.size).toBe(0);
+
+    queue.add(first, wakeOne);
+    queue.retain(tokenExpiringAt(FUTURE_EXP, 'bob'), 'bob');
+    expect(queue.size).toBe(0);
+  });
+
+  it('drops every token merged into one Call-ID on timeout or end', () => {
+    const queue = new BridgeClaimQueue();
+    const first = captureBridgeClaim({ ...payload(one), callId: 'shared-call' }, TOKEN)!;
+    const second = captureBridgeClaim({ ...payload(two), callId: 'shared-call' }, TOKEN)!;
+    queue.add(first, { type: 'incoming_call', callId: 'shared-call' });
+    queue.add(second, { type: 'incoming_call', callId: 'shared-call' });
+    queue.dropWake({ type: 'incoming_call', callId: 'shared-call' });
+    expect(queue.size).toBe(0);
+
+    queue.add(first, { type: 'incoming_call', callId: 'shared-call' });
+    queue.dropCall('shared-call');
+    expect(queue.size).toBe(0);
   });
 });
 
