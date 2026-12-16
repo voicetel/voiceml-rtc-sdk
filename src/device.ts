@@ -18,6 +18,8 @@ import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
+import { PreflightTest } from './preflight.js';
+import type { PreflightTestOptions } from './preflight.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
 import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
@@ -275,6 +277,16 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /** The version of this package. */
   static readonly version = VERSION;
+
+  /**
+   * Runs a connectivity test: one call to the token's application, measured.
+   * The test is returned at once, in `connecting` state, and ends itself in
+   * `completed` or `failed`. The application's TwiML governs the call - a
+   * declined call completes the test with an empty report.
+   */
+  static runPreflight(token: string, options: PreflightTestOptions = {}): PreflightTest {
+    return new PreflightTest(token, options);
+  }
 
   /** The extension of a sound file this browser can play. */
   static get extension(): 'mp3' | 'ogg' {

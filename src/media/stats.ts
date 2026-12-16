@@ -51,6 +51,113 @@ interface StatsEntry {
   nominated?: boolean;
   selected?: boolean;
   state?: string;
+  candidateType?: string;
+  deleted?: boolean;
+  networkType?: string;
+  port?: number;
+  priority?: number;
+  protocol?: string;
+  relatedAddress?: string | null;
+  relatedPort?: number | null;
+  tcpType?: string | null;
+  transportId?: string;
+  usernameFragment?: string;
+}
+
+/**
+ * An ICE candidate as the preflight report carries it: the browser's own
+ * entry, with 's field spellings (`local-candidate` and
+ * `remote-candidate` types among them).
+ */
+export interface PreflightIceCandidate {
+  id: string;
+  timestamp: number;
+  type: 'local-candidate' | 'remote-candidate';
+  address: string | undefined;
+  candidateType: string | undefined;
+  deleted: boolean | undefined;
+  ip: string | undefined;
+  isRemote: boolean;
+  networkType: string | undefined;
+  port: number | undefined;
+  priority: number | undefined;
+  protocol: string | undefined;
+  relatedAddress: string | null | undefined;
+  relatedPort: number | null | undefined;
+  tcpType: string | null | undefined;
+  transportId: string | undefined;
+  usernameFragment: string | undefined;
+}
+
+/** The ICE statistics of a peer connection, in 's preflight report shape. */
+export interface HarvestedIceStats {
+  iceCandidateStats: PreflightIceCandidate[];
+  selectedIceCandidatePairStats: { localCandidate: PreflightIceCandidate; remoteCandidate: PreflightIceCandidate } | null;
+  /** Whether the selected pair's local candidate is a relay, which a TURN server was needed for. */
+  isTurnRequired: boolean;
+}
+
+function asIceCandidate(entry: StatsEntry): PreflightIceCandidate {
+  return {
+    id: entry.id,
+    timestamp: entry.timestamp,
+    type: entry.type as PreflightIceCandidate['type'],
+    address: entry.address ?? entry.ip,
+    candidateType: entry.candidateType,
+    deleted: entry.deleted,
+    ip: entry.address ?? entry.ip,
+    isRemote: entry.type === 'remote-candidate',
+    networkType: entry.networkType,
+    port: entry.port,
+    priority: entry.priority,
+    protocol: entry.protocol,
+    relatedAddress: entry.relatedAddress ?? null,
+    relatedPort: entry.relatedPort ?? null,
+    tcpType: entry.tcpType ?? null,
+    transportId: entry.transportId,
+    usernameFragment: entry.usernameFragment,
+  };
+}
+
+/**
+ * Reads the ICE statistics of a peer connection in one sweep. The selected
+ * pair is the transport entry's choice where the browser reports one, else
+ * the succeeded nominated pair, as the samples read it.
+ */
+export async function harvestIceStats(connection: RTCPeerConnection): Promise<HarvestedIceStats> {
+  const report = (await connection.getStats()) as unknown as ReadonlyMap<string, StatsEntry>;
+  const entries = [...report.values()];
+  const candidates = new Map(
+    entries
+      .filter((entry) => entry.type === 'local-candidate' || entry.type === 'remote-candidate')
+      .map((entry) => [entry.id, entry]),
+  );
+  const pair = selectedPairOf(report, entries);
+  const local = candidates.get(pair?.localCandidateId ?? '');
+  const remote = candidates.get(pair?.remoteCandidateId ?? '');
+
+  return {
+    iceCandidateStats: [...candidates.values()].map(asIceCandidate),
+    selectedIceCandidatePairStats:
+      local !== undefined && remote !== undefined
+        ? { localCandidate: asIceCandidate(local), remoteCandidate: asIceCandidate(remote) }
+        : null,
+    isTurnRequired: local?.candidateType === 'relay',
+  };
+}
+
+// The pair the browser has chosen: the transport entry's selection where it
+// reports one, else the succeeded nominated pair, as the samples read it.
+function selectedPairOf(report: ReadonlyMap<string, StatsEntry>, entries: StatsEntry[]): StatsEntry | undefined {
+  const selectedId = entries.filter((entry) => entry.type === 'transport').at(-1)?.selectedCandidatePairId;
+  if (selectedId !== undefined) {
+    const chosen = report.get(selectedId);
+    if (chosen !== undefined) {
+      return chosen;
+    }
+  }
+
+  return entries.find((entry) => entry.type === 'candidate-pair' && (entry.selected || (entry.nominated && entry.state === 'succeeded')));
 }
 
 const SECOND = 1_000;

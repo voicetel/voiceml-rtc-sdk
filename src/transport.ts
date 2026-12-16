@@ -288,4 +288,17 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
 
   /** The audio this device receives, once there is any. */
   getRemoteStream(): MediaStream | undefined;
+
+  /**
+   * The call's peer connection, where the transport has one. A preflight
+   * test reads the ICE statistics of the call through it.
+   */
+  getPeerConnection?(): RTCPeerConnection | undefined;
+
+  /**
+   * Replaces the audio this device sends with the stream given, once the
+   * call's media is up. The fake microphone input of a preflight test uses
+   * it; an application has setAudioConstraints and setInputDevice instead.
+   */
+  setLocalStream?(stream: MediaStream): Promise<void>;
 }
