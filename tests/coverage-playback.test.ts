@@ -2,7 +2,7 @@
 // lands before the refusal, a gesture on audio that is already playing, and a
 // sink choice that fails after the stop.
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaybackError, startPlayback } from '../src/sip/playback.js';
 
 function fakeDocument() {
@@ -122,5 +122,60 @@ describe('startPlayback()', () => {
     expect(document.count('click')).toBe(0);
     expect(document.count('keydown')).toBe(0);
     vi.unstubAllGlobals();
+  });
+
+  describe('an element that may start by itself', () => {
+    const blocked = new DOMException('Gesture required', 'NotAllowedError');
+    const start = (error: unknown = blocked) => {
+      const audio = { play: vi.fn().mockRejectedValue(error), paused: true, autoplay: true };
+      const document = fakeDocument();
+      vi.stubGlobal('document', document);
+      const report = vi.fn();
+      const stop = startPlayback(audio as unknown as HTMLAudioElement, '', report);
+      return { audio, document, report, stop };
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('raises nothing when it does', async () => {
+      const { audio, report } = start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      audio.paused = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it('is reported once when it stays blocked, and still plays on a click', async () => {
+      const { audio, document, report } = start();
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(report).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(report).toHaveBeenCalledOnce();
+      expect(report.mock.calls[0][0].originalError).toBe(blocked);
+
+      document.dispatch('click');
+      expect(audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('is not reported after the call is over', async () => {
+      const { report, stop } = start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      stop();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it('is reported at once when it fails for another reason', async () => {
+      const { report } = start(new DOMException('No', 'NotSupportedError'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(report).toHaveBeenCalledOnce();
+    });
   });
 });
