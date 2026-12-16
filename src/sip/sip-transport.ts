@@ -1958,6 +1958,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       // The refresh sip.js sends by itself may be under way.
       const ready = isWaiting(reg) ? settled(reg) : undefined;
       const send = (): Promise<unknown> => {
+        // It can have waited for another one's answer, and the transport be
+        // over since: a REGISTER now would undo the un-REGISTER.
+        if (done || this.destroyed) {
+          return Promise.resolve();
+        }
         const credential = this.token;
         const discoveryGeneration = this.events.currentGeneration;
         this.registrationPolicy.check(credential);
