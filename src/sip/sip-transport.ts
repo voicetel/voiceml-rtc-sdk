@@ -480,6 +480,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  private settleUnregister: (() => void) | undefined;
   /** `registering` was raised, and what came of it was not yet. */
   private restoring = false;
   /** The page is in the back/forward cache: no connection is opened. */
@@ -1016,6 +1017,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     clearRegistererAuthHeaders(reg);
     contact?.offer();
     await new Promise<void>((resolve, reject) => {
+      this.settleUnregister = resolve;
       void reg
         .unregister({
           requestDelegate: {
@@ -1044,6 +1046,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         .catch((error: unknown) => {
           reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
         });
+    }).finally(() => {
+      this.settleUnregister = undefined;
     });
   }
 
@@ -2118,6 +2122,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.callsLoseSignalling();
     this.registrationEnded();
+    // The device is unregistered with its socket, which is what unregister()
+    // waits for, as 's does. sip.js would say so after 32 seconds.
+    this.settleUnregister?.();
     this.scheduleReconnect();
   }
 
