@@ -351,6 +351,48 @@ describe('changing the speaker', () => {
     expect(audios).toHaveLength(0);
   });
 
+  it('does not let a stale failure of an addition invalidate the newer one of the same device', async () => {
+    await transport.useOutputs(['desk', 'shelf']);
+
+    // The call is wired on the published selection: the shelf element of the
+    // wiring is held choosing its sink.
+    const first = deferred();
+    sinkGates.set('shelf', first);
+    const [call] = await openCalls(1);
+    const errors: unknown[] = [];
+    call.on('error', (error: unknown) => errors.push(error));
+    await flushMicrotasks();
+
+    // The application asks for the same set: the wiring's addition is still
+    // pending, so a second addition of the shelf starts, held in its turn.
+    const second = deferred();
+    sinkGates.set('shelf', second);
+    const change = transport.useOutputs(['desk', 'shelf']);
+    await flushMicrotasks();
+
+    // The held first addition fails while the second is in flight. Its
+    // failure is stale: it must not surface, and must not invalidate the
+    // newer, healthy addition of the same device.
+    speakers[1].refuse = 'shelf';
+    first.resolve();
+    await flushMicrotasks();
+
+    second.resolve();
+    await expect(change).resolves.toBeUndefined();
+    await flushMicrotasks();
+
+    // The newer addition plays and is tracked; the stale one was abandoned
+    // silently, and its element closed.
+    expect(errors).toHaveLength(0);
+    expect(speakers).toHaveLength(3);
+    expect(speakers.map(({ device }) => device)).toEqual(['desk', '', 'shelf']);
+    expect(speakers.map(({ paused }) => paused)).toEqual([false, true, false]);
+
+    // The tracked element is closed as the call ends.
+    call.disconnect();
+    await vi.waitFor(() => expect(speakers.map(({ paused }) => paused)).toEqual([true, true, true]));
+  });
+
   it('wires a call accepted during a speaker change on the new device', async () => {
     await openCalls(1);
     const gate = deferred();

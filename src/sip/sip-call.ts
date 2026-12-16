@@ -1847,14 +1847,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * Makes an element on the given device, or returns null when the call ends
-   * or the device is removed while its sink is being chosen. A removal or a
-   * further addition of the same id bumps the device's version, so a stale
-   * element is abandoned rather than played or tracked; the id is recorded
-   * as pending, under this addition's version, so a switch taken while the
-   * sink is chosen can see and remove it. An addition lifts only its own
-   * record: one a further addition of the same id replaced leaves the newer
-   * one visible until that is through.
+   * Makes an element on the given device, or returns null when the call ends,
+   * the device is removed, or a further addition of the same id replaces it
+   * — with a sink that fails while it is being chosen too, so a stale failure
+   * never surfaces and never touches the addition that replaced it. A removal
+   * or a further addition of the same id bumps the device's version, so a
+   * stale element is abandoned rather than played or tracked; the id is
+   * recorded as pending, under this addition's version, so a switch taken
+   * while the sink is chosen can see and remove it. An addition lifts only
+   * its own record: one a further addition of the same id replaced leaves the
+   * newer one visible until that is through.
    */
   private async chooseExtra(deviceId: string, remote: MediaStream): Promise<HTMLAudioElement | null> {
     const version = (this.outputVersions.get(deviceId) ?? 0) + 1;
@@ -1871,12 +1873,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.pendingExtras.get(deviceId) === version) {
         this.pendingExtras.delete(deviceId);
       }
-      // Nothing may be left behind: a created element is paused and detached,
-      // also when choosing its sink is what failed.
-      if (typeof element.pause === 'function') {
-        element.pause();
+      SipTransportCall.abandonElement(element);
+      // An addition a newer one of the same id replaced is no news: its
+      // failure must not surface, or the removal it brings about would
+      // invalidate the newer, healthy addition. The newer one answers for
+      // the device from here.
+      if (this.outputVersions.get(deviceId) !== version) {
+        return null;
       }
-      element.srcObject = null;
       throw error;
     }
 
@@ -1884,15 +1888,20 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.pendingExtras.delete(deviceId);
     }
     if (this.outputVersions.get(deviceId) !== version || this.hasEnded()) {
-      // Nothing may be left behind: a created element is paused and detached.
-      if (typeof element.pause === 'function') {
-        element.pause();
-      }
-      element.srcObject = null;
+      SipTransportCall.abandonElement(element);
       return null;
     }
 
     return element;
+  }
+
+  // Nothing may be left behind: a created element that never joined the call
+  // is paused and detached, also when choosing its sink is what failed.
+  private static abandonElement(element: HTMLAudioElement): void {
+    if (typeof element.pause === 'function') {
+      element.pause();
+    }
+    element.srcObject = null;
   }
 
   // On the first wiring of the call a speaker that cannot be had is an
