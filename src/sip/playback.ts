@@ -13,6 +13,13 @@ export class PlaybackError extends VoiceMLError {
   }
 }
 
+/**
+ * How long an element that is refused has to start by its `autoplay`. Safari
+ * refuses `play()` on a page without a gesture, and lets the element start as
+ * soon as the page has the microphone.
+ */
+const AUTOPLAY_GRACE_MS = 2_000;
+
 /** Retry blocked audio once, inside the gesture so user activation is still valid. */
 export function startPlayback(
   audio: HTMLAudioElement,
@@ -22,11 +29,19 @@ export function startPlayback(
   const controller = new AbortController();
   const { signal } = controller;
 
+  function reportUnlessStarted(error: PlaybackError): void {
+    const timer = setTimeout(() => {
+      if (audio.paused !== false) report(error);
+    }, AUTOPLAY_GRACE_MS);
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }
+
   async function play(retry: boolean): Promise<void> {
     try {
       await audio.play?.();
     } catch (error) {
       if (signal.aborted) return;
+      const failure = new PlaybackError('Could not play remote audio.', error);
       if (retry && (error as Error | null)?.name === 'NotAllowedError') {
         const resume = (): void => {
           document.removeEventListener('click', resume);
@@ -35,8 +50,12 @@ export function startPlayback(
         };
         document.addEventListener('click', resume, { signal });
         document.addEventListener('keydown', resume, { signal });
+        if (audio.autoplay) {
+          reportUnlessStarted(failure);
+          return;
+        }
       }
-      report(new PlaybackError('Could not play remote audio.', error));
+      report(failure);
     }
   }
 
