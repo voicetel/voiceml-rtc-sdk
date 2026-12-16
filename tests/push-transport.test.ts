@@ -364,6 +364,8 @@ describe('SipTransport push registration', () => {
     await vi.waitFor(() => expect(authenticated()).toBe(1));
 
     device.handlePushNotification(bridgePayload(BRIDGE_ONE));
+    // The wake joins the registration that is under way.
+    await vi.advanceTimersByTimeAsync(10);
     release();
     await registering;
     await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]));
