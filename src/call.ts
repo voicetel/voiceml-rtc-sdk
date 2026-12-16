@@ -440,6 +440,24 @@ export class Call extends PublicEmitter<CallEvents> {
     return this.media.callerInfo;
   }
 
+  /**
+   * The call's peer connection, where the media has one. A preflight test
+   * reads the ICE statistics of the call through it. An extension 's
+   * Call does not have.
+   */
+  getPeerConnection(): RTCPeerConnection | undefined {
+    return this.media.getPeerConnection?.();
+  }
+
+  /**
+   * Replaces the audio this device sends with the stream given, once the
+   * call's media is up. The fake microphone input of a preflight test uses
+   * it. An extension 's Call does not have.
+   */
+  async setLocalStream(stream: MediaStream): Promise<void> {
+    await this.media.setLocalStream?.(stream);
+  }
+
   // --- what the transport reports, and what it means for the call ---
   //
   // A closed call raises nothing more: whatever the wire says about a call

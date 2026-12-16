@@ -1,0 +1,325 @@
+// The preflight test's contract: what 's Device.runPreflight() is, of
+// the live-captured mechanics (voiceml-rtc-sdk #172) - a normal outgoing
+// call to the token's application that is measured, where a declined call
+// completes the test with an empty report rather than failing it.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device';
+import { PreflightTest } from '../src/preflight';
+import type { VoiceMLError } from '../src/errors';
+import type { PreflightReport } from '../src/preflight';
+import type { Device as DeviceLike, DeviceOptions } from '../src/device';
+import { FakeTransport, FakeTransportCall, tokenExpiringAt } from './helpers/fake-transport';
+import type { CallSample } from '../src/types';
+
+// The fake device the tests drive: a real Device on a FakeTransport, built
+// by the preflight's own factory option the way 's deviceFactory is.
+function fakeDeviceFactory(): { factory: (token: string, options: DeviceOptions) => DeviceLike; transport: FakeTransport; token: string } {
+  const transport = new FakeTransport();
+  const token = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
+  return { transport, token, factory: (value, options) => new Device(value, { ...options, transport }) };
+}
+
+const sample = (over: Partial<CallSample>): CallSample => ({
+  timestamp: Date.now(),
+  audioInputLevel: 0,
+  audioOutputLevel: 0,
+  bytesReceived: 0,
+  bytesSent: 0,
+  packetsLost: 0,
+  packetsLostFraction: 0,
+  packetsReceived: 0,
+  packetsSent: 0,
+  codecName: 'opus',
+  jitter: 0,
+  mos: null,
+  rtt: undefined,
+  totals: { bytesReceived: 0, bytesSent: 0, packetsLost: 0, packetsLostFraction: 0, packetsReceived: 0, packetsSent: 0 },
+  ...over,
+});
+
+describe('Device.runPreflight', () => {
+  it('exists and returns a test at once, in connecting state', () => {
+    const { factory, token } = fakeDeviceFactory();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    expect(test).toBeInstanceOf(PreflightTest);
+    expect(test.testStatus).toBe('connecting');
+    expect(test.currentStatus).toBe('connecting');
+    expect(test.startedAt).toBeInstanceOf(Date);
+    expect(test.startedAt.getTime()).toBeGreaterThan(0);
+  });
+
+  it('carries ’s statics: Events, Status and CallQuality', () => {
+    expect(PreflightTest.Events).toEqual({
+      Connected: 'connected',
+      Completed: 'completed',
+      Failed: 'failed',
+      Sample: 'sample',
+      Warning: 'warning',
+    });
+    expect(PreflightTest.Status).toEqual({
+      Connecting: 'connecting',
+      Connected: 'connected',
+      Completed: 'completed',
+      Failed: 'failed',
+    });
+    expect(PreflightTest.CallQuality.Excellent).toBe('excellent');
+  });
+});
+
+describe('a preflight test', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('completes with a report of the call it measured', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const events: string[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('connected', () => events.push('connected'));
+    test.on('sample', () => events.push('sample'));
+    test.on('completed', () => events.push('completed'));
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.calls.length).toBe(1);
+    const media = transport.calls[0];
+    expect(media.parameters.CallSid).toBeUndefined();
+
+    media.answer();
+    media.emit('sample', sample({ jitter: 5, mos: 4.2, rtt: 20, packetsLost: 0 }));
+    media.emit('sample', sample({ jitter: 7, mos: 4.3, rtt: 30, packetsLost: 0 }));
+    media.emit('warning', 'high-jitter', {
+      name: 'jitter',
+      values: [7],
+      samples: [],
+      threshold: { name: 'max', value: 5 },
+    });
+    expect(test.testStatus).toBe('connected');
+
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(events).toEqual(['connected', 'sample', 'sample', 'completed']);
+    expect(test.testStatus).toBe('completed');
+  });
+
+  it('measures what the report says: the Sid, the samples, the statistics, the timings and the warning', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    media.emit('sample', sample({ jitter: 5, mos: 4.2, rtt: 20, packetsLost: 0, packetsSent: 45 }));
+    media.emit('sample', sample({ jitter: 7, mos: 4.3, rtt: 30, packetsLost: 1, totals: { bytesReceived: 0, bytesSent: 0, packetsLost: 1, packetsLostFraction: 0, packetsReceived: 0, packetsSent: 50 } }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const report = reports[0];
+    expect(report.callSid).toBe(media.parameters.CallSid);
+    expect(report.samples.length).toBe(2);
+    expect(report.stats.jitter).toEqual({ average: 6, max: 7, min: 5 });
+    expect(report.stats.mos).toEqual({ average: 4.25, max: 4.3, min: 4.2 });
+    expect(report.stats.rtt).toEqual({ average: 25, max: 30, min: 20 });
+    expect(report.totals?.packetsSent).toBe(50);
+    expect(report.warnings.length).toBe(0);
+    expect(report.testTiming.start).toBe(test.startedAt.getTime());
+    expect(report.testTiming.end).toBeGreaterThan(report.testTiming.start);
+    expect(report.testTiming.duration).toBe(report.testTiming.end - report.testTiming.start);
+    expect(report.networkTiming.signaling.start).toBeGreaterThan(0);
+    expect(report.networkTiming.signaling.duration).toBeGreaterThanOrEqual(0);
+    expect(report.callQuality).toBe('excellent');
+  });
+
+  it('grades ’s way, its gap quirks included', async () => {
+    // The boundaries of 's own branches: 4.05 and 3.65 match no range
+    // of its, and read degraded.
+    const cases: Array<[number, string]> = [
+      [4.21, 'excellent'],
+      [4.2, 'great'],
+      [4.1, 'great'],
+      [4.05, 'degraded'],
+      [4, 'good'],
+      [3.7, 'good'],
+      [3.65, 'degraded'],
+      [3.6, 'fair'],
+      [3.1, 'fair'],
+      [3, 'degraded'],
+    ];
+    for (const [mos, quality] of cases) {
+      const { factory, transport, token } = fakeDeviceFactory();
+      const reports: PreflightReport[] = [];
+      const test = Device.runPreflight(token, { deviceFactory: factory });
+      test.on('completed', report => reports.push(report));
+      await vi.advanceTimersByTimeAsync(0);
+      transport.calls[0].answer();
+      transport.calls[0].emit('sample', sample({ mos }));
+      transport.calls[0].hangUp();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reports[0]?.callQuality, `a mean opinion score of ${mos}`).toBe(quality);
+    }
+  });
+
+  it('completes empty - and does not fail - when the application declines the call', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const events: string[] = [];
+    const reports: PreflightReport[] = [];
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('connected', () => events.push('connected'));
+    test.on('completed', report => {
+      events.push('completed');
+      reports.push(report);
+    });
+    test.on('failed', error => failures.push(error));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    // The decline: an error the call raises, and the call ending.
+    media.fail(31002, 'Decline');
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(events).toEqual(['completed']);
+    expect(failures).toEqual([]);
+    expect(test.testStatus).toBe('completed');
+    // The empty report of #172: no Sid, no samples, no pair.
+    expect(reports[0].callSid).toBeUndefined();
+    expect(reports[0].samples).toEqual([]);
+    expect(reports[0].totals).toBeUndefined();
+    expect(reports[0].iceCandidateStats).toEqual([]);
+    expect(reports[0].selectedIceCandidatePairStats).toBeNull();
+    expect(reports[0].callQuality).toBe('degraded');
+  });
+
+  it('fails with a connection error when the registration does not take in time', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const release = transport.holdRegistration();
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory, signalingTimeoutMs: 50 });
+    test.on('failed', error => failures.push(error));
+
+    await vi.advanceTimersByTimeAsync(60);
+    release();
+
+    expect(test.testStatus).toBe('failed');
+    expect(failures.length).toBe(1);
+    expect(failures[0].code).toBe(31005);
+    expect(failures[0].message).toContain('WebSocket Connection Timeout');
+  });
+
+  it('fails when the device errors, as a refused token does', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    transport.registerError = new Error('token refused');
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(test.testStatus).toBe('failed');
+    expect(failures.length).toBe(1);
+  });
+
+  it('stops through the failed path with a CallCancelledError, before and after connected', async () => {
+    const { factory, token } = fakeDeviceFactory();
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failures.length).toBe(1);
+    expect(failures[0].code).toBe(31008);
+    expect(test.testStatus).toBe('failed');
+
+    // After connected, the same: a fresh device, so a fresh call.
+    const again = fakeDeviceFactory();
+    const second = Device.runPreflight(again.token, { deviceFactory: again.factory });
+    const more: VoiceMLError[] = [];
+    second.on('failed', error => more.push(error));
+    await vi.advanceTimersByTimeAsync(0);
+    again.transport.calls[0].answer();
+    expect(second.testStatus).toBe('connected');
+    second.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(more.length).toBe(1);
+    expect(more[0].code).toBe(31008);
+  });
+
+  it('ends itself after twenty seconds when the microphone is faked', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    expect(media.disconnected).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(media.disconnected).toBeGreaterThan(0);
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('reads the ICE statistics of the call’s peer connection', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0] as FakeTransportCall & { getPeerConnection?: () => unknown };
+    const connection = {
+      getStats: async () =>
+        new Map([
+          ['t1', { id: 't1', type: 'transport', timestamp: 1, selectedCandidatePairId: 'p1' }],
+          ['p1', { id: 'p1', type: 'candidate-pair', timestamp: 1, localCandidateId: 'c1', remoteCandidateId: 'c2', selected: true }],
+          ['c1', { id: 'c1', type: 'local-candidate', timestamp: 1, address: '192.0.2.10', port: 5000, candidateType: 'host', protocol: 'udp' }],
+          ['c2', { id: 'c2', type: 'remote-candidate', timestamp: 1, address: '192.0.2.20', port: 6000, candidateType: 'relay', protocol: 'udp' }],
+        ]),
+    };
+    media.getPeerConnection = () => connection;
+    media.answer();
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const report = reports[0];
+    expect(report.iceCandidateStats.length).toBe(2);
+    expect(report.iceCandidateStats[0]).toMatchObject({ type: 'local-candidate', address: '192.0.2.10', isRemote: false });
+    expect(report.selectedIceCandidatePairStats).toMatchObject({
+      localCandidate: { address: '192.0.2.10' },
+      remoteCandidate: { address: '192.0.2.20' },
+    });
+    // Only a relay on the LOCAL side asks for a TURN server.
+    expect(report.isTurnRequired).toBe(false);
+  });
+
+  it('passes its options through: the codecs, the ICE servers and the log level', async () => {
+    const { transport, token } = fakeDeviceFactory();
+    const seen: DeviceOptions[] = [];
+    const recording = (value: string, options: DeviceOptions): DeviceLike => {
+      seen.push(options);
+      return new Device(value, { ...options, transport });
+    };
+    const test = Device.runPreflight(token, {
+      deviceFactory: recording,
+      codecPreferences: ['opus'],
+      iceServers: [{ urls: 'stun:stun.example.invalid' }],
+      logLevel: 'error',
+      edge: 'ashburn',
+    });
+    void test;
+    expect(seen.length).toBe(1);
+    expect(seen[0].codecPreferences).toEqual(['opus']);
+    expect(seen[0].logLevel).toBe('error');
+    expect(seen[0].sip?.iceServers).toEqual([{ urls: 'stun:stun.example.invalid' }]);
+  });
+});
+

@@ -1,0 +1,480 @@
+// The preflight test: what 's Device.runPreflight() is. The test call
+// is a normal outgoing call to the token's application - the application's
+// TwiML governs its course, and nothing on the wire marks it (voiceml-rtc-sdk
+// #172). A call the application declines does not fail the test: the test
+// completes with an empty report, as 's does.
+
+import { harvestIceStats } from './media/stats.js';
+import type { HarvestedIceStats, PreflightIceCandidate } from './media/stats.js';
+import { Emitter } from './emitter.js';
+import { ErrorCode, voiceMLError } from './errors.js';
+import type { VoiceMLError } from './errors.js';
+import type { Device, DeviceOptions } from './device.js';
+import { Device as DefaultDevice } from './device.js';
+import type { Call } from './call.js';
+import type { LogLevel } from './logger.js';
+import type { CallSample, WarningData } from './types.js';
+
+/** How long a test with a fake microphone runs before it ends itself, as 's does. */
+const ECHO_TEST_DURATION_MS = 20_000;
+
+/** The tone a fake microphone plays: 's own file, fetched and looped. */
+const FAKE_MIC_URL = 'https://sdk..com/js/client/sounds/releases/1.0.0/cowbell.mp3';
+
+/**
+ * What a preflight test is started with. 's option names, and the
+ * additions VoiceML needs: `deviceOptions` carries what the Device the test
+ * drives is created with, and `deviceFactory` builds that Device - a test
+ * gives a fake, as 's option of the same name is.
+ */
+export interface PreflightTestOptions {
+  /** The preferred audio codecs, most wanted first. The default is Opus first, as the SDK's is. */
+  codecPreferences?: readonly string[];
+  /**
+   * 's edge names have no VoiceML meaning - the platform's DNS answers
+   * with the nearest node - so the value is accepted and not used.
+   */
+  edge?: string;
+  /**
+   * Whether the microphone is replaced with a looped tone for the test, so
+   * no permission is asked for. Chrome only, as 's is. The test ends
+   * itself after twenty seconds when it is set.
+   */
+  fakeMicInput?: boolean;
+  /** The ICE servers the call may use. Nothing is added: there is no default relay. */
+  iceServers?: RTCIceServer[];
+  /** How loudly the test logs: one of the SDK's levels. Default 'warn'. */
+  logLevel?: LogLevel;
+  /**
+   * How long the test waits for its registration to take, in milliseconds.
+   * The test fails with a connection error when it passes. Default 10,000.
+   */
+  signalingTimeoutMs?: number;
+  /** What the Device the test drives is created with, besides the token and the options above. */
+  deviceOptions?: DeviceOptions;
+  /** Builds the Device the test drives. Tests give a fake; the default is the SDK's. */
+  deviceFactory?: (token: string, options: DeviceOptions) => Device;
+}
+
+/** The quality of a test call, as  reports it: of the mean opinion score. */
+export const PreflightCallQuality = {
+  Excellent: 'excellent',
+  Great: 'great',
+  Good: 'good',
+  Fair: 'fair',
+  Degraded: 'degraded',
+} as const;
+
+export type PreflightCallQuality = (typeof PreflightCallQuality)[keyof typeof PreflightCallQuality];
+
+/** A sample of the call, as the samples of the report are. */
+export type PreflightSample = CallSample;
+
+/** A timing of the report: when a stage began, and how long it took when it ended. */
+export interface PreflightTiming {
+  start: number;
+  end?: number;
+  duration?: number;
+}
+
+/** The network timings of the report. The media stages are there when the peer connection reported them. */
+export interface PreflightNetworkTiming {
+  /** From the registration starting to the call being connected. */
+  signaling: PreflightTiming;
+  /** The ICE connection, when the peer connection reported it. */
+  ice?: PreflightTiming;
+  /** The DTLS handshake, when the peer connection reported it. */
+  dtls?: PreflightTiming;
+  /** The peer connection coming up, when the peer connection reported it. */
+  peerConnection?: PreflightTiming;
+}
+
+/** The whole report of a completed test, as 's is, of what was measured. */
+export interface PreflightReport {
+  /** The call's Sid, once the call had one. A declined call leaves it out. */
+  callSid?: string;
+  /** The call quality, of the mean opinion score. */
+  callQuality: PreflightCallQuality;
+  /** The ICE candidates the browser reported, with 's field spellings. */
+  iceCandidateStats: PreflightIceCandidate[];
+  /** Whether the selected pair's local candidate is a relay. */
+  isTurnRequired: boolean;
+  /** The network timings. The signaling one is always measured. */
+  networkTiming: PreflightNetworkTiming;
+  /** The samples of the call, one a second while it was up. */
+  samples: PreflightSample[];
+  /** The selected pair, when the browser had chosen one. */
+  selectedIceCandidatePairStats: HarvestedIceStats['selectedIceCandidatePairStats'];
+  /** The edge  reports. VoiceML has none: the platform's DNS chose the node. */
+  edge?: string;
+  /** The edge  reports as selected. VoiceML has none. */
+  selectedEdge?: string;
+  /** The statistics of the samples: jitter, mean opinion score and round trip. */
+  stats: {
+    jitter: { average: number; max: number; min: number };
+    mos: { average: number; max: number; min: number };
+    rtt: { average: number; max: number; min: number };
+  };
+  /** The test's own timing. */
+  testTiming: { start: number; end: number; duration: number };
+  /** The call's totals. */
+  totals: CallSample['totals'] | undefined;
+  /** The warnings the call raised. */
+  warnings: WarningData[];
+}
+
+/** The events a preflight test raises. */
+export interface PreflightEvents {
+  /** The test call was connected. */
+  connected: () => void;
+  /** The test completed, with its report. */
+  completed: (report: PreflightReport) => void;
+  /** The test failed: its registration, its token, or its stop(). */
+  failed: (error: VoiceMLError) => void;
+  /** A sample of the call's media, one a second while it is up. */
+  sample: (sample: PreflightSample) => void;
+  /** The call raised a quality warning. */
+  warning: (name: string, data?: WarningData) => void;
+}
+
+/** The statuses a test passes through. */
+export const PreflightTestStatus = {
+  Connecting: 'connecting',
+  Connected: 'connected',
+  Completed: 'completed',
+  Failed: 'failed',
+} as const;
+
+export type PreflightTestStatus = (typeof PreflightTestStatus)[keyof typeof PreflightTestStatus];
+
+/**
+ * A connectivity test that places one call to the token's application and
+ * measures it. Returned by Device.runPreflight() at once, in `connecting`
+ * state; it ends itself in `completed` or `failed`.
+ */
+export class PreflightTest extends Emitter<PreflightEvents> {
+  /** The names of the events, as 's reference has them. */
+  static readonly Events = {
+    Connected: 'connected',
+    Completed: 'completed',
+    Failed: 'failed',
+    Sample: 'sample',
+    Warning: 'warning',
+  } as const;
+
+  static readonly Status = PreflightTestStatus;
+  static readonly CallQuality = PreflightCallQuality;
+
+  private readonly device: Device;
+  private readonly options: Required<Pick<PreflightTestOptions, 'signalingTimeoutMs' | 'fakeMicInput'>> &
+    PreflightTestOptions;
+  private readonly samples: PreflightSample[] = [];
+  private readonly warnings: WarningData[] = [];
+  private readonly signalingTiming: PreflightTiming = { start: Date.now() };
+  private readonly stageTimings: { ice?: PreflightTiming; dtls?: PreflightTiming; peerConnection?: PreflightTiming } = {};
+  private readonly startTime = new Date();
+  private endTime?: number;
+  private status: PreflightTestStatus = PreflightTestStatus.Connecting;
+  private call?: Call;
+  private deviceError?: VoiceMLError;
+  private signalingTimer?: ReturnType<typeof setTimeout>;
+  private echoTimer?: ReturnType<typeof setTimeout>;
+  private stopped = false;
+  private registerSettled = false;
+  private unregisteredEarly = false;
+  private iceStats?: HarvestedIceStats;
+
+  /** The status of the test. */
+  get testStatus(): PreflightTestStatus {
+    return this.status;
+  }
+
+  /** 's status accessor, spelled as its reference has it. */
+  get currentStatus(): PreflightTestStatus {
+    return this.status;
+  }
+
+  /** When the test was started. */
+  get startedAt(): Date {
+    return this.startTime;
+  }
+
+  constructor(token: string, options: PreflightTestOptions = {}) {
+    super();
+    this.options = {
+      ...options,
+      signalingTimeoutMs: options.signalingTimeoutMs ?? 10_000,
+      fakeMicInput: options.fakeMicInput ?? false,
+    };
+
+    const deviceOptions: DeviceOptions = { ...this.options.deviceOptions };
+    if (this.options.logLevel !== undefined) deviceOptions.logLevel = this.options.logLevel;
+    if (this.options.codecPreferences) deviceOptions.codecPreferences = this.options.codecPreferences;
+    if (this.options.iceServers) deviceOptions.sip = { ...deviceOptions.sip, iceServers: this.options.iceServers };
+
+    const factory = this.options.deviceFactory ?? ((value: string, opts: DeviceOptions) => new DefaultDevice(value, opts));
+    this.device = factory(token, deviceOptions);
+
+    this.device.on('error', error => this.onDeviceError(error));
+    this.device.on('registered', () => void this.onRegistered());
+    this.device.on('unregistered', () => this.onUnregistered());
+
+    this.signalingTimer = setTimeout(() => {
+      // The registration is given up on: its settling no longer gates the
+      // verdict, which a gated transport would hold back forever.
+      this.registerSettled = true;
+      this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionClosed, 'WebSocket Connection Timeout'));
+    }, this.options.signalingTimeoutMs);
+
+    void this.device.register().then(
+      () => {
+        // A registration that came apart unregisters the device before its
+        // promise settles: the verdict on that waits for the settling, which
+        // says whether it was a fault.
+        this.registerSettled = true;
+        if (this.unregisteredEarly) {
+          this.deliverVerdict();
+        }
+      },
+      (error: unknown) => {
+        this.registerSettled = true;
+        this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error)));
+      },
+    );
+  }
+
+  /**
+   * Stops the test and raises `failed` with a CallCancelledError, as
+   * 's does, once the device is down.
+   */
+  stop(): void {
+    if (this.stopped || this.status === PreflightTestStatus.Completed || this.status === PreflightTestStatus.Failed) {
+      return;
+    }
+    this.stopped = true;
+    this.deviceError = voiceMLError(ErrorCode.CallCancelled);
+    this.device.destroy();
+  }
+
+  private async onRegistered(): Promise<void> {
+    clearTimeout(this.signalingTimer);
+    this.signalingTiming.end = Date.now();
+    this.signalingTiming.duration = this.signalingTiming.end - this.signalingTiming.start;
+    try {
+      this.call = await this.device.connect();
+    } catch {
+      // A call that cannot even be placed ends the test through the device.
+      return;
+    }
+    if (this.call === undefined) {
+      return;
+    }
+    this.watchPeerConnection(this.call.getPeerConnection());
+    this.call.on('accept', () => this.onCallAccepted());
+    this.call.on('disconnect', () => this.onCallDisconnected());
+    // A fault of the call - a declined call above all  - does not fail
+    // the test: the test completes with an empty report, as 's does
+    // . What fails a test is a fault of the device.
+    this.call.on('sample', sample => {
+      this.samples.push(sample);
+      this.emit('sample', sample);
+    });
+    this.call.on('warning', (name, data) => {
+      if (data) this.warnings.push(data);
+      this.emit('warning', name, data);
+    });
+  }
+
+  private onDeviceError(error: VoiceMLError): void {
+    if (this.status === PreflightTestStatus.Completed || this.status === PreflightTestStatus.Failed || this.deviceError !== undefined) {
+      return;
+    }
+    this.deviceError = error;
+    // A device already down raises no `unregistered` for its destroy, so the
+    // verdict is given here - a registration that failed is above all this.
+    if (this.device.state === 'unregistered' || this.device.state === 'destroyed') {
+      this.finishFailed(error);
+      return;
+    }
+    this.device.destroy();
+  }
+
+  private onCallAccepted(): void {
+    if (this.status !== PreflightTestStatus.Connecting) {
+      return;
+    }
+    void this.harvestIce();
+    this.status = PreflightTestStatus.Connected;
+    this.emit('connected');
+    if (this.options.fakeMicInput) {
+      void this.startFakeMic();
+      this.echoTimer = setTimeout(() => this.device.disconnectAll(), ECHO_TEST_DURATION_MS);
+    }
+  }
+
+  private onCallDisconnected(): void {
+    // The statistics are read while the connection can still be asked, and
+    // only then is the device - and so the test - wound down.
+    void (async () => {
+      await this.harvestIce();
+      this.device.destroy();
+    })();
+  }
+
+  private async startFakeMic(): Promise<void> {
+    const call = this.call;
+    if (call === undefined) {
+      return;
+    }
+    // Chrome only, as 's is: the AudioContext and the file decode are
+    // what it takes. A browser without one leaves the call on its microphone.
+    if (typeof AudioContext === 'undefined') {
+      return;
+    }
+    try {
+      const response = await fetch(FAKE_MIC_URL);
+      const buffer = await response.arrayBuffer();
+      const context = new AudioContext();
+      const decoded = await context.decodeAudioData(buffer);
+      const destination = context.createMediaStreamDestination();
+      const source = context.createBufferSource();
+      source.buffer = decoded;
+      source.loop = true;
+      source.connect(destination);
+      source.start();
+      await call.setLocalStream(destination.stream);
+    } catch {
+      // A tone that cannot be had leaves the call on its own microphone.
+    }
+  }
+
+  private watchPeerConnection(connection: RTCPeerConnection | undefined): void {
+    if (connection === undefined) {
+      return;
+    }
+    const close = (timing: PreflightTiming | undefined, at: number): PreflightTiming => {
+      const open = timing ?? { start: at };
+      open.end = at;
+      open.duration = at - open.start;
+      return open;
+    };
+    const connectionListener = (): void => {
+      const at = Date.now();
+      const state = connection.connectionState;
+      if (state === 'new') this.stageTimings.peerConnection ??= { start: at };
+      if (state === 'connected' || state === 'failed' || state === 'closed') {
+        close(this.stageTimings.peerConnection, at);
+      }
+      if (state === 'connected') close(this.stageTimings.dtls, at);
+    };
+    const iceListener = (): void => {
+      const at = Date.now();
+      const state = connection.iceConnectionState;
+      if (state === 'new' || state === 'checking') this.stageTimings.ice ??= { start: at };
+      if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
+        close(this.stageTimings.ice, at);
+      }
+    };
+    connection.addEventListener('connectionstatechange', connectionListener);
+    connection.addEventListener('iceconnectionstatechange', iceListener);
+  }
+
+  private onUnregistered(): void {
+    if (!this.registerSettled) {
+      this.unregisteredEarly = true;
+      return;
+    }
+    this.deliverVerdict();
+  }
+
+  private deliverVerdict(): void {
+    //  delivers its verdict after the device has gone offline, and a
+    // device error is what tells a failure from a completion.
+    if (this.deviceError !== undefined) {
+      this.finishFailed(this.deviceError);
+      return;
+    }
+    this.finishCompleted(this.buildReport());
+  }
+
+  private finishFailed(error: VoiceMLError): void {
+    clearTimeout(this.signalingTimer);
+    clearTimeout(this.echoTimer);
+    this.endTime = Date.now();
+    this.status = PreflightTestStatus.Failed;
+    this.emit('failed', error);
+  }
+
+  private finishCompleted(report: PreflightReport): void {
+    clearTimeout(this.signalingTimer);
+    clearTimeout(this.echoTimer);
+    this.endTime = Date.now();
+    this.status = PreflightTestStatus.Completed;
+    this.emit('completed', report);
+  }
+
+  private buildReport(): PreflightReport {
+    const stats = statisticsOf(this.samples);
+    const callSid = this.call?.parameters.CallSid;
+    return {
+      ...(callSid ? { callSid } : {}),
+      callQuality: callQualityOf(stats.mos.average),
+      ...this.iceFields(),
+      networkTiming: { signaling: this.signalingTiming, ...this.stageTimings },
+      samples: [...this.samples],
+      stats,
+      testTiming: this.testTimingOf(),
+      totals: this.samples.at(-1)?.totals,
+      warnings: [...this.warnings],
+    };
+  }
+
+  private iceFields(): Pick<PreflightReport, 'iceCandidateStats' | 'selectedIceCandidatePairStats' | 'isTurnRequired'> {
+    return {
+      iceCandidateStats: this.iceStats?.iceCandidateStats ?? [],
+      selectedIceCandidatePairStats: this.iceStats?.selectedIceCandidatePairStats ?? null,
+      isTurnRequired: this.iceStats?.isTurnRequired ?? false,
+    };
+  }
+
+  private testTimingOf(): PreflightReport["testTiming"] {
+    const end = this.endTime ?? Date.now();
+    const start = this.startTime.getTime();
+    return { start, end, duration: end - start };
+  }
+
+  private async harvestIce(): Promise<void> {
+    const connection = this.call?.getPeerConnection();
+    if (connection === undefined) {
+      return;
+    }
+    try {
+      this.iceStats = await harvestIceStats(connection);
+    } catch {
+      // Statistics that cannot be read leave the report's ICE fields empty.
+    }
+  }
+}
+
+function statisticsOf(samples: PreflightSample[]): PreflightReport['stats'] {
+  const span = (values: number[]): { average: number; max: number; min: number } => ({
+    average: values.length === 0 ? 0 : values.reduce((total, value) => total + value, 0) / values.length,
+    max: values.length === 0 ? 0 : Math.max(...values),
+    min: values.length === 0 ? 0 : Math.min(...values),
+  });
+  return {
+    jitter: span(samples.map(sample => sample.jitter)),
+    mos: span(samples.map(sample => sample.mos).filter((mos): mos is number => mos !== null)),
+    rtt: span(samples.map(sample => sample.rtt).filter((rtt): rtt is number => rtt !== undefined)),
+  };
+}
+
+// 's own boundaries, gap quirks included: a score of 4.05 or 3.65
+// matches no range of its and reads degraded.
+function callQualityOf(mos: number): PreflightCallQuality {
+  if (mos > 4.2) return PreflightCallQuality.Excellent;
+  if (mos >= 4.1 && mos <= 4.2) return PreflightCallQuality.Great;
+  if (mos >= 3.7 && mos <= 4) return PreflightCallQuality.Good;
+  if (mos >= 3.1 && mos <= 3.6) return PreflightCallQuality.Fair;
+  return PreflightCallQuality.Degraded;
+}

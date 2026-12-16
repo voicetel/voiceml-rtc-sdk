@@ -1484,6 +1484,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return sdh?.remoteMediaStream;
   }
 
+  getPeerConnection(): RTCPeerConnection | undefined {
+    const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    return sdh?.peerConnection;
+  }
+
+  async setLocalStream(stream: MediaStream): Promise<void> {
+    await (await this.openHeldInput(stream)).use();
+  }
+
   // sip.js answers 491 to an offer that arrives once its own is sent, but
   // not while its own is still being made, which takes as long as finding
   // the addresses does. It would then take the far side's offer for the

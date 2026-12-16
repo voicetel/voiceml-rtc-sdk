@@ -198,6 +198,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`), the media connection was interrupted in a browser that cannot show an ICE restart finish, or the 30 seconds' ICE retry budget ran out |
 | `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened |
+| `31008` | `CallCancelled` | The call was cancelled: not answered in time, taken by another instance of the same identity, or a preflight test stopped with `stop()` |
 | `31009` | `TransportError` | No transport to send on: it was destroyed, or the push adapter failed |
 | `31100` | `MalformedRequest` | The `To` of a call cannot be made into a SIP address |
 | `31103` | `MaxParameterLengthExceeded` | `connect({ params })` exceeds 800 UTF-8 bytes |
@@ -325,7 +326,6 @@ From JavaScript, an option that is not supported is ignored without a warning, e
 | `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `connect()` options | `connectToken` | |
 | `Device` members | `edge`, `home` | |
-| `Device` statics | `runPreflight()` | |
 | `Call` members | `connectToken`, `outboundConnectionId` | |
 | `device.audio` | `addProcessor()`, `localProcessedStream`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
 
