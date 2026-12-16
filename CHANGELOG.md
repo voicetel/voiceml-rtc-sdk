@@ -41,6 +41,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- The `Device` option `fileInputStream`, as 's: a stream that is the audio input of every call in place of the microphone, so no permission is asked for. Each call takes a clone of it, as it does of a microphone chosen with `setInputDevice`.
 - **The SDK plays sounds, as 's does, and they are on from the beginning:** a ringtone for an incoming call, a sound when a placed call is connected and when a call ends, and a tone for each digit sent. `device.audio.incoming()`, `outgoing()` and `disconnect()` turn them off, and the `sounds` option replaces them. **An application that plays sounds of its own, or runs on Android or iOS where the system rings, has to turn the ringtone off.**
 - `call.accept()` and `device.connect()` take `rtcConfiguration` and `rtcConstraints`, as 's do, for the media of that call alone. Of the constraints `audio` counts, and it takes the place of `device.audio.setAudioConstraints()`; a microphone chosen with `setInputDevice()` is used as it is. A configuration the browser refuses fails the call with `UnknownError` (31000). A `Transport` is given them as an optional argument of `connect()` and of a call's `accept()`.
 - `device.connect({ connectToken })` rejects with a `NotSupportedError`. It placed a new call before.
@@ -58,6 +59,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `Device.runPreflight({ fakeMicInput })` no longer opens the microphone. Before, the call was placed with the ordinary input, the user was asked for the microphone, and a looped file fetched from `sdk..com` replaced it after the answer. The tone is now made by the SDK, as its sounds are; it is the input of the call from the start, through `fileInputStream`; the sounds of the device are off while it is in use, as 's keeps its test silent; and the tone's context is closed however the test ends, where before one was left running after every test. A browser without an `AudioContext` now fails the test with `NotSupportedError`, in 's words, where before the call went ahead on its own microphone.
 - In Chromium, one lost connection of the media raises `ice-connectivity-lost` once, and no longer twice with a clearing in between, and one recovery raises `reconnected` once.
 - In Safari, on a page the user has not clicked yet, a call no longer raises an `error` (53405) over the speaker: the choice of one is tried again on the next click or key, and the default one plays meanwhile.
 - `Device.runPreflight()` goes on when the platform closes its connection in good order during the call. Before, it raised `completed` at once and left the call and the microphone open. Its device is also destroyed when the registration fails; it could connect again and place a call.

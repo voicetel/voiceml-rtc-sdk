@@ -43,6 +43,17 @@ export function wavUrl(tones: readonly Tone[]): string {
   return `data:audio/wav;base64,${btoa(binary)}`;
 }
 
+/**
+ * The tones one after another, as audio a context plays: mono, at the rate
+ * they are made, which the context resamples on the way out.
+ */
+export function toneBuffer(context: BaseAudioContext, tones: readonly Tone[]): AudioBuffer {
+  const samples = tones.flatMap(samplesOf);
+  const buffer = context.createBuffer(1, samples.length, RATE);
+  buffer.copyToChannel(Float32Array.from(samples), 0);
+  return buffer;
+}
+
 // Faded in and out: a tone that starts or stops at once clicks.
 function samplesOf({ frequencies, seconds }: Tone): number[] {
   const count = Math.round(seconds * RATE);
