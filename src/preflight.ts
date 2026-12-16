@@ -33,6 +33,19 @@ const FAKE_MIC_TONES: readonly Tone[] = [
   { frequencies: [], seconds: 0.05 },
 ];
 
+/** Ends a stage that was seen to begin; one that never was is left out, not made up. */
+function endStage(timing: PreflightTiming | undefined, at: number): void {
+  if (timing === undefined || timing.end !== undefined) {
+    return;
+  }
+  timing.end = at;
+  timing.duration = at - timing.start;
+}
+
+function iceThrough(state: RTCIceConnectionState): boolean {
+  return state === 'connected' || state === 'completed';
+}
+
 /**
  * Whether a reading of the ICE statistics says more than the one held: a
  * chosen pair over none, and more candidates over fewer. Chromium answers
@@ -226,6 +239,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private readonly warnings: WarningData[] = [];
   private readonly signalingTiming: PreflightTiming = { start: Date.now() };
   private readonly stageTimings: { ice?: PreflightTiming; dtls?: PreflightTiming; peerConnection?: PreflightTiming } = {};
+  /** When the ICE was seen through, and when the connection was seen up: what the DTLS handshake is measured between. */
+  private iceThroughAt: number | undefined;
+  private connectionUpAt: number | undefined;
   private readonly startTime = new Date();
   private endTime?: number;
   private status: PreflightTestStatus = PreflightTestStatus.Connecting;
@@ -488,35 +504,68 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     void tone.context.close().catch(() => undefined);
   }
 
+  /**
+   * Times the media stages of the connection as 's test times them: the
+   * peer connection from `connecting` to `connected`, the ICE from `checking`
+   * to `connected`, and the DTLS handshake from the ICE being through to the
+   * connection being up. A connection begins in `new`, which no event says,
+   * and the browsers give the DTLS no event of its own. What is already under
+   * way as the test begins to watch is measured from here; what was over
+   * before is left out, not made up.
+   */
   private watchPeerConnection(connection: RTCPeerConnection | undefined): void {
     if (connection === undefined) {
       return;
     }
-    const close = (timing: PreflightTiming | undefined, at: number): PreflightTiming => {
-      const open = timing ?? { start: at };
-      open.end = at;
-      open.duration = at - open.start;
-      return open;
-    };
-    const connectionListener = (): void => {
-      const at = Date.now();
-      const state = connection.connectionState;
-      if (state === 'new') this.stageTimings.peerConnection ??= { start: at };
-      if (state === 'connected' || state === 'failed' || state === 'closed') {
-        close(this.stageTimings.peerConnection, at);
+    const at = Date.now();
+    if (connection.connectionState === 'connecting') {
+      this.stageTimings.peerConnection = { start: at };
+    }
+    if (iceThrough(connection.iceConnectionState)) {
+      this.iceThroughAt = at;
+    }
+    connection.addEventListener('connectionstatechange', () => this.onConnectionState(connection));
+    connection.addEventListener('iceconnectionstatechange', () => this.onIceState(connection));
+  }
+
+  private onConnectionState(connection: RTCPeerConnection): void {
+    const at = Date.now();
+    const state = connection.connectionState;
+    if (state === 'connecting') {
+      this.stageTimings.peerConnection ??= { start: at };
+    }
+    if (state === 'connected' || state === 'failed' || state === 'closed') {
+      endStage(this.stageTimings.peerConnection, at);
+    }
+    if (state === 'connected') {
+      this.connectionUpAt ??= at;
+      this.measureDtls();
+    }
+  }
+
+  private onIceState(connection: RTCPeerConnection): void {
+    const at = Date.now();
+    const state = connection.iceConnectionState;
+    if (state === 'new' || state === 'checking') {
+      this.stageTimings.ice ??= { start: at };
+    }
+    if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
+      endStage(this.stageTimings.ice, at);
+      if (iceThrough(state)) {
+        this.iceThroughAt ??= at;
+        this.measureDtls();
       }
-      if (state === 'connected') close(this.stageTimings.dtls, at);
-    };
-    const iceListener = (): void => {
-      const at = Date.now();
-      const state = connection.iceConnectionState;
-      if (state === 'new' || state === 'checking') this.stageTimings.ice ??= { start: at };
-      if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
-        close(this.stageTimings.ice, at);
-      }
-    };
-    connection.addEventListener('connectionstatechange', connectionListener);
-    connection.addEventListener('iceconnectionstatechange', iceListener);
+    }
+  }
+
+  /** The DTLS handshake, from whichever of its two ends was seen first to the other. */
+  private measureDtls(): void {
+    if (this.iceThroughAt === undefined || this.connectionUpAt === undefined || this.stageTimings.dtls !== undefined) {
+      return;
+    }
+    const start = Math.min(this.iceThroughAt, this.connectionUpAt);
+    const finish = Math.max(this.iceThroughAt, this.connectionUpAt);
+    this.stageTimings.dtls = { start, end: finish, duration: finish - start };
   }
 
   private onUnregistered(): void {
