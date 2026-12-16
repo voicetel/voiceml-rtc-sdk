@@ -258,6 +258,25 @@ describe('ICE restart', () => {
     expect(events).toEqual(['reconnecting', 'reconnected']);
   });
 
+  it('waits for the socket when that is lost during the wait, and keeps the call', async () => {
+    const { registrar, transport, call, events, ice, failMedia } = await openCall([491, 200, 200, 200]);
+    await failMedia();
+    registrar.script.connectError = new Error('offline');
+    registrar.dropConnection('network changed');
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(events.filter((event) => event !== 'reconnecting')).toEqual([]);
+    expect(call.status()).toBe('reconnecting');
+
+    registrar.script.connectError = undefined;
+    transport.reconnectNow();
+    await vi.advanceTimersByTimeAsync(5_000);
+    ice.setIceConnectionState('connected');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(call.status()).toBe('open');
+    expect(events.at(-1)).toBe('reconnected');
+    expect(events).not.toContain('disconnect');
+  });
+
   it('is not tried again when the far side\'s own restart restored the media first', async () => {
     const { events, sent, ice, failMedia } = await openCall([491, 200]);
     await failMedia();
