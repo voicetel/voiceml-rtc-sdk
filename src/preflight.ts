@@ -599,10 +599,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private onIceState(connection: RTCPeerConnection): void {
     const at = Date.now();
     const state = connection.iceConnectionState;
-    if ((state === 'new' || state === 'checking') && this.iceThroughAt === undefined) {
-      this.stageTimings.ice ??= { start: at };
-    }
-    if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
+    if (state === 'new' || state === 'checking') {
+      // One that has been through is restarting, which is not timed.
+      if (this.iceThroughAt === undefined) this.stageTimings.ice ??= { start: at };
+    } else if (state !== 'disconnected') {
       endStage(this.stageTimings.ice, at);
       if (iceThrough(state)) {
         this.iceThroughAt ??= at;
