@@ -1,6 +1,6 @@
 // Manual reconnect: what 's Call.connectToken is (#160; the contract
-// is voiceml-rtc-sdk #170's live capture, the platform half is callBroadcast
-// #568, merged).
+// is voiceml-rtc-sdk #170's live capture, the platform half is the
+// server's #568, merged).
 //
 // The envelope is 's exactly (source-verified against  2.19.1,
 // call.js:790-812 and device.js:664-675):
