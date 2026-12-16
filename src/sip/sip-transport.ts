@@ -494,7 +494,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private socketFault: Error | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDelayMs: number;
-  /** The wait the platform asked for with its last refusal. */
   /** When the registrar asked to be left alone until. It holds back the REGISTER alone. */
   private registerNotBefore = 0;
   /** Whether the reconnect that is due waits for that, and nothing else needs the socket. */
@@ -946,8 +945,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     });
   }
 
-  // A REGISTER nobody awaits has failed: reported once, and tried again
-  // while there is a token worth trying.
   // A WebSocket that cannot be opened raises an `error` and then a `close`,
   // and 's SDK raises an error for each: 31000, and then 31005.
   private emitFailure(error: VoiceMLError): void {
@@ -961,6 +958,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.emit('error', error);
   }
 
+  // A REGISTER nobody awaits has failed: reported once, and tried again
+  // while there is a token worth trying.
   private onRegisterFailed(error: VoiceMLError): void {
     // What became of a token replaced since is no news of the one in use,
     // whose REGISTER follows. A page that is put away gave this one up.
@@ -1962,6 +1961,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           void this.removeBindings(this.userAgent, this.contact, this.contact.bind());
         }
         this.reconnectDelayMs = this.reconnectMinMs;
+        this.registerNotBefore = 0;
         const wasRegistered = this.registered;
         this.registered = true;
         clearTimeout(this.keepTimer);
