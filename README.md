@@ -319,14 +319,13 @@ These are the differences a migration is most likely to meet. **[Differences fro
 
 ### What is absent
 
-From JavaScript, an option that is not supported is ignored without a warning, except for `connectToken`: `connect()` rejects with a `NotSupportedError`. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [What is absent](docs/-differences.md#what-is-absent).
+From JavaScript, an option that is not supported is ignored without a warning. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [What is absent](docs/-differences.md#what-is-absent).
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
 | `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
-| `connect()` options | `connectToken` | |
 | `Device` members | `edge`, `home` | |
-| `Call` members | `connectToken`, `outboundConnectionId` | |
+| `Call` members | `outboundConnectionId` | |
 | `device.audio` | `addProcessor()`, `localProcessedStream`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
 
 ### Sounds
