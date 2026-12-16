@@ -194,6 +194,14 @@ describe('SipTransportCall uncovered branches', () => {
     expect(errors[0].code).toBe(ErrorCode.MediaConnectionFailed);
   });
 
+  // Approved difference (#168, owner decision 2026-12-16):  delivers DTMF
+  // and messages during ringback; this SDK refuses both until the dialog is
+  // Established. The platform delivers no digits before the answer yet
+  // (platform task 584), and sip.js 0.21.2 refuses an in-dialog MESSAGE on an
+  // early dialog (SessionDialog.message throws "Dialog not confirmed") and does
+  // not retain the early dialog of a plain 180, so neither send can reach the
+  // wire while ringing without working around sip.js internals. The refusal is
+  // recorded in docs/rtc-parity.md's approved differences.
   it('reports SignalingConnectionError when sendDigits or sendMessage runs before the dialog is established', async () => {
     const { device, registrar } = makeRig();
     registrar.script.inviteBehavior = {
