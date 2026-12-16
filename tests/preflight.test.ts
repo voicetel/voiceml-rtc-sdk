@@ -118,6 +118,33 @@ const pairReport = (): Map<string, object> =>
   ]);
 const candidatesOnly = (): Map<string, object> => new Map([...pairReport()].filter(([id]) => id.startsWith('c')));
 
+// A peer connection as Chromium and Firefox run it, with the events the SDK
+// listens for: none for `new`, which is where it begins.
+function runningConnection(): EventTarget & {
+  connectionState: string;
+  iceConnectionState: string;
+  getStats: () => Promise<Map<string, object>>;
+} {
+  return Object.assign(new EventTarget(), {
+    connectionState: 'new',
+    iceConnectionState: 'new',
+    getStats: async () => pairReport(),
+  });
+}
+
+// The test watches a call's peer connection from the moment the call is made,
+// so a fake one has to be on it that early.
+function withPeerConnection(transport: FakeTransport, connection: unknown): void {
+  const connect = transport.connect.bind(transport);
+  Object.assign(transport, {
+    connect: (...args: Parameters<typeof connect>) => {
+      const call = connect(...args);
+      Object.assign(call, { getPeerConnection: () => connection });
+      return call;
+    },
+  });
+}
+
 describe('Device.runPreflight', () => {
   it('exists and returns a test at once, in connecting state', () => {
     const { factory, token } = fakeDeviceFactory();
@@ -734,6 +761,93 @@ describe('a preflight test', () => {
     expect(reports).toHaveLength(1);
     expect(reports[0].iceCandidateStats).toHaveLength(2);
     expect(reports[0].selectedIceCandidatePairStats).toMatchObject({ remoteCandidate: { address: '192.0.2.20' } });
+  });
+
+  it('times the peer connection and the DTLS handshake of the call, as the browsers run them', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = runningConnection();
+    withPeerConnection(transport, connection);
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const begun = Date.now();
+
+    // Connecting, then checking; the ICE through at 60, the connection up at 80.
+    connection.connectionState = 'connecting';
+    connection.dispatchEvent(new Event('connectionstatechange'));
+    await vi.advanceTimersByTimeAsync(10);
+    connection.iceConnectionState = 'checking';
+    connection.dispatchEvent(new Event('iceconnectionstatechange'));
+    await vi.advanceTimersByTimeAsync(50);
+    connection.iceConnectionState = 'connected';
+    connection.dispatchEvent(new Event('iceconnectionstatechange'));
+    await vi.advanceTimersByTimeAsync(20);
+    connection.connectionState = 'connected';
+    connection.dispatchEvent(new Event('connectionstatechange'));
+    await vi.advanceTimersByTimeAsync(0);
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const { peerConnection, ice, dtls } = reports[0].networkTiming;
+    expect(peerConnection).toMatchObject({ start: begun, end: begun + 80, duration: 80 });
+    expect(ice).toMatchObject({ start: begun + 10, end: begun + 60, duration: 50 });
+    // The DTLS handshake: from the ICE being through to the connection being up.
+    expect(dtls).toMatchObject({ start: begun + 60, end: begun + 80, duration: 20 });
+  });
+
+  it('measures the DTLS whichever of its two ends the browser reports first', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = runningConnection();
+    withPeerConnection(transport, connection);
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const begun = Date.now();
+
+    // The connection up at 10, before the ICE says it is through at 25.
+    connection.connectionState = 'connecting';
+    connection.dispatchEvent(new Event('connectionstatechange'));
+    await vi.advanceTimersByTimeAsync(10);
+    connection.connectionState = 'connected';
+    connection.dispatchEvent(new Event('connectionstatechange'));
+    await vi.advanceTimersByTimeAsync(15);
+    connection.iceConnectionState = 'connected';
+    connection.dispatchEvent(new Event('iceconnectionstatechange'));
+    await vi.advanceTimersByTimeAsync(0);
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports[0].networkTiming.dtls).toMatchObject({ start: begun + 10, end: begun + 25, duration: 15 });
+  });
+
+  it('leaves out a stage that was over before the test began to watch, rather than making one up', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const connection = runningConnection();
+    connection.connectionState = 'connected';
+    connection.iceConnectionState = 'connected';
+    withPeerConnection(transport, connection);
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const { peerConnection, ice, dtls } = reports[0].networkTiming;
+    expect(peerConnection).toBeUndefined();
+    expect(ice).toBeUndefined();
+    expect(dtls).toBeUndefined();
   });
 
   it('passes its options through: the codecs, the ICE servers and the log level', async () => {
