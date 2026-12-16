@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device';
 import { PreflightTest } from '../src/preflight';
+import { ErrorCode, voiceMLError } from '../src/errors';
 import type { VoiceMLError } from '../src/errors';
 import type { PreflightReport } from '../src/preflight';
 import type { Device as DeviceLike, DeviceOptions } from '../src/device';
@@ -261,6 +262,42 @@ describe('a preflight test', () => {
 
     expect(test.testStatus).toBe('failed');
     expect(failures.length).toBe(1);
+  });
+
+  it('fails with what refused the call when it cannot be placed, as a microphone that is denied', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const denied = voiceMLError(ErrorCode.MicrophonePermissionDenied);
+    vi.spyOn(transport, 'connect').mockRejectedValue(denied);
+    const failures: VoiceMLError[] = [];
+    const completed = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+    test.on('completed', completed);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(test.testStatus).toBe('failed');
+    expect(failures).toEqual([denied]);
+    expect(completed).not.toHaveBeenCalled();
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('is cancelled, and not failed by the call, when it is stopped while the call is being placed', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    let refuse: (error: Error) => void = () => undefined;
+    vi.spyOn(transport, 'connect').mockReturnValue(new Promise((_resolve, reject) => {
+      refuse = reject;
+    }));
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+    await vi.advanceTimersByTimeAsync(0);
+
+    test.stop();
+    refuse(new Error('destroyed'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(failures.map(({ code }) => code)).toEqual([31008]);
   });
 
   it('fails a token that is not a string on a later tick instead of throwing, as ’s does', async () => {
