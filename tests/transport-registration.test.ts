@@ -118,6 +118,20 @@ describe('a registrar that says when to come back', () => {
     await tick(300_000);
     expect(device.state).toBe('registered');
   });
+
+  it('no longer holds anything back once it has accepted a registration', async () => {
+    const { registrar, device } = await makeRig();
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable\r\nRetry-After: 300' };
+    registrar.dropConnection();
+    await tick(5_000);
+    expect(device.state).toBe('unregistered');
+    registrar.script.registerReject = undefined;
+    await device.register();
+
+    registrar.dropConnection();
+    await tick(5_000);
+    expect(device.state).toBe('registered');
+  });
 });
 
 describe('destroy()', () => {
