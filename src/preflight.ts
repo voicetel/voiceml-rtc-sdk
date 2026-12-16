@@ -316,9 +316,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
 
   private onCallDisconnected(): void {
     // The statistics are read while the connection can still be asked, and
-    // only then is the device - and so the test - wound down.
+    // only then is the device - and so the test - wound down. A browser that
+    // never answers the statistics of a closed connection (Firefox's
+    // getStats can hang there) must not hold the teardown back: the read is
+    // bounded, and the best it gathered is what the report carries.
     void (async () => {
-      await this.harvestIce();
+      await Promise.race([this.harvestIce(), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
       this.device.destroy();
     })();
   }
