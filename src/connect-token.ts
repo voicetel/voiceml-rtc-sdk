@@ -62,11 +62,10 @@ export function encodeConnectToken(source: ReconnectSource): string | undefined 
  * error: 'Cannot parse connectToken' for anything that is not the envelope
  * form, 'Invalid connectToken' for one without a CallSid or credential.
  *
- * The CallSid and the signalingReconnectToken reach an INVITE header (the
- * reconnect redeem string) and the custom parameters reach SIP headers too, so
- * a value carrying a line break would end the header and start another: both
- * are checked here, at the one place a presented token is read, and a value
- * that could inject is rejected as an invalid token. */
+ * The CallSid and the signalingReconnectToken are written into an INVITE
+ * header as they are, where a line break would end the header and start
+ * another: a token with one in either is invalid. The custom parameters are
+ * sent as JSON, which escapes theirs. */
 export function decodeConnectToken(presented: string): ConnectTokenEnvelope {
   const parsed = parseEnvelope(presented);
 
@@ -79,35 +78,15 @@ export function decodeConnectToken(presented: string): ConnectTokenEnvelope {
     throw new InvalidArgumentError('Invalid connectToken');
   }
 
-  const customParameters = recordOf(envelope.customParameters, 'customParameters') ?? {};
-  requireHeaderSafe({
-    signalingReconnectToken: envelope.signalingReconnectToken,
-    CallSid: parameters.CallSid,
-    customParameters,
-  });
+  if (!isHeaderSafe(envelope.signalingReconnectToken) || !isHeaderSafe(parameters.CallSid)) {
+    throw new InvalidArgumentError('Invalid connectToken');
+  }
 
   return {
-    customParameters,
+    customParameters: recordOf(envelope.customParameters, 'customParameters') ?? {},
     parameters,
     signalingReconnectToken: envelope.signalingReconnectToken,
   };
-}
-
-/** Every value that reaches a SIP header must not be able to end one: a CR or
- * an LF in any of them is an invalid token, checked together to keep the
- * reader's branching small. */
-function requireHeaderSafe(fields: {
-  signalingReconnectToken: string;
-  CallSid: string;
-  customParameters: Record<string, string>;
-}): void {
-  const unsafe =
-    !isHeaderSafe(fields.signalingReconnectToken) ||
-    !isHeaderSafe(fields.CallSid) ||
-    Object.entries(fields.customParameters).some(([key, value]) => !isHeaderSafe(key) || !isHeaderSafe(value));
-  if (unsafe) {
-    throw new InvalidArgumentError('Invalid connectToken');
-  }
 }
 
 /** A value that can reach a SIP header without ending it: no CR, no LF. */
