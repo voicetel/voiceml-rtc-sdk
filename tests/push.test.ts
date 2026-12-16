@@ -1,6 +1,6 @@
 import { Registerer, UserAgent } from 'sip.js';
 import type { Invitation } from 'sip.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidArgumentError } from '../src/errors.js';
 import {
   DEFAULT_PUSH_WAKE_TIMEOUT_MS,
@@ -399,6 +399,71 @@ describe('PushWakeController', () => {
 
     controller.destroy();
     vi.useRealTimers();
+  });
+
+  describe('a registration read that answers after the deadline', () => {
+    const late: PushRegistration = { provider: 'fcm', token: 'late-token', param: 'demo-project' };
+    const start = () => {
+      const mock = makeMockAdapter();
+      let answer!: (registration: PushRegistration | null) => void;
+      let fail!: (error: Error) => void;
+      mock.adapter.getRegistration = vi.fn(() => new Promise<PushRegistration | null>((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      }));
+      const onRegistrationChange = vi.fn();
+      const onError = vi.fn();
+      const controller = new PushWakeController({ adapter: mock.adapter, onWake: () => undefined, onRegistrationChange, onError });
+      void controller.start();
+      return { mock, controller, onRegistrationChange, onError, answer: (value: PushRegistration | null) => answer(value), fail: (error: Error) => fail(error) };
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('is taken as a change of the registration', async () => {
+      const { controller, onRegistrationChange, answer } = start();
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(controller.currentRegistration).toBeNull();
+      answer(late);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.currentRegistration).toMatchObject({ token: 'late-token' });
+      expect(onRegistrationChange).toHaveBeenCalledOnce();
+      controller.destroy();
+    });
+
+    it('does not replace one that was announced meanwhile, an opt-out included', async () => {
+      for (const announced of [{ ...late, token: 'newer' }, null]) {
+        const { mock, controller, answer } = start();
+        await vi.advanceTimersByTimeAsync(12_000);
+        mock.emitToken(announced);
+        answer(late);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(controller.currentRegistration?.token).toBe(announced?.token);
+        controller.destroy();
+      }
+    });
+
+    it('is reported when it fails, and is nothing after destroy()', async () => {
+      const failing = start();
+      await vi.advanceTimersByTimeAsync(12_000);
+      failing.fail(new Error('refused'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failing.onError).toHaveBeenCalledOnce();
+      failing.controller.destroy();
+
+      const over = start();
+      await vi.advanceTimersByTimeAsync(12_000);
+      over.controller.destroy();
+      over.answer(late);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(over.onRegistrationChange).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['onTokenChange', 'onNotification'] as const)(
