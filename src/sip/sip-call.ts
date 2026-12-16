@@ -93,6 +93,10 @@ function canObserveIceRestart(): boolean {
 /** How long a request may go without an answer of any kind. */
 const ANSWER_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
+
+/** The INVITE header a manual reconnect's credential rides (#160, #568):
+ * the platform's delivery, its replies, and the reconnect INVITE itself. */
+export const RECONNECT_HEADER = 'X-VoiceML-Reconnect';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
 const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
 
@@ -554,6 +558,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     call.codecValue = extractPrimaryCodec(invitation.body);
     const events = readHeader(invitation.request, ENDPOINT_EVENTS_HEADER);
     if (events) mediaConfig.discoverEvents?.(events);
+    call.captureReconnect(invitation.request);
     call.attachSession(invitation);
     return call;
   }
@@ -617,6 +622,38 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.codecValue;
   }
 
+  /** The manual reconnect's redeem string, on the INVITE that presents it. */
+  private reconnectValue: string | undefined;
+
+  /** The reconnect credential the platform delivered or minted for this call. */
+  private deliveredReconnect: string | undefined;
+
+  /** The manual reconnect this call presents, its redeem string, if any. */
+  get reconnect(): string | undefined {
+    return this.reconnectValue;
+  }
+
+  /** Sets the reconnect the INVITE carries. The transport calls this after
+   * the Device validated the connectToken; the INVITE's extra header reads it. */
+  setReconnect(redeem: string): void {
+    this.reconnectValue = redeem;
+  }
+
+  /** The reconnect credential the platform delivered with this call: on its
+   * incoming INVITE, or minted fresh on the call's answer . Call's
+   * connectToken getter reads it. */
+  get reconnectToken(): string | undefined {
+    return this.deliveredReconnect;
+  }
+
+  /** captureReconnect reads the answer's own credential from a reply. */
+  private captureReconnect(message: { getHeader(name: string): string | undefined }): void {
+    const token = readHeader(message, RECONNECT_HEADER);
+    if (token) {
+      this.deliveredReconnect = token;
+    }
+  }
+
   /**
    * Binds an outgoing sip.js Inviter and sends the initial INVITE.
    * Called by SipTransport once the UserAgent is connected.
@@ -655,6 +692,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             if (status === 180 || status === 183) {
               rang = true;
               readCallHeaders(response.message, this.parameters);
+              this.captureReconnect(response.message);
               const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
               if (events) this.mediaConfig.discoverEvents?.(events);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);

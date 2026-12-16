@@ -15,6 +15,7 @@ import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, isM
 import { PublicEmitter, detached, runAll } from './emitter.js';
 import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
+import { encodeConnectToken } from './connect-token.js';
 import { CallDirection, CallStatus } from './types.js';
 import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, WarningData } from './types.js';
 
@@ -447,6 +448,19 @@ export class Call extends PublicEmitter<CallEvents> {
    */
   getPeerConnection(): RTCPeerConnection | undefined {
     return this.media.getPeerConnection?.();
+  }
+
+  /**
+   * The token another Device's connect() takes this call over with: the
+   * manual reconnect of 's Voice SDK. The envelope is 's exact
+   * composition - btoa(encodeURIComponent(JSON.stringify({customParameters,
+   * parameters, signalingReconnectToken}))) - carrying this call's own
+   * parameters, its custom parameters, and the reconnect credential the
+   * platform delivered with it or minted at its answer. undefined when the
+   * call has no credential or no CallSid, as 's is.
+   */
+  get connectToken(): string | undefined {
+    return encodeConnectToken(this.media);
   }
 
   /**

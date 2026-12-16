@@ -45,7 +45,8 @@ import { Liveness } from './liveness.js';
 import { PlaybackError } from './playback.js';
 import { EndpointEvents } from '../endpoint-events.js';
 import { decodeToken } from '../token.js';
-import { SipTransportCall, encodeParamHeaders } from './sip-call.js';
+import { SipTransportCall, encodeParamHeaders, RECONNECT_HEADER } from './sip-call.js';
+import { decodeConnectToken } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
 
@@ -1095,6 +1096,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const call = SipTransportCall.createOutgoing(params, this.mediaConfig(), options);
     this.trackCall(call);
 
+    // A manual reconnect's connectToken: the Device has already validated it
+    // synchronously; the INVITE carries the redeem string the platform's
+    // redemption reads (#568, #160).
+    const reconnect = connectTokenOf(options);
+    if (reconnect) {
+      call.setReconnect(reconnect);
+    }
+
     try {
       await this.placeOutgoingCall(call, params);
       if (this.destroyed) {
@@ -1475,6 +1484,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const extraHeaders = encodeParamHeaders(params);
     if (call.outboundConnectionId) {
       extraHeaders.push(`X-VoiceML-Outbound-Connection-Id: ${call.outboundConnectionId}`);
+    }
+    if (call.reconnect) {
+      extraHeaders.push(`${RECONNECT_HEADER}: ${call.reconnect}`);
     }
     const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
       extraHeaders,
@@ -2352,5 +2364,25 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
       this.onVisibilityChange = undefined;
     }
+  }
+}
+
+
+/** The redeem string a validated connectToken contributes to the INVITE, or
+ * undefined when the call carries none. The raw option, already validated
+ * synchronously by the Device, is decoded again here - cheap, and the
+ * transport's own copy of the same contract. */
+function connectTokenOf(options: AcceptOptions | undefined): string | undefined {
+  const presented = (options as { connectToken?: unknown } | undefined)?.connectToken;
+  if (typeof presented !== 'string' || presented === '') {
+    return undefined;
+  }
+
+  try {
+    const envelope = decodeConnectToken(presented);
+    return `${envelope.parameters.CallSid}:${envelope.signalingReconnectToken}`;
+  } catch {
+    // The Device already threw for this fault; the transport never sees one.
+    return undefined;
   }
 }
