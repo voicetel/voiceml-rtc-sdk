@@ -199,6 +199,22 @@ describe('a preflight test', () => {
     expect(reports[0].callQuality).toBe('degraded');
   });
 
+  it('leaves the Sid out of the report of a call that never connected, though the platform had named it', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', report => reports.push(report));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.parameters.CallSid = 'CA55555555555555555555555555555555';
+    media.fail(31002, 'Decline');
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports[0].callSid).toBeUndefined();
+  });
+
   it('fails with a connection error when the registration does not take in time', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const release = transport.holdRegistration();

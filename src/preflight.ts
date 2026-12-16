@@ -180,6 +180,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private signalingTimer?: ReturnType<typeof setTimeout>;
   private echoTimer?: ReturnType<typeof setTimeout>;
   private stopped = false;
+  private connectedOnce = false;
   private registerSettled = false;
   private unregisteredEarly = false;
   private iceStats?: HarvestedIceStats;
@@ -305,6 +306,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     }
     void this.harvestIce();
     this.status = PreflightTestStatus.Connected;
+    this.connectedOnce = true;
     this.emit('connected');
     if (this.options.fakeMicInput) {
       void this.startFakeMic();
@@ -415,7 +417,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
 
   private buildReport(): PreflightReport {
     const stats = statisticsOf(this.samples);
-    const callSid = this.call?.parameters.CallSid;
+    // 's SDK has the call's Sid only once the call answered, so its
+    // report of a declined call carries none; ours learns it earlier, and
+    // gives it only for a call that connected, as 's report reads.
+    const callSid = this.connectedOnce ? this.call?.parameters.CallSid : undefined;
     return {
       ...(callSid ? { callSid } : {}),
       callQuality: callQualityOf(stats.mos.average),
