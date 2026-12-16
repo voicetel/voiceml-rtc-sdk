@@ -262,6 +262,27 @@ describe('a preflight test', () => {
 
     expect(test.testStatus).toBe('failed');
     expect(failures.length).toBe(1);
+
+    // The device is down, so a later wake finds nothing to register or call.
+    expect(transport.destroyed).toBe(true);
+    transport.emit('registered');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.calls).toHaveLength(0);
+  });
+
+  it('is cancelled by stop() when its connection is lost during the call', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+    await vi.advanceTimersByTimeAsync(0);
+    transport.calls[0].answer();
+    transport.emit('unregistered');
+
+    test.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(failures.map(({ code }) => code)).toEqual([31008]);
+    expect(transport.destroyed).toBe(true);
   });
 
   it('fails with what refused the call when it cannot be placed, as a microphone that is denied', async () => {
@@ -298,6 +319,44 @@ describe('a preflight test', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(failures.map(({ code }) => code)).toEqual([31008]);
+  });
+
+  it('goes on through a connection that is lost in good order and restored, and completes after its call', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const completed = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('completed', completed);
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    media.answer();
+
+    transport.emit('unregistered');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(test.testStatus).toBe('connected');
+    expect(transport.destroyed).toBe(false);
+
+    transport.emit('registered');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.calls).toHaveLength(1);
+
+    media.hangUp();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(completed).toHaveBeenCalledOnce();
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('completes once its call is over, when the connection is lost just then', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const completed = vi.fn();
+    Device.runPreflight(token, { deviceFactory: factory }).on('completed', completed);
+    await vi.advanceTimersByTimeAsync(0);
+    transport.calls[0].answer();
+    transport.emit('unregistered');
+    transport.calls[0].hangUp();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(completed).toHaveBeenCalledOnce();
+    expect(transport.destroyed).toBe(true);
   });
 
   it('fails a token that is not a string on a later tick instead of throwing, as ’s does', async () => {
