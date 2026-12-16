@@ -19,7 +19,7 @@ import { AudioHelper } from './media/audio-helper.js';
 import { Logger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
-import { decodeConnectToken, invalidConnectTokenError } from './connect-token.js';
+import { decodeConnectToken } from './connect-token.js';
 import type { PreflightTestOptions } from './preflight.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
@@ -285,7 +285,7 @@ function connectTokenParams(options: ConnectOptions): Record<string, string> | u
   }
 
   if (typeof presented !== 'string') {
-    throw invalidConnectTokenError('Cannot parse connectToken');
+    throw new InvalidArgumentError('Cannot parse connectToken');
   }
 
   return decodeConnectToken(presented).customParameters;
