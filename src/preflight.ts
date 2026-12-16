@@ -184,6 +184,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   private connectedOnce = false;
   private registerSettled = false;
   private unregisteredEarly = false;
+  /** Whether the test is past its registration, and only its call or a fault ends it. */
+  private placed = false;
+  private callOver = false;
   private iceStats?: HarvestedIceStats;
 
   /** The status of the test. */
@@ -228,7 +231,8 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     this.device = made;
 
     this.device.on('error', error => this.onDeviceError(error));
-    this.device.on('registered', () => void this.onRegistered());
+    // Once: a device that lost its connection registers again during the call.
+    this.device.once('registered', () => void this.onRegistered());
     this.device.on('unregistered', () => this.onUnregistered());
 
     this.signalingTimer = setTimeout(() => {
@@ -271,7 +275,16 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       this.finishFailed(this.deviceError);
       return;
     }
+    this.takeDown(device);
+  }
+
+  /**
+   * Ends the device, and the test with it. The device raises `unregistered`
+   * on the way when it was registered, and nothing when it no longer was.
+   */
+  private takeDown(device: Device): void {
     device.destroy();
+    this.deliverVerdict();
   }
 
   private async onRegistered(): Promise<void> {
@@ -280,6 +293,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       return;
     }
     clearTimeout(this.signalingTimer);
+    this.placed = true;
     this.signalingTiming.end = Date.now();
     this.signalingTiming.duration = this.signalingTiming.end - this.signalingTiming.start;
     try {
@@ -318,13 +332,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     if (device === undefined) {
       return;
     }
-    // A device already down raises no `unregistered` for its destroy, so the
-    // verdict is given here - a registration that failed is above all this.
-    if (device.state === 'unregistered' || device.state === 'destroyed') {
-      this.finishFailed(error);
-      return;
-    }
-    device.destroy();
+    // Also one that is unregistered: it would go on trying to connect, and
+    // place the call of a test that has failed.
+    this.takeDown(device);
   }
 
   private onCallAccepted(): void {
@@ -350,9 +360,10 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     // never answers the statistics of a closed connection (Firefox's
     // getStats can hang there) must not hold the teardown back: the read is
     // bounded, and the best it gathered is what the report carries.
+    this.callOver = true;
     void (async () => {
       await Promise.race([this.harvestIce(), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
-      this.device?.destroy();
+      if (this.device !== undefined) this.takeDown(this.device);
     })();
   }
 
@@ -415,6 +426,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private onUnregistered(): void {
+    // A connection that the platform closes in good order unregisters the
+    // device without an error, and the call goes on. 's test looks for
+    // this only once its call is over.
+    if (this.placed && !this.callOver && this.deviceError === undefined) {
+      return;
+    }
     // A verdict that is already known, a device error recorded, is not held for
     // the registration's settling: a device destroyed from inside the handler
     // of its own error may never settle it, as one does when the network is
@@ -450,6 +467,9 @@ export class PreflightTest extends Emitter<PreflightEvents> {
   }
 
   private finishCompleted(report: PreflightReport): void {
+    if (this.status === PreflightTestStatus.Failed || this.status === PreflightTestStatus.Completed) {
+      return;
+    }
     clearTimeout(this.signalingTimer);
     clearTimeout(this.echoTimer);
     this.endTime = Date.now();
