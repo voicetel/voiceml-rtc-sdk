@@ -3,6 +3,7 @@
 // agree, and a queued BYE must survive the replacement of its user agent.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { ParsedSipMessage } from './helpers/fake-registrar.js';
@@ -188,6 +189,55 @@ describe('a queued dialog termination across an identity change', () => {
 
     // The old agent reconnects and flushes its BYE with its own credentials.
     expect(first.received.some((message) => message.method === 'BYE')).toBe(true);
+    expect(device.identity).toBe('bob');
+  });
+});
+
+describe('an identity change while a call rings', () => {
+  const said = (registrar: FakeRegistrar, method: string): number =>
+    registrar.received.filter((message) => !message.isResponse && message.method === method).length;
+
+  it('waits for a call out, which can still be cancelled at the far side', async () => {
+    const { registrar, device } = makeRig(tokenFor('alice'));
+    registrar.script.inviteBehavior = { mode: 'ring-only', ringCode: 180 };
+    await device.register();
+    const connecting = device.connect(TARGET);
+    await tick(100);
+    const call = await connecting;
+    expect(call.status()).toBe('ringing');
+
+    device.updateToken(tokenFor('bob'));
+    await tick(5_000);
+    expect(device.identity).toBe('alice');
+    expect(call.status()).toBe('ringing');
+
+    call.disconnect();
+    await tick(5_000);
+    expect(said(registrar, 'CANCEL')).toBe(1);
+    expect(device.isBusy).toBe(false);
+    expect(device.identity).toBe('bob');
+    expect(device.state).toBe('registered');
+  });
+
+  it('waits for a call in, which can still be answered', async () => {
+    const { registrar, device } = makeRig(tokenFor('alice'));
+    await device.register();
+    const calls: Call[] = [];
+    device.on('incoming', (call) => calls.push(call));
+    registrar.sendIncomingInvite({ from: 'carol' });
+    await tick(100);
+    const errors: number[] = [];
+    calls[0].on('error', ({ code }) => errors.push(code));
+
+    device.updateToken(tokenFor('bob'));
+    await tick(1_000);
+    calls[0].accept();
+    await tick(1_000);
+    expect(errors).toEqual([]);
+    expect(calls[0].status()).toBe('open');
+
+    calls[0].disconnect();
+    await tick(5_000);
     expect(device.identity).toBe('bob');
   });
 });
