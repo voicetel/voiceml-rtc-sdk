@@ -495,7 +495,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDelayMs: number;
   /** The wait the platform asked for with its last refusal. */
-  private retryAfterMs: number | undefined;
+  /** When the registrar asked to be left alone until. It holds back the REGISTER alone. */
+  private registerNotBefore = 0;
+  /** Whether the reconnect that is due waits for that, and nothing else needs the socket. */
+  private waitsToRegister = false;
   /** When the connection was lost that is not back yet. */
   private lostAt: number | undefined;
   private onWindowOnline: (() => void) | undefined;
@@ -1438,6 +1441,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.clearReconnectTimer();
+    this.registerNotBefore = 0;
     this.reconnectDelayMs = this.reconnectMinMs;
     void this.attemptReconnect();
   }
@@ -2039,7 +2043,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 response.message.reasonPhrase,
                 response.message.getHeader('X-Twilio-Error'),
               );
-              this.retryAfterMs = retryAfter(response.message.getHeader('Retry-After'));
+              this.registerNotBefore = Date.now() + (retryAfter(response.message.getHeader('Retry-After')) ?? 0);
               if (credential === this.token) {
                 err = this.registrationPolicy.rejected(status, err, credential);
                 if (this.registrationPolicy.paused) this.clearReconnectTimer();
@@ -2209,15 +2213,33 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       return this.connectionWaiters.length > 0;
     }
 
-    return this.canRegister() || (!this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0));
+    return this.canRegister() || this.lacksSocket();
+  }
+
+  /** Whether a call or a caller waits for a socket, whatever becomes of the registration. */
+  private lacksSocket(): boolean {
+    if (!this.userAgent) {
+      return this.connectionWaiters.length > 0;
+    }
+
+    return !this.userAgent.isConnected() && (this.callsNeedSocket() || this.connectionWaiters.length > 0);
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer !== undefined || !this.needsSocket()) {
+    if (!this.needsSocket()) {
       return;
     }
+    const urgent = this.lacksSocket();
+    if (this.reconnectTimer !== undefined) {
+      if (!urgent || !this.waitsToRegister) {
+        return;
+      }
+      this.clearReconnectTimer();
+    }
 
-    const delay = this.nextDelay();
+    const held = this.registerNotBefore - Date.now();
+    this.waitsToRegister = !urgent && held > 0;
+    const delay = this.waitsToRegister ? held : this.nextDelay();
     this.log.debug(`Reconnecting in ${delay} ms`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
@@ -2225,14 +2247,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }, delay);
   }
 
-  // The platform says itself when to come back, or the backoff does.
   private nextDelay(): number {
-    const asked = this.retryAfterMs;
-    if (asked !== undefined) {
-      this.retryAfterMs = undefined;
-      return asked;
-    }
-
     const callWaits = this.calls.size > 0 && Date.now() - (this.lostAt ?? Date.now()) < this.maxCallSignalingTimeoutMs;
     const longest = callWaits ? Math.min(CALL_RECONNECT_MAX_MS, this.reconnectMaxMs) : this.reconnectMaxMs;
     const usual = this.reconnectDelayMs;
@@ -2258,7 +2273,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       await this.ensureConnected();
       // A register() that waited for this sends its own.
       if (!this.destroyed && this.canRegister() && this.patientRegisters === 0) {
-        await this.restoreRegistration();
+        if (this.registerNotBefore > Date.now()) {
+          this.reconnectDelayMs = this.reconnectMinMs;
+          this.scheduleReconnect();
+        } else {
+          await this.restoreRegistration();
+        }
       } else {
         this.reconnectDelayMs = this.reconnectMinMs;
       }
