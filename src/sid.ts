@@ -3,7 +3,7 @@
 
 // voiceEventSid makes the identifier of a message sent during a call: "KX"
 // and 32 hex digits, the shape 's REST resources and SDK events share
-// (live capture 2026-12-14, platform task 489).
+// (live capture 2026-12-14).
 export function voiceEventSid(): string {
   return `KX${hex(16)}`;
 }
