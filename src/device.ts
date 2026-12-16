@@ -108,6 +108,16 @@ export interface DeviceOptions {
   maxAverageBitrate?: number;
 
   /**
+   * A stream to use as the audio input of every call in place of the
+   * microphone, as 's Device option is: no permission is asked for and
+   * no microphone is opened. Each call takes a clone of it, so closing the
+   * call leaves the stream to the application. A selection made afterwards
+   * with `device.audio.setInputDevice` replaces it. A custom `transport`
+   * decides what it does with it.
+   */
+  fileInputStream?: MediaStream;
+
+  /**
    * Asks the user to confirm leaving or reloading the page while on a
    * call. `true` uses the SDK's message; a string is the message. Default
    * false.
@@ -360,6 +370,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.transport = transportOf(token, options);
+    if (options.fileInputStream) {
+      // No microphone is opened for a call of this device: each takes a clone
+      // of the stream, as it does of a microphone chosen with setInputDevice.
+      void this.transport.useInputStream?.(Promise.resolve(options.fileInputStream), {}).catch(() => undefined);
+    }
     this.tokenValue = token;
     this.options = {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,

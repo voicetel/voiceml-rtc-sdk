@@ -4,6 +4,7 @@
 // completes the test with an empty report rather than failing it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { Device } from '../src/device';
 import { PreflightTest } from '../src/preflight';
 import { ErrorCode, voiceMLError } from '../src/errors';
@@ -15,10 +16,77 @@ import type { CallSample } from '../src/types';
 
 // The fake device the tests drive: a real Device on a FakeTransport, built
 // by the preflight's own factory option the way 's deviceFactory is.
-function fakeDeviceFactory(): { factory: (token: string, options: DeviceOptions) => DeviceLike; transport: FakeTransport; token: string } {
-  const transport = new FakeTransport();
+function fakeDeviceFactory(transport = new FakeTransport()): { factory: (token: string, options: DeviceOptions) => DeviceLike; transport: FakeTransport; token: string } {
   const token = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
   return { transport, token, factory: (value, options) => new Device(value, { ...options, transport }) };
+}
+
+/** A transport that remembers the stream it was asked to hold. */
+function hearing(): { transport: FakeTransport; held: MediaStream[] } {
+  const transport = new FakeTransport();
+  const held: MediaStream[] = [];
+  Object.assign(transport, { useInputStream: async (acquisition: Promise<MediaStream>) => { held.push(await acquisition); } });
+  return { transport, held };
+}
+
+interface FakeContext {
+  state: string;
+  resumes: number;
+  createBuffer(channels: number, length: number, rate: number): { copyToChannel(samples: Float32Array): void };
+  createBufferSource(): { connect(): void; start(): void; stop(): void };
+  createMediaStreamDestination(): { stream: MediaStream };
+  resume(): Promise<void>;
+  close(): Promise<void>;
+}
+
+// The AudioContext a fake microphone is made with, as a browser would have
+// it: what it was asked to make, and whether what it made was stopped and
+// closed.
+function stubAudioContext(): {
+  contexts: FakeContext[];
+  sources: Array<{ stopped: boolean }>;
+  streams: MediaStream[];
+  buffers: Array<{ channels: number; length: number; rate: number }>;
+} {
+  const contexts: FakeContext[] = [];
+  const sources: Array<{ stopped: boolean }> = [];
+  const streams: MediaStream[] = [];
+  const buffers: Array<{ channels: number; length: number; rate: number }> = [];
+  vi.stubGlobal('AudioContext', function AudioContext() {
+    const context: FakeContext = {
+      state: 'suspended',
+      resumes: 0,
+      createBuffer: (channels: number, length: number, rate: number) => {
+        buffers.push({ channels, length, rate });
+        return { copyToChannel: () => undefined };
+      },
+      createBufferSource: () => {
+        const source = { stopped: false, connect: () => undefined, start: () => undefined, stop: () => { source.stopped = true; } };
+        sources.push(source);
+        return source;
+      },
+      createMediaStreamDestination: () => {
+        const stream = { getTracks: () => [{ stop: () => undefined }] } as unknown as MediaStream;
+        streams.push(stream);
+        return { stream };
+      },
+      resume: async () => { context.resumes += 1; context.state = 'running'; },
+      close: async () => { context.state = 'closed'; },
+    };
+    contexts.push(context);
+    return context;
+  });
+  return { contexts, sources, streams, buffers };
+}
+
+/** Counts what the page would fetch: a fake microphone made here fetches nothing. */
+function stubFetch(): { fetched: number } {
+  const counter = { fetched: 0 };
+  vi.stubGlobal('fetch', () => {
+    counter.fetched += 1;
+    return Promise.resolve(new Response());
+  });
+  return counter;
 }
 
 const sample = (over: Partial<CallSample>): CallSample => ({
@@ -75,6 +143,7 @@ describe('a preflight test', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('completes with a report of the call it measured', async () => {
@@ -423,6 +492,7 @@ describe('a preflight test', () => {
   });
 
   it('ends itself after twenty seconds when the microphone is faked', async () => {
+    const audio = stubAudioContext();
     const { factory, transport, token } = fakeDeviceFactory();
     Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
     await vi.advanceTimersByTimeAsync(0);
@@ -434,6 +504,119 @@ describe('a preflight test', () => {
 
     expect(media.disconnected).toBeGreaterThan(0);
     expect(transport.destroyed).toBe(true);
+    // However it ended, the fake microphone is let go of.
+    expect(audio.contexts[0].state).toBe('closed');
+    expect(audio.sources[0].stopped).toBe(true);
+  });
+
+  it('makes the fake microphone itself, before the call, and fetches nothing', async () => {
+    const audio = stubAudioContext();
+    const page = stubFetch();
+    const heard = hearing();
+    const { factory, token } = fakeDeviceFactory(heard.transport);
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // A tone of the SDK's own: mono, at the rate its sounds are made at, and
+    // keyed rather than steady, so a noise suppressor keeps it.
+    expect(audio.buffers).toEqual([{ channels: 1, length: 4_800, rate: 8_000 }]);
+    // It is the input of the device before any call exists, so no call opens
+    // a microphone to replace afterwards.
+    expect(heard.held).toEqual(audio.streams);
+    expect(page.fetched).toBe(0);
+
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.contexts[0].state).toBe('closed');
+  });
+
+  it('makes no fake microphone unless asked', async () => {
+    const audio = stubAudioContext();
+    const heard = hearing();
+    const { factory, token } = fakeDeviceFactory(heard.transport);
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(audio.contexts).toHaveLength(0);
+    expect(heard.held).toHaveLength(0);
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('lets the fake microphone go however the test ends: stopped, failed, or refused', async () => {
+    // Stopped before it connected.
+    const stopped = stubAudioContext();
+    const first = fakeDeviceFactory();
+    Device.runPreflight(first.token, { deviceFactory: first.factory, fakeMicInput: true }).stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped.contexts[0].state).toBe('closed');
+    expect(stopped.sources[0].stopped).toBe(true);
+
+    // Failed: the platform refused the token.
+    const failed = stubAudioContext();
+    const second = fakeDeviceFactory();
+    second.transport.registerError = new Error('token refused');
+    const failures: VoiceMLError[] = [];
+    Device.runPreflight(second.token, { deviceFactory: second.factory, fakeMicInput: true }).on('failed', error => failures.push(error));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failures).toHaveLength(1);
+    expect(failed.contexts[0].state).toBe('closed');
+
+    // Refused: a browser without an AudioContext, in 's words, on a
+    // later tick so that the consumer can capture it.
+    vi.stubGlobal('AudioContext', undefined);
+    const third = fakeDeviceFactory();
+    const refusals: VoiceMLError[] = [];
+    const test = Device.runPreflight(third.token, { deviceFactory: third.factory, fakeMicInput: true });
+    test.on('failed', error => refusals.push(error));
+    expect(test.testStatus).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].name).toBe('NotSupportedError');
+    expect(refusals[0].message).toBe('Cannot fake input audio stream: AudioContext is not supported by this browser.');
+  });
+
+  it('runs the tone from the first touch of the page, and stops listening once the test ends', async () => {
+    // As a browser keeps a context suspended on a page nobody has clicked.
+    const page = new EventTarget();
+    vi.stubGlobal('document', page);
+    const audio = stubAudioContext();
+    const { factory, token } = fakeDeviceFactory();
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.contexts[0].resumes).toBe(1);
+
+    page.dispatchEvent(new Event('pointerdown'));
+    expect(audio.contexts[0].resumes).toBe(2);
+    page.dispatchEvent(new Event('keydown'));
+    expect(audio.contexts[0].resumes).toBe(3);
+
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    page.dispatchEvent(new Event('pointerdown'));
+    expect(audio.contexts[0].resumes).toBe(3);
+  });
+
+  it('switches off the sounds of the device while the fake microphone is in use', async () => {
+    stubAudioContext();
+    const disconnect = vi.fn();
+    const outgoing = vi.fn();
+    const quiet = Object.assign(new EventEmitter(), {
+      state: 'unregistered',
+      audio: { disconnect, outgoing },
+      register: async () => undefined,
+      connect: () => undefined,
+      destroy(): void {
+        quiet.state = 'destroyed';
+        quiet.emit('unregistered');
+      },
+    });
+    const test = Device.runPreflight(fakeDeviceFactory().token, { deviceFactory: () => quiet as unknown as DeviceLike, fakeMicInput: true });
+
+    expect(disconnect).toHaveBeenCalledWith(false);
+    expect(outgoing).toHaveBeenCalledWith(false);
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
   });
 
   it('reads the ICE statistics of the call’s peer connection', async () => {
