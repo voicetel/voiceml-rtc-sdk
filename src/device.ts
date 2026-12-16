@@ -274,8 +274,11 @@ function paramsOf(options: ConnectOptions): Record<string, string> {
   return params;
 }
 
-/** The parameters a connectToken captured, merged before the call is placed.
- * A malformed token throws at once, 's text, before anything is sent. */
+/** The customParameters a connectToken captured, merged before the call is
+ * placed - 's rule (device.js:687: twimlParams = customParameters ||
+ * twimlParams): the application's own parameters ride, the call's captured
+ * From/To/CallSid do NOT become the INVITE's target. A malformed token
+ * throws at once, 's text, before anything is sent. */
 function connectTokenParams(options: ConnectOptions): Record<string, string> {
   const presented: unknown = options.connectToken;
   if (presented === undefined || presented === null || presented === '') {
@@ -286,7 +289,7 @@ function connectTokenParams(options: ConnectOptions): Record<string, string> {
     throw invalidConnectTokenError('Cannot parse connectToken');
   }
 
-  return decodeConnectToken(presented).parameters;
+  return decodeConnectToken(presented).customParameters;
 }
 
 export class Device extends PublicEmitter<DeviceEvents> {
