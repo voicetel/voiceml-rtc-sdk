@@ -301,7 +301,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - `new Device(token)`, with nothing else to configure.
 - The methods and accessors of both, except for those in the next two tables.
-- The `allowIncomingWhileBusy`, `closeProtection`, `logLevel`, and `tokenRefreshMs` options.
+- The `allowIncomingWhileBusy`, `closeProtection`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
 
 ### What differs
