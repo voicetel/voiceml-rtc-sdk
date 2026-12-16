@@ -63,7 +63,13 @@ export function encodeConnectToken(source: ReconnectSource): string | undefined 
 
 /** decodeConnectToken parses a presented connectToken, or throws 's
  * error: 'Cannot parse connectToken' for anything that is not the envelope
- * form, 'Invalid connectToken' for one without a CallSid or credential. */
+ * form, 'Invalid connectToken' for one without a CallSid or credential.
+ *
+ * The CallSid and the signalingReconnectToken reach an INVITE header (the
+ * reconnect redeem string) and the custom parameters reach SIP headers too, so
+ * a value carrying a line break would end the header and start another: both
+ * are checked here, at the one place a presented token is read, and a value
+ * that could inject is rejected as an invalid token. */
 export function decodeConnectToken(presented: string): ConnectTokenEnvelope {
   const parsed = parseEnvelope(presented);
 
@@ -76,11 +82,40 @@ export function decodeConnectToken(presented: string): ConnectTokenEnvelope {
     throw invalidConnectToken('Invalid connectToken');
   }
 
+  const customParameters = recordOf(envelope.customParameters, 'customParameters') ?? {};
+  requireHeaderSafe({
+    signalingReconnectToken: envelope.signalingReconnectToken,
+    CallSid: parameters.CallSid,
+    customParameters,
+  });
+
   return {
-    customParameters: recordOf(envelope.customParameters, 'customParameters') ?? {},
+    customParameters,
     parameters,
     signalingReconnectToken: envelope.signalingReconnectToken,
   };
+}
+
+/** Every value that reaches a SIP header must not be able to end one: a CR or
+ * an LF in any of them is an invalid token, checked together to keep the
+ * reader's branching small. */
+function requireHeaderSafe(fields: {
+  signalingReconnectToken: string;
+  CallSid: string;
+  customParameters: Record<string, string>;
+}): void {
+  const unsafe =
+    !isHeaderSafe(fields.signalingReconnectToken) ||
+    !isHeaderSafe(fields.CallSid) ||
+    Object.entries(fields.customParameters).some(([key, value]) => !isHeaderSafe(key) || !isHeaderSafe(value));
+  if (unsafe) {
+    throw invalidConnectToken('Invalid connectToken');
+  }
+}
+
+/** A value that can reach a SIP header without ending it: no CR, no LF. */
+function isHeaderSafe(value: string): boolean {
+  return !/[\r\n]/.test(value);
 }
 
 /** parseEnvelope unwraps the base64-and-URI-encoded JSON, or throws the
