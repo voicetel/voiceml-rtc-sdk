@@ -429,6 +429,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly calls = new Set<SipTransportCall>();
   /** Why the socket could not be opened, until the calls have been told. */
   private unopened: VoiceMLError | undefined;
+  /** Attempts the SDK gave up itself. They raise no error, as 's SDK raises none. */
+  private readonly silentFailures = new WeakSet<VoiceMLError>();
   /** What calls could not send while signalling was down, oldest first. */
   private unsent: Array<{ send: () => void; until: number; termination?: boolean }> = [];
 
@@ -948,8 +950,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   // A WebSocket that cannot be opened raises an `error` and then a `close`,
-  // and 's SDK raises an error for each: 31000, and then 31005.
+  // and 's SDK raises an error for each: 31000, and then 31005. A socket
+  // the SDK gave up itself is another matter: 's SDK says nothing of it.
   private emitFailure(error: VoiceMLError): void {
+    if (this.silentFailures.has(error)) {
+      return;
+    }
     if (error === this.unopened) {
       this.emit('error', voiceMLError(
         ErrorCode.UnknownError,
@@ -1619,9 +1625,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   // Connects, and waits for a connection that cannot be opened yet, as
-  // 's SDK does for register() and connect(). Each attempt that fails
-  // raises its error, and the next follows the backoff. What the platform
-  // refuses, and what ends the transport, are thrown.
+  // 's SDK does for register() and connect(). Each attempt the network
+  // fails raises its error, each one the SDK gives up itself raises none, and
+  // the next follows the backoff. What the platform refuses, and what ends
+  // the transport, are thrown.
   private async connectPatiently(): Promise<void> {
     try {
       await this.ensureConnected();
@@ -1706,6 +1713,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // without connecting, and reconnect() is what opens the socket.
     const generation = this.socketGeneration;
     this.startGeneration = generation;
+    // When this attempt began: a socket that fails at the connection timeout
+    // was closed by the SDK, and one that fails before it by the network.
+    const began = Date.now();
     const opening = ua.state === sip.UserAgentState.Started ? ua.reconnect() : ua.start();
     this.log.debug(`Connecting to ${this.server}`);
     this.startPromise = opening
@@ -1718,6 +1728,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       .catch((error: unknown) => {
         if (generation === this.socketGeneration) {
           this.unopened = this.lostSocket(error);
+          if (Date.now() - began >= this.connectTimeoutMs()) {
+            this.silentFailures.add(this.unopened);
+          }
           throw this.unopened;
         }
         // An open a suspension or an identity change closed: no fault to
@@ -1730,6 +1743,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       });
 
     return true;
+  }
+
+  // How long sip.js waits for a socket to open before it closes it itself:
+  // its connectionTimeout, 5 seconds unless the application set another
+  // through the transport's options. What follows that close looks exactly
+  // like what the network does to a socket, so it is told apart by the clock.
+  private connectTimeoutMs(): number {
+    const seconds = (this.extraTransportOptions ?? {}).connectionTimeout;
+    return (typeof seconds === 'number' && seconds > 0 ? seconds : 5) * 1000;
   }
 
   // The edge answers an OPTIONS before it looks at who sent it. Any answer

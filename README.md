@@ -265,8 +265,9 @@ The promise boundaries match 's: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
 `connect()` rejects an initial input or INVITE setup failure before
 returning a Call. Neither `register()` nor `connect()` gives up on a connection
-that cannot be opened: each attempt raises `error` twice (31000 and 31005), and they go on
-once the network is back. After it resolves, later call failures use the Call `error`
+that cannot be opened: each attempt the network fails raises `error` twice (31000 and
+31005), and they go on once the network is back. A socket that is accepted and never
+speaks is given up after 5 seconds and tried again without an error, as 's SDK does. After it resolves, later call failures use the Call `error`
 and `disconnect` events, so both promise handling and event handling belong in
 the migrated code.
 
