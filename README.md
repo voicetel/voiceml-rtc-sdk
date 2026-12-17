@@ -339,9 +339,9 @@ The SDK plays sounds at the moments 's does, and all of them are on from the beg
 | Ringtone | For an incoming call, until a call is connected, placed or ignored, or the last one ringing is over. Not during another call | `device.audio.incoming(false)` |
 | Connected | Once, when a call that was placed is connected | `device.audio.outgoing(false)` |
 | Ended | Once, when a call ends. Not when it was cancelled, rejected or ignored | `device.audio.disconnect(false)` |
-| Digits | A short tone for each digit of `sendDigits()` | |
+| Digits | A short tone for each digit of `sendDigits()` | `device.audio.digits(false)` |
 
-**In an application for Android or iOS, turn the ringtone off.** The system rings there, and the two would play at once.
+**In an application for Android or iOS, turn the ringtone off.** The system rings there, and the two would play at once. **An application whose dialpad plays its own tones** — the Salesforce dialpad does — should call `device.audio.digits(false)`, or the agent hears every digit twice. The toggle is a VoiceML addition: 's SDK has no way to turn these tones off, so code that leaves it alone keeps them on. Only the tones are affected; the digits still reach the wire.
 
 The sounds are not 's recordings. They are made in the SDK, so nothing is loaded from a network. To play your own, give their URLs:
 

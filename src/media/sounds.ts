@@ -264,6 +264,7 @@ export class Sounds {
     private readonly warn: Warn,
     urls: SoundUrls = {},
     private disableAudioContextSounds = false,
+    private readonly digitsEnabled: () => boolean = () => true,
   ) {
     this.use(urls);
   }
@@ -359,7 +360,7 @@ export class Sounds {
   }
 
   private playDigit(digit: string): void {
-    if (this.destroyed) {
+    if (this.destroyed || !this.digitsEnabled()) {
       return;
     }
     const name = digitName(digit);
