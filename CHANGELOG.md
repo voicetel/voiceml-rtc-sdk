@@ -10,6 +10,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - An attempt to open the connection that fails raises two errors, 31000 and then 31005, as in 's SDK. It raised 31005 alone.
 - The 31005 of a signaling socket that could not be opened, or that closed, carries 's wording, "A connection error occurred during the call", as its SDK's does. It carried the sentence of sip.js, which names the socket and its close code. That sentence is still on `originalError`.
 - A token that grants no identity is 20101, and no longer 31105.
+- A signaling socket that is accepted and never speaks is given up after 5 seconds and tried again without an error, as in 's SDK. It raised 31000 and 31005 for each such socket. One the network fails still raises both.
 - `warning-cleared` for a quality warning now carries `null` as its second argument, exactly as 's does, and `warning` and `warning-cleared` for `ice-connectivity-lost` carry the name alone — no second argument that is `undefined` — as 's do. The argument lists of the two events are 's, event for event.
 - `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
 - `register()` and `unregister()` reject their promise when the platform refuses them, as 's do. The `error` event still announces the failure first, and the device state is the same as before.
