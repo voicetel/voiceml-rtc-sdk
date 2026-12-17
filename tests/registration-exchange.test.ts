@@ -164,11 +164,16 @@ describe('a socket that drops with a REGISTER unanswered', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     registrar.dropConnection('closed (code: 1006)');
-    await expect(registering).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionClosed });
+    await expect(registering).rejects.toMatchObject({
+      code: ErrorCode.SignalingConnectionClosed,
+      message: 'ConnectionError (31005): A connection error occurred during the call',
+    });
 
     expect(device.state).toBe('unregistered');
     expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionClosed]);
-    expect(errors[0].message).toContain('closed (code: 1006)');
+    // What 's SDK says of it. What the transport said of the socket is on the cause.
+    expect(errors[0].message).toBe('ConnectionError (31005): A connection error occurred during the call');
+    expect(errors[0].originalError).toMatchObject({ message: 'closed (code: 1006)' });
 
     restore();
     await vi.advanceTimersByTimeAsync(100);
