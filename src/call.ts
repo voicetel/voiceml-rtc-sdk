@@ -17,7 +17,7 @@ import { voiceEventSid } from './sid.js';
 import type { TransportCall, TransportCallEnd } from './transport.js';
 import { encodeConnectToken } from './connect-token.js';
 import { CallDirection, CallStatus } from './types.js';
-import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, WarningData } from './types.js';
+import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, RejectOptions, WarningData } from './types.js';
 
 const token = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
 const quoted = String.raw`"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[ -~])*"`;
@@ -227,13 +227,23 @@ export class Call extends PublicEmitter<CallEvents> {
   /**
    * Declines an incoming call, and tells the caller. `reject` is raised.
    * Nothing happens unless the call is pending.
+   *
+   * As in 's SDK, a bare `reject()` answers 486 Busy Here. The optional
+   * `statusCode` — a VoiceML addition — lets the application say why it
+   * declined: 486 when it is busy, 603 when it declines, 503 when it cannot
+   * take the call. Any other value throws `InvalidArgumentError`.
    */
-  reject(): void {
+  reject(options?: RejectOptions): void {
+    const statusCode = options?.statusCode;
+    if (statusCode !== undefined && statusCode !== 486 && statusCode !== 603 && statusCode !== 503) {
+      throw new InvalidArgumentError('The status code of reject() must be 486, 603 or 503.');
+    }
+
     if (this.statusValue !== 'pending') {
       return;
     }
 
-    this.media.reject();
+    this.media.reject(options);
     this.close();
     this.emit('reject');
   }

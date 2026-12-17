@@ -303,6 +303,56 @@ describe.each([
   });
 });
 
+describe('reject({ statusCode })', () => {
+  it.each([486, 603, 503] as const)('declines a pending call with %s', (statusCode) => {
+    const { call, media, events } = incoming();
+
+    call.reject({ statusCode });
+
+    expect(media.rejected).toBe(1);
+    expect(media.rejectOptions).toEqual({ statusCode });
+    expect(call.status()).toBe('closed');
+    expect(events).toEqual(['reject']);
+  });
+
+  it('a bare reject() is passed on with nothing', () => {
+    const { call, media, events } = incoming();
+
+    call.reject();
+
+    expect(media.rejected).toBe(1);
+    expect(media.rejectOptions).toBeUndefined();
+    expect(events).toEqual(['reject']);
+  });
+
+  it('an empty options object is passed on with nothing', () => {
+    const { call, media } = incoming();
+
+    call.reject({});
+
+    expect(media.rejected).toBe(1);
+    expect(media.rejectOptions).toEqual({});
+  });
+
+  it('throws InvalidArgumentError for any other status, before anything is sent', () => {
+    const { call, media, events } = incoming();
+
+    expect(() => call.reject({ statusCode: 480 as never })).toThrow(InvalidArgumentError);
+    expect(() => call.reject({ statusCode: 200 as never })).toThrow(InvalidArgumentError);
+
+    expect(media.rejected).toBe(0);
+    expect(call.status()).toBe('pending');
+    expect(events).toEqual([]);
+  });
+
+  it('validates the status even when the call is not pending', () => {
+    const { call, media } = closed();
+
+    expect(() => call.reject({ statusCode: 480 as never })).toThrow(InvalidArgumentError);
+    expect(media.rejected).toBe(0);
+  });
+});
+
 describe('accept()', () => {
   it('raises accept, with the call, once the media is up', () => {
     const { call, media, events, args } = incoming();

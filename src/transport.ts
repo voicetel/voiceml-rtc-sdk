@@ -16,7 +16,7 @@ import type { VoiceMLError } from './errors.js';
 import type { Logger } from './logger.js';
 import type { PushNotification } from './push/types.js';
 import type { PushWakeEvents } from './push/wake-controller.js';
-import type { AcceptOptions, CallDirection, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, WarningData } from './types.js';
+import type { AcceptOptions, CallDirection, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions, WarningData } from './types.js';
 
 /**
  * The events of a transport.
@@ -251,8 +251,11 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   /** Answers an incoming call and sets its media up, in this way. Resolves when it is up. */
   accept(options?: AcceptOptions): Promise<void>;
 
-  /** Declines an incoming call, and tells the caller. */
-  reject(): void;
+  /**
+   * Declines an incoming call, and tells the caller. A bare call answers
+   * 486 Busy Here; the optional statusCode chooses 603 or 503.
+   */
+  reject(options?: RejectOptions): void;
 
   /** Stops an incoming call locally, without telling the caller. */
   ignore(): void;
