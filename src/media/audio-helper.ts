@@ -63,7 +63,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The devices the ringtone is played on, from the next incoming call on. */
   readonly ringtoneDevices: OutputDeviceCollection;
 
-  private readonly enabledSounds = { incoming: true, outgoing: true, disconnect: true };
+  private readonly enabledSounds = { incoming: true, outgoing: true, disconnect: true, digits: true };
   private readonly media: MediaDevices;
   private readonly sink: AudioSink;
   private readonly warn: (message: string) => void;
@@ -161,7 +161,19 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return this.enableSound('disconnect', doEnable);
   }
 
-  private enableSound(name: 'incoming' | 'outgoing' | 'disconnect', doEnable?: boolean): boolean {
+  /**
+   * Whether a short tone is played here for each digit of `sendDigits()`.
+   * Given a value, turns it on or off first. It is on from the beginning.
+   * **Turn it off where the application plays tones of its own**, so the
+   * agent does not hear every digit twice. Only the tones are affected: the
+   * digits still reach the wire. As with 's SDK, which has no toggle
+   * for these tones at all, the default keeps them on.
+   */
+  digits(doEnable?: boolean): boolean {
+    return this.enableSound('digits', doEnable);
+  }
+
+  private enableSound(name: 'incoming' | 'outgoing' | 'disconnect' | 'digits', doEnable?: boolean): boolean {
     if (doEnable !== undefined) {
       this.enabledSounds[name] = doEnable;
     }
