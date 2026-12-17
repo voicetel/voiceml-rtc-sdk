@@ -561,13 +561,13 @@ describe('a preflight test', () => {
 
     await vi.advanceTimersByTimeAsync(10);
     expect(test.status).toBe('connecting');
-    transport.refuse(31005, 'WebSocket closed wss:// signaling (code: 1006)');
+    transport.refuse(31005, 'A connection error occurred during the call');
     await vi.advanceTimersByTimeAsync(10);
 
     expect(test.status).toBe('failed');
     expect(failures.length).toBe(1);
     expect(failures[0].code).toBe(31005);
-    expect(failures[0].message).toContain('WebSocket closed wss:// signaling (code: 1006)');
+    expect(failures[0].message).toBe('ConnectionError (31005): A connection error occurred during the call');
   });
 
   it('stops through the failed path with a CallCancelledError, before and after connected', async () => {

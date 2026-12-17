@@ -20,7 +20,7 @@ import type {
   UserAgentOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ErrorCode, InvalidArgumentError, asVoiceMLError, voiceMLError } from '../errors.js';
+import { ErrorCode, InvalidArgumentError, asVoiceMLError, isVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
 import { buildPushContactParams } from '../push/contact-params.js';
@@ -1717,7 +1717,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       })
       .catch((error: unknown) => {
         if (generation === this.socketGeneration) {
-          this.unopened = asVoiceMLError(error, ErrorCode.SignalingConnectionClosed);
+          this.unopened = this.lostSocket(error);
           throw this.unopened;
         }
         // An open a suspension or an identity change closed: no fault to
@@ -2146,8 +2146,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const abandon = this.abandonRegister;
     this.registerPromise = undefined;
     this.abandonRegister = undefined;
-    this.dropped = voiceMLError(ErrorCode.SignalingConnectionClosed, reason?.message, reason);
+    this.dropped = this.lostSocket(reason);
     abandon?.(this.dropped);
+  }
+
+  // A signaling socket that closed, or could not be opened, as an error of the
+  // SDK: one that already is, as it is; what sip.js says of it, a 31005 in the
+  // words of 's SDK, which name no socket, with the words of sip.js kept
+  // as the cause.
+  private lostSocket(error: unknown): VoiceMLError {
+    return isVoiceMLError(error) ? error : voiceMLError(ErrorCode.SignalingConnectionClosed, undefined, error);
   }
 
   private onTransportDisconnect(error: Error | undefined, broken: boolean): void {
@@ -2177,7 +2185,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     // In the order of 's SDK: what happened, and then what it means.
     if (broken && !told) {
-      this.emit('error', voiceMLError(ErrorCode.SignalingConnectionClosed, error?.message, error));
+      this.emit('error', this.lostSocket(error));
     }
 
     this.callsLoseSignalling();
