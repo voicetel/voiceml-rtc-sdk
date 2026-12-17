@@ -248,6 +248,20 @@ describe('a call ended while signalling is down', () => {
     expect(registrar.received.filter((message) => message.statusCode === 486)).toHaveLength(1);
   });
 
+  it('has its chosen refusal status sent with it', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await takeCall(device, registrar);
+    registrar.dropConnection();
+    await tick();
+
+    call.reject({ statusCode: 603 });
+    await tick(1_000);
+
+    expect(registrar.received.filter((message) => message.statusCode === 603)).toHaveLength(1);
+    expect(registrar.received.some((message) => message.statusCode === 486)).toBe(false);
+  });
+
   it('sends its BYE before the call placed next', async () => {
     const { device, registrar } = makeRig();
     const call = await place(device, 'open');
