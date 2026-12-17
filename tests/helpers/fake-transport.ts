@@ -14,7 +14,7 @@ import type {
   TransportCallEvents,
   TransportEvents,
 } from '../../src/transport';
-import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../../src/types';
+import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions } from '../../src/types';
 
 export class FakeTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
   parameters: Record<string, string> = {};
@@ -26,6 +26,7 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   accepted = 0;
   options: AcceptOptions | undefined;
   rejected = 0;
+  rejectOptions: RejectOptions | undefined;
   ignored = 0;
   disconnected = 0;
   muted = false;
@@ -52,8 +53,9 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
     }
   }
 
-  reject(): void {
+  reject(options?: RejectOptions): void {
     this.rejected += 1;
+    this.rejectOptions = options;
   }
 
   ignore(): void {

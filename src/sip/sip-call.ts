@@ -20,7 +20,7 @@ import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
-import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput } from '../types.js';
+import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions } from '../types.js';
 import { MediaMonitor } from '../media/monitor.js';
 import type { ConnectTokenEnvelope } from '../connect-token.js';
 import { outboundConnectionId } from '../sid.js';
@@ -34,6 +34,17 @@ const SIP_STATE = {
   Establishing: 'Establishing',
   Established: 'Established',
   Terminated: 'Terminated',
+} as const;
+
+/**
+ * The SIP response a decline is answered with, by status: 486 when the
+ * client is busy, 603 when it declines, 503 when the application cannot take
+ * the call. The status is chosen by the application; the phrase is fixed.
+ */
+const REJECT_RESPONSES = {
+  486: { statusCode: 486, reasonPhrase: 'Busy Here' },
+  603: { statusCode: 603, reasonPhrase: 'Decline' },
+  503: { statusCode: 503, reasonPhrase: 'Service Unavailable' },
 } as const;
 
 /** How long one ICE restart offer may go before the retry loop takes over. */
@@ -408,6 +419,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private muted = false;
   private locallyEnded = false;
   private ignored = false;
+  /** The SIP response a decline is answered with: 486 unless the application chose another. */
+  private rejectStatus: 486 | 603 | 503 = 486;
   private closedEmitted = false;
   private setupPending = false;
   /** Events an early INVITE answer produced before Device could expose its Call. */
@@ -1302,7 +1315,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.emitClosed(this.pendingEnd);
   }
 
-  reject(): void {
+  reject(options?: RejectOptions): void {
+    this.rejectStatus = options?.statusCode ?? 486;
     this.locallyEnded = true;
     this.cleanupMediaHandlers();
     if (!this.session || this.outgoing) {
@@ -1387,7 +1401,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
       await (this.outgoing
         ? (session as Inviter).cancel()
-        : (session as Invitation).reject({ statusCode: 486, reasonPhrase: 'Busy Here' }));
+        : (session as Invitation).reject(REJECT_RESPONSES[this.rejectStatus]));
     }
   }
 
