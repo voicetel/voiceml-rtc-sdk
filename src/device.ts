@@ -413,7 +413,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.transport.setLogger?.(this.log);
-    this.sounds = new Sounds((message) => this.log.warn(message), options.sounds, options.disableAudioContextSounds === true);
+    this.sounds = new Sounds(
+      (message) => this.log.warn(message),
+      options.sounds,
+      options.disableAudioContextSounds === true,
+      () => this.audio?.digits() ?? true,
+    );
     this.audio = this.createAudio();
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());

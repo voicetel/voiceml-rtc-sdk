@@ -519,10 +519,13 @@ describe('the sounds', () => {
   it('are turned off and on one by one', async () => {
     const { device, arrive, open } = await makeRig();
     const audio = device.audio!;
-    expect([audio.incoming(), audio.outgoing(), audio.disconnect()]).toEqual([true, true, true]);
+    expect([audio.incoming(), audio.outgoing(), audio.disconnect(), audio.digits()]).toEqual([true, true, true, true]);
     expect(audio.incoming(false)).toBe(false);
     expect(audio.incoming()).toBe(false);
     expect(audio.disconnect()).toBe(true);
+    expect(audio.digits(false)).toBe(false);
+    expect(audio.digits()).toBe(false);
+    expect(audio.digits(true)).toBe(true);
 
     const { call, media } = await arrive();
     call.accept();
@@ -531,6 +534,71 @@ describe('the sounds', () => {
     call.disconnect();
     await tick();
     expect(heard).toEqual([]);
+  });
+
+  it('digit tones are silenced by digits(false), while the digits still reach the wire', async () => {
+    const { device, place, open } = await makeRig();
+    const { call, media } = await place();
+    await open(media);
+
+    call.sendDigits('1');
+    expect(tones).toEqual([[1230, 720]]);
+    expect(media.digits).toEqual(['1']);
+
+    device.audio!.digits(false);
+    call.sendDigits('2');
+
+    expect(tones).toEqual([[1230, 720]]);
+    expect(media.digits).toEqual(['1', '2']);
+  });
+
+  it('silences digit tones of the application\'s own files as well', async () => {
+    const { device, place, open } = await makeRig({ sounds: { dtmf1: '/one.mp3' } });
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+
+    call.sendDigits('1');
+    expect(heard).toEqual(['play /one.mp3']);
+
+    device.audio!.digits(false);
+    heard.length = 0;
+    call.sendDigits('1');
+
+    expect(heard).toEqual([]);
+    expect(media.digits).toEqual(['1', '1']);
+  });
+
+  it('silences a run already sent, from its next delayed digit on', async () => {
+    const { device, place, open } = await makeRig({ sounds: { dtmf1: '/one.mp3', dtmf2: '/two.mp3' } });
+    const { call, media } = await place();
+    await open(media);
+    heard.length = 0;
+
+    call.sendDigits('1w2');
+    await tick(100);
+    expect(heard).toEqual(['play /one.mp3']);
+
+    device.audio!.digits(false);
+    await tick(1_000);
+
+    expect(heard).toEqual(['play /one.mp3', 'stop /one.mp3']);
+    expect(media.digits).toEqual(['1w2']);
+  });
+
+  it('keeps its digit tones where there are no media devices: there is no audio to turn them off on', async () => {
+    const transport = new FakeTransport();
+    const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), { transport, logLevel: 'silent' });
+    devices.push(device);
+    await device.register();
+    await tick();
+    expect(device.audio).toBeNull();
+
+    const call = await device.connect({ params: { To: 'bob' } });
+    call.sendDigits('1');
+
+    expect(tones).toEqual([[1230, 720]]);
+    expect(transport.calls.at(-1)!.digits).toEqual(['1']);
   });
 
   it('are the application\'s own where it gives them, and can be changed later', async () => {
