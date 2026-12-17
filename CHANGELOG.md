@@ -8,6 +8,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - The preflight test has 's accessors: `status`, `startTime`, `endTime`, `callSid`, `latestSample` and `report`. **`testStatus`, `currentStatus` and `startedAt` of v0.3.0-rc.1 are gone.** Its `warning` event carries one object with `name`, `description` and `rtcWarning`, and its report has 's shape: what was not measured is left out and no longer `null`, `false` or zero, a relay on either side counts for `isTurnRequired`, and `networkTiming.signaling` runs from the call being placed to its answer.
 - An attempt to open the connection that fails raises two errors, 31000 and then 31005, as in 's SDK. It raised 31005 alone.
+- The 31005 of a signaling socket that could not be opened, or that closed, carries 's wording, "A connection error occurred during the call", as its SDK's does. It carried the sentence of sip.js, which names the socket and its close code. That sentence is still on `originalError`.
 - A token that grants no identity is 20101, and no longer 31105.
 - `warning-cleared` for a quality warning now carries `null` as its second argument, exactly as 's does, and `warning` and `warning-cleared` for `ice-connectivity-lost` carry the name alone — no second argument that is `undefined` — as 's do. The argument lists of the two events are 's, event for event.
 - `Device.SoundName` has 's `DtmfH`, for `#`, and no longer `DtmfP` and `DtmfW`, which 's does not have. `Device.audioContext` is the context the digits are played with, and no longer always undefined.
