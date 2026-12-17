@@ -128,7 +128,9 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     code: 31005,
     name: 'ConnectionError',
     description: 'The connection to the signaling server closed unexpectedly.',
-    explanation: `${SIGNALLING} Raised when that connection closes before the SDK closed it.`,
+    // 's own words, which name no socket. Its SDK raises this of a
+    // connection it did not close, and so does this where sip.js reports one.
+    explanation: 'A connection error occurred during the call',
     causes: ['The network dropped.', 'The signaling server restarted or closed the connection.'],
     solutions: SIGNALLING_SOLUTIONS,
   },
