@@ -156,7 +156,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 | Member | Kind | Summary |
 | --- | --- | --- |
-| `accept({ rtcConfiguration, rtcConstraints }?)` / `reject()` / `ignore()` | method | Answer, decline (`486`), or silently ignore a `pending` incoming call |
+| `accept({ rtcConfiguration, rtcConstraints }?)` / `reject({ statusCode }?)` / `ignore()` | method | Answer, decline, or silently ignore a `pending` incoming call. A bare `reject()` sends `486`; `statusCode` chooses `486`, `603` or `503` |
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
@@ -378,6 +378,25 @@ sequence. The caller gets `call.error` (`31000 UnknownError`) while ringing,
 then `disconnect`. Listen on the call for this error; it does not reach
 `device.error`. The underlying SIP error is available as `error.originalError`.
 An immediate `486` still reports `31002` on both the device and the call.
+
+### The decline's status
+
+A bare `reject()` answers `486 Busy Here`, as 's does. The optional
+`statusCode` — a VoiceML addition — lets an application say why it declined,
+so that whatever answers on the far side can tell the three apart:
+
+```ts
+call.reject();                        // 486 Busy Here
+call.reject({ statusCode: 603 });     // 603 Decline
+call.reject({ statusCode: 503 });     // 503 Service Unavailable
+```
+
+A status is chosen once, when `reject()` is called: one made while the
+signalling connection is down keeps it. The caller maps what it receives to
+the ordinary errors: `486` and `603` to `31002 ConnectionDeclined` (except the
+`client:` rejection after ringing described above, which reports `31000`), and
+`503` to `53000 SignalingConnectionError`. Any other value throws
+`InvalidArgumentError`.
 
 ## 🔗 Related Projects
 

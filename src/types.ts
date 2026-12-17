@@ -154,3 +154,19 @@ export interface AcceptOptions {
    */
   rtcConstraints?: MediaStreamConstraints;
 }
+
+/** The SIP responses a decline can be answered with. */
+export type RejectStatusCode = 486 | 603 | 503;
+
+/**
+ * What `call.reject()` takes, a VoiceML addition: the SIP response the
+ * decline is answered with. A bare `reject()` answers 486 Busy Here, as
+ * 's does.
+ */
+export interface RejectOptions {
+  /**
+   * The SIP response to decline with: 486 when the client is busy, 603 when
+   * it declines, 503 when the application cannot take the call.
+   */
+  statusCode?: RejectStatusCode;
+}

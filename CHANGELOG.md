@@ -61,6 +61,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `device.audio.inputVolume`: while a listener for it exists and a microphone is held, the level of its stream, frame by frame, as in 's SDK; `device.audio.isVolumeSupported` says whether the browser can measure it.
 - A custom `Transport` may carry `useOutputs(deviceIds)`: playing on several devices at once, every call changing over or none. One that has only `useOutput` plays on one device at a time, and a set of several is refused with `NotSupportedError`.
 - `call.postFeedback(score, issue)` publishes -compatible EndpointEvents feedback, including after the call ends. The platform's events URL is learned from authenticated SIP setup metadata; the bounded outbox preserves order, retries transient failures, uses refreshed tokens and is cleared on identity change. Invalid feedback throws synchronously, and publication failures never reject the returned Promise.
+- `call.reject({ statusCode })`, a VoiceML addition: a decline can be answered with `603 Declined` or `503 Service Unavailable` instead of the `486 Busy Here` that a bare `reject()` sends, as 's does. The status is chosen once and kept even when the response is queued for a lost connection; anything else throws `InvalidArgumentError`.
 
 ### Fixed
 

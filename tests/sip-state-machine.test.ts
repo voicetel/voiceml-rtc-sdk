@@ -648,6 +648,24 @@ describe('Call state machine on the wire', () => {
       expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
     });
 
+    it.each([
+      [603, 'Decline'],
+      [503, 'Service Unavailable'],
+    ] as const)('reject({ statusCode: %s }): the caller is told with %s, and not with 486', async (statusCode, reasonPhrase) => {
+      const { device, registrar } = track(makeRig());
+      await device.register();
+      const call = await pendingIncoming(device, registrar);
+      const events = recordCall(call);
+
+      call.reject({ statusCode });
+      await flush();
+
+      expect(call.status()).toBe('closed');
+      expect(events).toEqual(['reject']);
+      expect(registrar.received.some((m) => m.isResponse && m.statusCode === statusCode && m.reasonPhrase === reasonPhrase)).toBe(true);
+      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(false);
+    });
+
     it('ignore(): closed, no event, and the caller keeps ringing', async () => {
       const { device, registrar } = track(makeRig());
       await device.register();
@@ -769,6 +787,21 @@ describe('Call state machine on the wire', () => {
 
       expect(call.status()).toBe('closed');
       expect(events).toEqual([`error:${ErrorCode.ConnectionDeclined}`, 'disconnect']);
+      expect(device.calls).toEqual([]);
+    });
+
+    it.each([
+      [603, 'Decline', ErrorCode.ConnectionDeclined],
+      [503, 'Service Unavailable', ErrorCode.SignalingConnectionError],
+    ] as const)('refusal (%s %s): the reason maps to %s', async (status, reason, code) => {
+      const { device, registrar } = track(makeRig());
+      registrar.script.inviteBehavior = { mode: 'reject', status, reason };
+      const call = await device.connect({ params: { To: TO } });
+      const events = recordCall(call);
+      await flush();
+
+      expect(call.status()).toBe('closed');
+      expect(events).toEqual([`error:${code}`, 'disconnect']);
       expect(device.calls).toEqual([]);
     });
   });
