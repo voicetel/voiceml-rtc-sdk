@@ -50,7 +50,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | --- | --- | --- | --- | --- |
 | `unregistered` | `register()` succeeds | `registering` → `registered` | `registering`, then `registered` | resolves |
 | `unregistered` | `register()` fails | `registering` → `unregistered` | `registering`, then `unregistered`, then `error(err)` | rejects |
-| `unregistered` | `register()` while the connection cannot be opened | `registering` | `registering`, then `error(31000)` and `error(31005)` for each attempt | waits: resolves or rejects as above once a connection is open, with the backoff of a reconnection in between. `destroy()` and the back/forward cache end it |
+| `unregistered` | `register()` while the connection cannot be opened | `registering` | `registering`, then `error(31000)` and `error(31005)` for each attempt the network fails, and none for one the SDK gives up itself after 5 s, of a socket that never speaks | waits: resolves or rejects as above once a connection is open, with the backoff of a reconnection in between. `destroy()` and the back/forward cache end it |
 | `registering` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `registered` | `register()` | unchanged | none | rejects `InvalidStateError` |
 | `destroyed` | `register()` | unchanged | none | rejects `InvalidStateError` |
@@ -61,7 +61,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early setup succeeds (idle) | unchanged | none before return | resolves `Call` (`OUTGOING`, `connecting`) after initial input, connection and INVITE setup |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early input / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
-| `unregistered` / `registering` / `registered` | `connect(opts?)` while the connection cannot be opened | unchanged | `error(31000)` and `error(31005)` for each attempt | waits, as 's does, and goes on once a connection is open. `destroy()` rejects it |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` while the connection cannot be opened | unchanged | `error(31000)` and `error(31005)` for each attempt the network fails, and none for one the SDK gives up itself after 5 s, of a socket that never speaks | waits, as 's does, and goes on once a connection is open. `destroy()` rejects it |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (counts `tokenWillExpire` anew) | returns; throws `InvalidArgumentError` on non-string. The token in use is only counted anew |
