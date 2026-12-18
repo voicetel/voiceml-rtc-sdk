@@ -179,11 +179,11 @@ describe('SIP token credentials and digest authentication', () => {
     expect(mapSipResponseError(403, 'Token Expired').code).toBe(20104);
     expect(mapSipResponseError(403, 'Forbidden').code).toBe(ErrorCode.Authorization);
     expect(mapSipResponseError(401, 'Unauthorized').code).toBe(ErrorCode.Authorization);
-    expect(mapSipResponseError(486, 'Busy Here').code).toBe(ErrorCode.ConnectionDeclined);
-    expect(mapSipResponseError(404, 'Not Found').code).toBe(ErrorCode.ConnectionDeclined);
+    expect(mapSipResponseError(486, 'Busy Here').code).toBe(ErrorCode.BusyHere);
+    expect(mapSipResponseError(404, 'Not Found').code).toBe(ErrorCode.NotFound);
     expect(mapSipResponseError(408, 'Request Timeout').code).toBe(ErrorCode.ConnectionTimeout);
     expect(mapSipResponseError(429, 'Too Many Requests').code).toBe(ErrorCode.RateExceeded);
-    expect(mapSipResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapSipResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.TemporarilyUnavailable);
     expect(mapSipResponseError(418, 'Teapot').code).toBe(ErrorCode.UnknownError);
   });
 
