@@ -4,6 +4,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- The  reference for the parity suites is `the reference SDK` 2.19.2. Its token-expiry timer fix resolves the difference the list in `docs/-differences.md` kept as number 10 ("Only the token in use gives `tokenWillExpire`"): both SDKs now raise the notice for the token in use alone, so the difference was removed from the list.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
