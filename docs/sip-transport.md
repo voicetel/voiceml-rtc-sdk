@@ -12,6 +12,8 @@ The deployed platform edge (OpenSIPS `proto_wss`) refuses a WSS handshake that c
 
 ## Access-token SIP digest authentication
 
+`sip.server` and `sip.domain` are trusted configuration, never input: the raw access token is presented during SIP digest authentication to the endpoint they select. Never take either from a URL, a form field, a `postMessage` or any other source an attacker can steer — an endpoint of the attacker's receives the token verbatim and can replay it until it expires.
+
 The SDK never holds a SIP password. By default (`resolveTokenCredentials`), `SipTransport` extracts `grants.identity` from the VoiceML access token and authenticates SIP digest challenges (`401 Unauthorized`, `407 Proxy Authentication Required`) with:
 
 - `username="<identity>"`
