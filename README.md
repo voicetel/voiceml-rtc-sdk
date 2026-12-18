@@ -195,7 +195,7 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `20101` | `AccessTokenInvalidVoice` | The access token cannot be read or grants no identity, or the platform could not validate it |
 | `20104` | `AccessTokenExpiredVoice` | The access token has expired. Registration stops until `updateToken()` |
 | `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know. Also the first of the two errors of a connection that cannot be opened, as in 's SDK |
-| `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`404`, `410`, `480`, `486`, `600`, `603`) |
+| `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`410`, `480`, `600`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`), the media connection was interrupted in a browser that cannot show an ICE restart finish, or the 30 seconds' ICE retry budget ran out |
 | `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened: `31000` comes just before it then |
 | `31008` | `CallCancelled` | The call was cancelled: not answered in time, taken by another instance of the same identity, or a preflight test stopped with `stop()` |
@@ -207,7 +207,11 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
-| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`, `503`), or a request had no answer in 10 seconds |
+| `31404` | `NotFound` | No one is at the destination (`404`) |
+| `31480` | `TemporarilyUnavailable` | The destination cannot take the call now (`503`) |
+| `31486` | `BusyHere` | The destination declined with busy (`486`) |
+| `31603` | `Decline` | The destination declined the call (`603`) |
+| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`), or a request had no answer in 10 seconds |
 | `53001` | `SignalingConnectionDisconnected` | Given with a call's `reconnecting`: its signalling connection was lost, or could not be reopened. The audio goes on meanwhile |
 | `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key; 's SDK only logs it) or cannot read the call's statistics |
 
@@ -216,13 +220,18 @@ These come only from the platform, which names the code in its answer:
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
 | `31001` | `ApplicationNotFound` | The application the token names does not exist |
+| `20151` | `AuthenticationFailed` | The platform could not check the credentials of the request |
 | `31101` | `MissingParameterArray` | The request is missing its parameters |
 | `31102` | `AuthorizationTokenMissing` | The request has no access token |
 | `31104` | `InvalidBridgeToken` | The call could not be rejoined |
+| `31107` | `ReconnectParameterInvalid` | The `connectToken` names a call this account or identity cannot take |
 | `31202` | `AccessTokenSignatureValidationFailed` | The token was not signed with the secret of its key |
 | `31203` | `NoValidAccount` | The token's account does not exist or is disabled |
 | `31207` | `AccessTokenExpirationTooLong` | The token lives longer than 24 hours |
 | `31209` | `ReconnectAttempt` | The `connectToken` is another identity's |
+| `31210` | `CallMessageEventTypeInvalid` | The message is not of a type the platform takes |
+| `31212` | `PayloadSizeExceeded` | The message is larger than the platform takes |
+| `31400` | `BadRequest` | The platform could not read the request |
 
 The signalling has numbers of its own for two faults of a token. As in 's SDK, the errors you get carry the general code instead, so do not check for these:
 
@@ -230,6 +239,8 @@ The signalling has numbers of its own for two faults of a token. As in 's SDK, t
 | --- | --- | --- |
 | `31204` | `AccessTokenInvalid` | `20101`, `AccessTokenInvalidVoice` |
 | `31205` | `AccessTokenExpired` | `20104`, `AccessTokenExpiredVoice` |
+| `53400` | `ClientLocalDescFailed` | `53405`, `MediaConnectionFailed` |
+| `53402` | `ClientRemoteDescFailed` | `53405`, `MediaConnectionFailed` |
 
 Renew a token that has expired:
 

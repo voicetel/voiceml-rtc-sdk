@@ -176,18 +176,18 @@ const STATUS_CODES: ReadonlyMap<number, number> = new Map([
   [401, ErrorCode.Authorization],
   [403, ErrorCode.Authorization],
   [407, ErrorCode.Authorization],
-  [404, ErrorCode.ConnectionDeclined],
+  [404, ErrorCode.NotFound],
   [410, ErrorCode.ConnectionDeclined],
   [480, ErrorCode.ConnectionDeclined],
-  [486, ErrorCode.ConnectionDeclined],
+  [486, ErrorCode.BusyHere],
   [600, ErrorCode.ConnectionDeclined],
-  [603, ErrorCode.ConnectionDeclined],
+  [603, ErrorCode.Decline],
   [408, ErrorCode.ConnectionTimeout],
   [504, ErrorCode.ConnectionTimeout],
   [429, ErrorCode.RateExceeded],
   [500, ErrorCode.SignalingConnectionError],
   [502, ErrorCode.SignalingConnectionError],
-  [503, ErrorCode.SignalingConnectionError],
+  [503, ErrorCode.TemporarilyUnavailable],
 ]);
 
 /** The error the platform names in its `X-Twilio-Error` header, if it does. */

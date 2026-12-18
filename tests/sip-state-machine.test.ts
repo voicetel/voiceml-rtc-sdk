@@ -786,13 +786,13 @@ describe('Call state machine on the wire', () => {
       await flush();
 
       expect(call.status()).toBe('closed');
-      expect(events).toEqual([`error:${ErrorCode.ConnectionDeclined}`, 'disconnect']);
+      expect(events).toEqual([`error:${ErrorCode.BusyHere}`, 'disconnect']);
       expect(device.calls).toEqual([]);
     });
 
     it.each([
-      [603, 'Decline', ErrorCode.ConnectionDeclined],
-      [503, 'Service Unavailable', ErrorCode.SignalingConnectionError],
+      [603, 'Decline', ErrorCode.Decline],
+      [503, 'Service Unavailable', ErrorCode.TemporarilyUnavailable],
     ] as const)('refusal (%s %s): the reason maps to %s', async (status, reason, code) => {
       const { device, registrar } = track(makeRig());
       registrar.script.inviteBehavior = { mode: 'reject', status, reason };

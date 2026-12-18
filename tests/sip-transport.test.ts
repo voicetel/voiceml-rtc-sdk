@@ -592,13 +592,13 @@ describe('SipTransport outgoing calls', () => {
     registrar.rejectRingingCall();
     await flushMicrotasks();
     expect(events).toEqual(['ringing', 'UnknownError:31000:ringing', 'disconnect:closed']);
-    expect(cause).toMatchObject({ code: 31002, message: expect.stringContaining('SIP 486') });
+    expect(cause).toMatchObject({ code: 31486, message: expect.stringContaining('SIP 486') });
   });
 
   it.each([
-    ['client:bob', false, undefined, 31002],
+    ['client:bob', false, undefined, 31486],
     ['client:bob', true, 31005, 31005],
-    ['+18005550123', true, undefined, 31002],
+    ['+18005550123', true, undefined, 31486],
   ] as const)('reports a refusal of %s on the call alone (ringing %s, explicit code %s)', async (To, ringFirst, code, expected) => {
     const { device, registrar } = track(makeRig());
     registrar.script.inviteBehavior = ringFirst
@@ -637,7 +637,7 @@ describe('SipTransport outgoing calls', () => {
     expect(call.status()).toBe('closed');
     expect(disconnected).toBe(true);
     expect(errors).toHaveLength(1);
-    expect(errors[0].code).toBe(ErrorCode.ConnectionDeclined);
+    expect(errors[0].code).toBe(ErrorCode.BusyHere);
   });
 
   it('closes an open outgoing call when the far side sends BYE', async () => {
