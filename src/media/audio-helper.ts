@@ -796,6 +796,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const previous = this.selectedStream;
     this.input = null;
     this.selectedStream = null;
+    // What the local processor made of the lost microphone goes with it:
+    // it is recorded only once its acquisition commits, so it is always the
+    // lost stream's, never that of a selection still in flight.
+    this.destroyLocalProcessedStream();
     this.maybeStopPollingVolume();
     if (previous) {
       stop(previous);
@@ -826,7 +830,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       //  kicks the fallback selection off without waiting for it: the
       // deviceChange event is raised while the new microphone is opening.
       this.setInputDevice(fallback.deviceId).catch(() => undefined);
+      return;
     }
+    // No microphone left: a local processor in force acquires through the
+    // first one a later reading lists, as when none was listed at all.
+    this.awaitingProcessorInput = this.localProcessor !== null;
   }
 
   /**
