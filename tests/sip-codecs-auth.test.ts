@@ -77,6 +77,14 @@ describe('createCodecModifier()', () => {
     });
     expect(unmatched.sdp).toContain('m=audio 49170 RTP/SAVPF 9');
   });
+
+  it('leaves an offer whose wanted codec is absent untouched, though CN and DTMF are offered', async () => {
+    // A real browser offer carries comfort noise (106, 105, 13) and
+    // telephone-event (126) payloads. They are no audio codec: the offer
+    // must not shrink to an m-line of them alone.
+    const result = await createCodecModifier(['g729'], ['g729'])({ type: 'offer', sdp: SAMPLE_OFFER_SDP });
+    expect(result.sdp).toBe(SAMPLE_OFFER_SDP);
+  });
 });
 
 describe('SIP token credentials and digest authentication', () => {
