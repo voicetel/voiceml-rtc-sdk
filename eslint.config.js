@@ -10,7 +10,15 @@ import globals from 'globals';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'coverage/**', 'node_modules/**', '**/*.d.ts', 'scripts/push-wake/android/**/build/**'],
+    ignores: [
+      'dist/**',
+      'coverage/**',
+      'node_modules/**',
+      '**/*.d.ts',
+      'scripts/push-wake/android/**/build/**',
+      'scripts/capacitor-smoke/dist/**',
+      'scripts/capacitor-smoke/android/**/build/**',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
