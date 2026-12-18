@@ -4,10 +4,6 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Changed
-
-- A bare `call.reject()` answers `600 Busy Everywhere` instead of `486 Busy Here`. The platform relays a `6xx` at once — a caller is told of the decline immediately, even while another registration of the same identity still has the call ringing — where a `486` is held until every branch of the forked call has finished. The explicit `statusCode` options (`486`, `603`, `503`) are unchanged; an explicit `486` keeps the fork wait. The caller side still reports a `client:` rejection after ringing on the call alone (`31000 UnknownError`), with the SIP error on `originalError`.
-
 ## [0.3.0] - 2026-12-18
 
 ### Added
@@ -17,6 +13,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A bare `call.reject()` answers `600 Busy Everywhere` instead of `486 Busy Here`. The platform relays a `6xx` at once — a caller is told of the decline immediately, even while another registration of the same identity still has the call ringing — where a `486` is held until every branch of the forked call has finished. The explicit `statusCode` options (`486`, `603`, `503`) are unchanged; an explicit `486` keeps the fork wait. The caller side still reports a `client:` rejection after ringing on the call alone (`31000 UnknownError`), with the SIP error on `originalError`.
 - The preflight test has 's accessors: `status`, `startTime`, `endTime`, `callSid`, `latestSample` and `report`. **`testStatus`, `currentStatus` and `startedAt` of v0.3.0-rc.1 are gone.** Its `warning` event carries one object with `name`, `description` and `rtcWarning`, and its report has 's shape: what was not measured is left out and no longer `null`, `false` or zero, a relay on either side counts for `isTurnRequired`, and `networkTiming.signaling` runs from the call being placed to its answer.
 - An attempt to open the connection that fails raises two errors, 31000 and then 31005, as in 's SDK. It raised 31005 alone.
 - The eleven codes 's SDK defines that this one did not now exist here: `20151 AuthenticationFailed`, `31107 ReconnectParameterInvalid`, `31210 CallMessageEventTypeInvalid`, `31212 PayloadSizeExceeded`, `31400 BadRequest`, `31404 NotFound`, `31480 TemporarilyUnavailable`, `31486 BusyHere`, `31603 Decline`, `53400 ClientLocalDescFailed` and `53402 ClientRemoteDescFailed`. A refusal **of a call** the platform answers without an `X-Twilio-Error` header is mapped to 's precise code, so a caller now receives `31404 NotFound`, `31486 BusyHere`, `31603 Decline` or `31480 TemporarilyUnavailable` where it received `31002 ConnectionDeclined` or `53000 SignalingConnectionError` when the platform answered `404`, `486`, `603` or `503`.
@@ -77,7 +74,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - `device.audio.inputVolume`: while a listener for it exists and a microphone is held, the level of its stream, frame by frame, as in 's SDK; `device.audio.isVolumeSupported` says whether the browser can measure it.
 - A custom `Transport` may carry `useOutputs(deviceIds)`: playing on several devices at once, every call changing over or none. One that has only `useOutput` plays on one device at a time, and a set of several is refused with `NotSupportedError`.
 - `call.postFeedback(score, issue)` publishes -compatible EndpointEvents feedback, including after the call ends. The platform's events URL is learned from authenticated SIP setup metadata; the bounded outbox preserves order, retries transient failures, uses refreshed tokens and is cleared on identity change. Invalid feedback throws synchronously, and publication failures never reject the returned Promise.
-- `call.reject({ statusCode })`, a VoiceML addition: a decline can be answered with `603 Declined` or `503 Service Unavailable` instead of the `486 Busy Here` that a bare `reject()` sends, as 's does. The status is chosen once and kept even when the response is queued for a lost connection; anything else throws `InvalidArgumentError`.
+- `call.reject({ statusCode })`, a VoiceML addition: a decline can be answered with `486 Busy Here`, `603 Declined` or `503 Service Unavailable` instead of the `600 Busy Everywhere` that a bare `reject()` sends — the response 's platform reports when a client declines. The status is chosen once and kept even when the response is queued for a lost connection; anything else throws `InvalidArgumentError`.
 - `device.audio.digits(enable)` turns the per-digit tones of `sendDigits()` off and on, a VoiceML addition — 's SDK always plays them. The DTMF on the wire is not affected, and a digit tone behind a `w` pause is skipped when the toggle is turned off meanwhile. The tones stay on by default, with or without media devices.
 
 ### Fixed

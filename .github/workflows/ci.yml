@@ -57,7 +57,7 @@ jobs:
             const files = pack.files.map((entry) => entry.path);
             const allowed = (path) =>
               path.startsWith('dist/') || path === 'package.json' ||
-              path === 'README.md' || path === 'LICENSE';
+              path === 'README.md' || path === 'CHANGELOG.md' || path === 'LICENSE';
             const stray = files.filter((path) => !allowed(path));
             if (stray.length) {
               console.error('Files in the package that a consumer does not need:', stray);
