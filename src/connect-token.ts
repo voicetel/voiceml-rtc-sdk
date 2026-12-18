@@ -2,7 +2,7 @@
 // is voiceml-rtc-sdk #170's live capture, the platform half is the
 // server's #568, merged).
 //
-// The envelope is 's exactly (source-verified against  2.19.1,
+// The envelope is 's exactly (source-verified against  2.19.2,
 // call.js:790-812 and device.js:664-675):
 //
 //   btoa(encodeURIComponent(JSON.stringify({
