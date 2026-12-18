@@ -984,3 +984,184 @@ describe('a preflight test', () => {
   });
 });
 
+
+// 's test is a Node EventEmitter: a listener that throws stops the ones
+// after it, and the exception goes to whoever raised the event. stop() is a
+// caller; the network and the test's timers are not, and what is thrown there
+// is reported as uncaught, as 's `completed` is from its timer.
+describe('a preflight test whose listener throws', () => {
+  const reported = vi.fn();
+  const uncaught = (): string[] => reported.mock.calls.map(([error]) => (error as Error).message);
+  const thrower = (message: string) => () => {
+    throw new Error(message);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    reported.mockReset();
+    vi.stubGlobal('reportError', reported);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('stops the later listeners of `completed` and reports the exception, when the network ends the call', async () => {
+    const audio = stubAudioContext();
+    const { factory, transport, token } = fakeDeviceFactory();
+    const second = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    test.on('completed', thrower('first completed listener'));
+    test.on('completed', second);
+    await vi.advanceTimersByTimeAsync(0);
+    transport.calls[0].answer();
+
+    transport.calls[0].hangUp();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(second).not.toHaveBeenCalled();
+    expect(uncaught()).toEqual(['first completed listener']);
+    // The test finished its own change before it raised the event.
+    expect(test.status).toBe('completed');
+    expect(test.report).toBeDefined();
+    expect(test.endTime).toBeDefined();
+    expect(transport.destroyed).toBe(true);
+    expect(audio.contexts[0].state).toBe('closed');
+    expect(audio.sources[0].stopped).toBe(true);
+
+    // Nothing is left to raise another verdict.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(uncaught()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops the later listeners of `failed` and reports the exception, when the network refuses the device', async () => {
+    const audio = stubAudioContext();
+    const { factory, transport, token } = fakeDeviceFactory();
+    transport.registerError = new Error('token refused');
+    const second = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    test.on('failed', thrower('first failed listener'));
+    test.on('failed', second);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second).not.toHaveBeenCalled();
+    expect(uncaught()).toEqual(['first failed listener']);
+    expect(test.status).toBe('failed');
+    expect(transport.destroyed).toBe(true);
+    expect(audio.contexts[0].state).toBe('closed');
+
+    // The signalling timer was cleared: no second verdict, nothing left running.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(uncaught()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops the later listeners of `failed` and reports the exception, when the registration times out', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    transport.holdRegistration();
+    const second = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory, signalingTimeoutMs: 50 });
+    test.on('failed', thrower('first failed listener'));
+    test.on('failed', second);
+
+    await vi.advanceTimersByTimeAsync(60);
+
+    expect(second).not.toHaveBeenCalled();
+    expect(uncaught()).toEqual(['first failed listener']);
+    expect(test.status).toBe('failed');
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('stops the later listeners of `failed` and reports the exception, when the call cannot be placed', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    vi.spyOn(transport, 'connect').mockRejectedValue(voiceMLError(ErrorCode.MicrophonePermissionDenied));
+    const second = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', thrower('first failed listener'));
+    test.on('failed', second);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second).not.toHaveBeenCalled();
+    expect(uncaught()).toEqual(['first failed listener']);
+    expect(test.status).toBe('failed');
+    expect(transport.destroyed).toBe(true);
+  });
+
+  it('throws from stop() what the first `failed` listener threw, and runs no later one, before and after connected', async () => {
+    for (const answered of [false, true]) {
+      const audio = stubAudioContext();
+      const { factory, transport, token } = fakeDeviceFactory();
+      const second = vi.fn();
+      const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+      test.on('failed', thrower('first failed listener'));
+      test.on('failed', second);
+      await vi.advanceTimersByTimeAsync(0);
+      if (answered) {
+        transport.calls[0].answer();
+        expect(test.status).toBe('connected');
+      }
+
+      expect(() => test.stop()).toThrow('first failed listener');
+
+      expect(second).not.toHaveBeenCalled();
+      expect(uncaught()).toEqual([]);
+      expect(test.status).toBe('failed');
+      expect(transport.destroyed).toBe(true);
+      expect(audio.contexts[0].state).toBe('closed');
+      expect(audio.sources[0].stopped).toBe(true);
+
+      // One verdict: a second stop() and the timers raise nothing more.
+      test.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(second).not.toHaveBeenCalled();
+      expect(uncaught()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('throws from stop() before the device exists, as when the token was refused', () => {
+    const second = vi.fn();
+    const test = Device.runPreflight(null as unknown as string, { deviceFactory: fakeDeviceFactory().factory });
+    test.on('failed', thrower('first failed listener'));
+    test.on('failed', second);
+
+    expect(() => test.stop()).toThrow('first failed listener');
+    expect(second).not.toHaveBeenCalled();
+    expect(test.status).toBe('failed');
+  });
+
+  it('reports what a `failed` listener throws on the later tick of a refused token', async () => {
+    const second = vi.fn();
+    const test = Device.runPreflight(null as unknown as string, { deviceFactory: fakeDeviceFactory().factory });
+    test.on('failed', thrower('first failed listener'));
+    test.on('failed', second);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second).not.toHaveBeenCalled();
+    expect(uncaught()).toEqual(['first failed listener']);
+    expect(test.status).toBe('failed');
+  });
+
+  it('still ends itself with a fake microphone when a `connected` listener throws', async () => {
+    const audio = stubAudioContext();
+    const { factory, transport, token } = fakeDeviceFactory();
+    const completed = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    test.on('connected', thrower('connected listener'));
+    test.on('completed', completed);
+    await vi.advanceTimersByTimeAsync(0);
+
+    transport.calls[0].answer();
+    await vi.advanceTimersByTimeAsync(22_000);
+
+    expect(test.status).toBe('completed');
+    expect(completed).toHaveBeenCalledOnce();
+    expect(transport.destroyed).toBe(true);
+    expect(audio.contexts[0].state).toBe('closed');
+  });
+});
