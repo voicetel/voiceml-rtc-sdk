@@ -684,11 +684,16 @@ describe('sendMessage()', () => {
   });
 
   it.each(['', 'plain', 'text/', 'text/plain\r\nX-Test: yes', 'text/plain; charset=', 'text/plain; x="a\tb"'])(
-    'rejects invalid content type %j before sending',
-    (contentType) => {
-      const { call, media } = open();
-      expect(() => call.sendMessage({ ...message(), contentType })).toThrow(InvalidArgumentError);
-      expect(media.messages).toHaveLength(0);
+    'forwards the content type %j unchecked, as  does',
+    async (contentType) => {
+      const { call, media, args } = open();
+      const sid = call.sendMessage({ ...message(), contentType });
+      expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
+      expect(media.messages).toHaveLength(1);
+      expect(media.messages[0].contentType).toBe(contentType);
+
+      await settled();
+      expect(args('messageSent')[0]).toEqual(media.messages[0]);
     },
   );
 

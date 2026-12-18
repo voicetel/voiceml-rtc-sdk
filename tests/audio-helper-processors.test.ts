@@ -341,3 +341,112 @@ describe('remote processor creation is owned by its generation', () => {
     expect(helper.remoteProcessedStream).toBeNull();
   });
 });
+
+describe('a local processor is not bypassed while the devices are unknown', () => {
+  // A rig whose readings of the devices resolve only when told to, as a
+  // browser's first enumerateDevices() can still be running when the
+  // application adds a processor.
+  async function deferredRig() {
+    vi.stubGlobal('HTMLAudioElement', class {});
+    const readings: Deferred<MediaDeviceInfo[]>[] = [];
+    const listeners = new Set<() => void>();
+    const streams: Stream[] = [];
+    const getUserMedia = vi.fn(async (): Promise<Stream> => {
+      const made = stream(`raw-${streams.length}`);
+      streams.push(made);
+      return made;
+    });
+    const media = {
+      enumerateDevices: vi.fn(() => {
+        const reading = deferred<MediaDeviceInfo[]>();
+        readings.push(reading);
+        return reading.promise;
+      }),
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      getUserMedia,
+    };
+    const heldInputs: MediaStream[] = [];
+    const sink: AudioSink = {
+      useInput: async () => undefined,
+      useOutput: async () => undefined,
+      useInputStream: async (acquisition) => {
+        heldInputs.push(await acquisition);
+      },
+      clearInput: async () => undefined,
+      busy: () => false,
+    };
+    const helper = new AudioHelper(media as unknown as MediaDevices, sink);
+    const devicechange = (): void => listeners.forEach((listener) => listener());
+    return { helper, readings, getUserMedia, streams, heldInputs, devicechange };
+  }
+
+  it('added right after construction, it waits for the first reading and captures through the processor', async () => {
+    const { helper, readings, getUserMedia, streams, heldInputs } = await deferredRig();
+    const p = processor('p');
+
+    const added = helper.addProcessor(p);
+    await settled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    readings[0]!.resolve([MIC, SPEAKER]);
+    await added;
+
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(p.createProcessedStream).toHaveBeenCalledWith(streams[0]);
+    expect(helper.inputStream).toBe(p.made[0]);
+    expect(heldInputs).toEqual(p.made);
+  });
+
+  it('with no microphone listed until permission, the first reading that lists one acquires through it', async () => {
+    const { helper, readings, getUserMedia, heldInputs, devicechange } = await deferredRig();
+    readings[0]!.resolve([]);
+    await settled();
+    const p = processor('p');
+
+    await helper.addProcessor(p);
+    expect(getUserMedia).not.toHaveBeenCalled();
+
+    devicechange();
+    readings[1]!.resolve([MIC, SPEAKER]);
+    await settled();
+
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(p.createProcessedStream).toHaveBeenCalledOnce();
+    expect(helper.inputDevice).toBe(MIC);
+    expect(helper.inputStream).toBe(p.made[0]);
+    // Every stream the calls were handed went through the processor.
+    expect(heldInputs).toEqual(p.made);
+  });
+
+  it('a processor taken off before the microphone is listed is not used when it is', async () => {
+    const { helper, readings, getUserMedia, devicechange } = await deferredRig();
+    readings[0]!.resolve([]);
+    await settled();
+    const p = processor('p');
+    await helper.addProcessor(p);
+    await helper.removeProcessor(p);
+
+    devicechange();
+    readings[1]!.resolve([MIC, SPEAKER]);
+    await settled();
+
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(p.createProcessedStream).not.toHaveBeenCalled();
+  });
+
+  it('the retry happens once, not on every later reading', async () => {
+    const { helper, readings, getUserMedia, devicechange } = await deferredRig();
+    readings[0]!.resolve([]);
+    await settled();
+    await helper.addProcessor(processor('p'));
+
+    devicechange();
+    readings[1]!.resolve([MIC, SPEAKER]);
+    await settled();
+    devicechange();
+    readings[2]!.resolve([MIC, SPEAKER]);
+    await settled();
+
+    expect(getUserMedia).toHaveBeenCalledOnce();
+  });
+});

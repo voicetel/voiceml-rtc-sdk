@@ -141,6 +141,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** The generation of the remote processor, as {@link AudioHelper.localGeneration}. */
   private remoteGeneration = 0;
+
+  /** The readings of the devices in flight, each settled once its devices are in the maps. */
+  private readonly deviceReads = new Set<Promise<void>>();
+
+  /** A local processor is in force with no microphone known to acquire through yet. */
+  private awaitingProcessorInput = false;
   private last: Promise<unknown> = Promise.resolve();
   private destroyed = false;
   private readonly onDeviceChange = (): void => void this.refresh();
@@ -472,15 +478,55 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * is selected, so without it a processor added before `connect()` would
    * never apply. See difference 13 in docs/-differences.md.
    */
-  private restartInputStreams(): Promise<void> {
+  private async restartInputStreams(): Promise<void> {
     if (this.input && this.selectedStream) {
       return this.select(this.input.deviceId, true);
     }
-    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    // The first reading of the devices runs on its own from the
+    // constructor: a processor added before it lands waits for it rather
+    // than finding no microphone and leaving the calls on the raw one.
+    if (this.availableInputDevices.size === 0 && this.deviceReads.size > 0) {
+      await Promise.all([...this.deviceReads]);
+      this.assertNotDestroyed();
+      if (this.input && this.selectedStream) {
+        return this.select(this.input.deviceId, true);
+      }
+    }
+    const fallback = this.inputFallback();
     if (fallback) {
+      this.awaitingProcessorInput = false;
       return this.select(fallback.deviceId, true);
     }
-    return Promise.resolve();
+    // Still none — the browser lists microphones only once the page may
+    // use one: a later reading that finds one acquires through the
+    // processor then.
+    this.awaitingProcessorInput = this.localProcessor !== null;
+  }
+
+  /** The microphone a capture with nothing chosen takes: the default one, or the first there is. */
+  private inputFallback(): MediaDeviceInfo | undefined {
+    return this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+  }
+
+  /**
+   * A local processor found no microphone to acquire through: the first
+   * reading that lists one acquires it, in turn, unless a selection holds
+   * a stream by then or the processor was taken off.
+   */
+  private retryProcessorAcquisition(): void {
+    if (!this.awaitingProcessorInput || this.availableInputDevices.size === 0) {
+      return;
+    }
+    this.awaitingProcessorInput = false;
+    const generation = this.localGeneration;
+    void this.inTurn(async () => {
+      if (this.destroyed || generation !== this.localGeneration || !this.localProcessor || this.selectedStream) {
+        return;
+      }
+      await this.restartInputStreams();
+    }).catch((reason: unknown) => {
+      this.warn(`Unable to acquire the microphone through the audio processor. ${String(reason)}`);
+    });
   }
 
   /** Destroys the local processed stream, letting its processor tear its pipeline down, when there is one. */
@@ -664,19 +710,35 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** Reads the devices again. A browser names them only once the page may use the microphone. */
   async refresh(): Promise<void> {
+    // The reading is announced until the devices are in the maps: an
+    // acquisition through a local processor that finds none yet waits for
+    // it, instead of resolving with the processor bypassed.
+    let read!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    this.deviceReads.add(reading);
+    const finish = (): void => {
+      this.deviceReads.delete(reading);
+      read();
+    };
     let devices: MediaDeviceInfo[];
     try {
       devices = await this.media.enumerateDevices();
     } catch {
+      finish();
       return;
     }
 
     if (this.destroyed) {
+      finish();
       return;
     }
 
     const inputs = replace(this.availableInputDevices, devices, 'audioinput');
     const outputs = replace(this.availableOutputDevices, devices, 'audiooutput');
+    finish();
+    this.retryProcessorAcquisition();
 
     const lost: MediaDeviceInfo[] = [];
     if (this.input && !this.availableInputDevices.has(this.input.deviceId)) {
@@ -759,7 +821,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     if (this.input !== null) {
       return;
     }
-    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    const fallback = this.inputFallback();
     if (fallback) {
       //  kicks the fallback selection off without waiting for it: the
       // deviceChange event is raised while the new microphone is opening.
