@@ -116,7 +116,7 @@ describe('SipTransportCall uncovered branches', () => {
     expect(errors[0].code).toBe(ErrorCode.Authorization);
   });
 
-  it('rejects an incoming invitation with 486 when disconnected during accept setup', async () => {
+  it('rejects an incoming invitation with 600 when disconnected during accept setup', async () => {
     const { device, registrar } = makeRig();
     await device.register();
 
@@ -135,14 +135,14 @@ describe('SipTransportCall uncovered branches', () => {
     });
 
     // accept() transitions Call to connecting while the sip.js Invitation is
-    // still Initial/Establishing; disconnecting immediately triggers reject(486).
+    // still Initial/Establishing; disconnecting immediately triggers reject(600).
     incoming!.accept();
     incoming!.disconnect();
     await flushMicrotasks();
 
     expect(disconnected).toBe(true);
     expect(incoming!.status()).toBe('closed');
-    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 600)).toBe(true);
   });
 
   it('cancels setup cleanly when an outgoing call disconnects before the answer', async () => {
