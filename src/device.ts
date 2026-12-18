@@ -392,6 +392,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private makingCall = false;
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
+  /** The application registration operation most recently started. */
+  private registrationGeneration = 0;
   private identityValue: string | null = null;
   /** The transport has had a connection to the platform. */
   private connected = false;
@@ -519,6 +521,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw new InvalidStateError(`Attempt to register when device is in state "${this.stateValue}". Must be "unregistered".`);
     }
 
+    this.registrationGeneration += 1;
     // What a listener throws here is the caller's, once the registration it
     // asked for is through.
     const thrown: unknown[] = [];
@@ -576,6 +579,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw new InvalidStateError(`Attempt to unregister when device is in state "${this.stateValue}". Must be "registered".`);
     }
 
+    const generation = ++this.registrationGeneration;
     try {
       await this.transport.unregister();
     } catch (error) {
@@ -587,7 +591,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw failure;
     }
 
-    detached(() => this.onUnregistered());
+    // A transport may announce unregistered before its promise resolves. If
+    // that listener started a new registration, this continuation is stale.
+    if (generation === this.registrationGeneration) {
+      detached(() => this.onUnregistered());
+    }
   }
 
   /**
