@@ -160,7 +160,7 @@ describe('call quality', () => {
     await vi.advanceTimersByTimeAsync(8_000);
 
     expect(warnings).toEqual(
-      expect.arrayContaining(['network-quality-low-bytes-received', 'network-quality-low-bytes-sent']),
+      expect.arrayContaining(['low-bytes-received', 'low-bytes-sent']),
     );
   });
 

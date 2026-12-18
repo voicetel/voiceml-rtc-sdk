@@ -3,9 +3,10 @@
 //
 // The measures, the thresholds and the moments they are raised and cleared
 // at are those of 's Voice SDK 2.19. The warning names are 's
-// public ones: `network-quality-*` for the network measures and
-// `audio-level-*` for the constant audio levels, so that an application
-// reads them as it reads 's.
+// public ones: bare — `high-rtt`, `low-mos`, `constant-audio-input-level`
+// and the rest — as its Call._reemitWarning builds them. The group prefix
+// (`network-quality-` or `audio-level-`) names only the Insights event
+// group, never the raised event.
 
 import { Emitter } from '../emitter.js';
 import type { CallSample, WarningData } from '../types.js';
@@ -106,16 +107,11 @@ const WARNING_PREFIXES: Readonly<Record<string, string>> = {
   minStandardDeviation: 'constant-',
 };
 
-function publicWarningName(data: WarningData): string {
-  const { group, name } = insightsWarning(data);
-  return `${group}-${name}`;
-}
-
 /**
- * The group and name of a warning on the wire, as 's Call._reemitWarning
- * builds them: the Insights group (`network-quality` unless the measure is an
- * audio level) and the public name (`high-rtt`), with a measure that has two
- * thresholds named separately.
+ * The group and name of a warning, as 's Call._reemitWarning builds
+ * them: the Insights group (`network-quality` unless the measure is an audio
+ * level) and the public name (`high-rtt`), with a measure that has two
+ * thresholds named separately. The group names only the published event.
  */
 export function insightsWarning(data: WarningData): { group: 'audio-level' | 'network-quality'; name: string } {
   const group = data.name.startsWith('audio') ? 'audio-level' : 'network-quality';
@@ -362,8 +358,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   }
 
   // The output level is measured into the samples, but a constant one is
-  // not warned about publicly:  keeps its
-  // audio-level-constant-audio-output-level to its own logs.
+  // not warned about publicly:  keeps its constant output level to its
+  // own logs (it publishes the event and never raises it).
   private checkConstantLevels(): void {
     if (this.source?.isMuted?.()) {
       // What was heard before does not count towards what follows.
@@ -398,7 +394,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   }
 
   private raiseWarning(data: WarningData, publishOnly = false): void {
-    const name = publicWarningName(data);
+    const name = insightsWarning(data).name;
     if (!this.raised.has(name)) {
       this.raised.set(name, Date.now());
       this.emit(publishOnly ? 'constantOutput' : 'warning', name, data);
@@ -406,7 +402,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   }
 
   private clearWarning(data: WarningData, publishOnly = false): void {
-    const name = publicWarningName(data);
+    const name = insightsWarning(data).name;
     const since = this.raised.get(name);
     if (since !== undefined && Date.now() - since >= WARNING_LASTS_MS) {
       this.raised.delete(name);

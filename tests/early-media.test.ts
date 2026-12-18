@@ -223,6 +223,6 @@ describe('early media', () => {
     const warnings: string[] = [];
     call.on('warning', (name) => warnings.push(name));
     await tick(3_000);
-    expect(warnings).toEqual(['network-quality-high-rtt']);
+    expect(warnings).toEqual(['high-rtt']);
   });
 });
