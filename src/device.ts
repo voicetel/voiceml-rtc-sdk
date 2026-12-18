@@ -16,7 +16,7 @@ import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
-import { Logger, parseLogLevel } from './logger.js';
+import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
 import { decodeConnectToken } from './connect-token.js';
@@ -291,6 +291,14 @@ function connectTokenParams(options: ConnectOptions): Record<string, string> | u
   return decodeConnectToken(presented).customParameters;
 }
 
+/** The log of a device: at the level it was given, or following the shared `Logger`. */
+function deviceLogger(level: LogLevel | undefined): Logger {
+  if (level === undefined) {
+    return followingLogger('Device');
+  }
+  return new Logger('Device', parseLogLevel(level));
+}
+
 export class Device extends PublicEmitter<DeviceEvents> {
   /** The states of a device, as .Device.State has them. */
   static readonly State = DeviceState;
@@ -407,7 +415,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
       tokenRefreshMs: refreshLead(options.tokenRefreshMs),
     };
-    this.log = new Logger('Device', parseLogLevel(options.logLevel));
+    this.log = deviceLogger(options.logLevel);
     if (options.appName !== undefined || options.appVersion !== undefined) {
       this.log.debug(`Application: ${options.appName ?? ''} ${options.appVersion ?? ''}`.trim());
     }
@@ -638,6 +646,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   destroy(): void {
     this.tearDown(false);
+    detachLogger(this.log);
   }
 
   private tearDown(pageClosing: boolean): void {
@@ -732,6 +741,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     if (options.logLevel !== undefined) {
+      detachLogger(this.log);
       this.log.setLevel(parseLogLevel(options.logLevel));
     }
 
