@@ -13,6 +13,7 @@ const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): Medi
   ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;
 
 const MIC = device('audioinput', 'mic');
+const HEADSET_MIC = device('audioinput', 'headset');
 const SPEAKER = device('audiooutput', 'speaker');
 
 interface Deferred<T> {
@@ -448,5 +449,147 @@ describe('a local processor is not bypassed while the devices are unknown', () =
     await settled();
 
     expect(getUserMedia).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a lost microphone takes its processed stream with it', () => {
+  const DEFAULT_MIC = device('audioinput', 'default');
+
+  // A rig whose device list changes on demand, measuring the input volume
+  // with a fake AudioContext whose frames run when told to.
+  async function lossRig(initial: MediaDeviceInfo[]) {
+    vi.stubGlobal('HTMLAudioElement', class {});
+    const frames: Array<() => void> = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void): number => frames.push(callback));
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      createAnalyser() {
+        return { fftSize: 0, smoothingTimeConstant: 0, frequencyBinCount: 4, getByteFrequencyData: (b: Uint8Array) => b.fill(64) };
+      }
+      createMediaStreamSource() {
+        return { connect: () => undefined, disconnect: () => undefined };
+      }
+      async close() {
+        this.state = 'closed';
+      }
+    });
+    let devices = initial;
+    const listeners = new Set<() => void>();
+    const streams: Stream[] = [];
+    const getUserMedia = vi.fn(async (): Promise<Stream> => {
+      const made = stream(`raw-${streams.length}`);
+      streams.push(made);
+      return made;
+    });
+    const media = {
+      enumerateDevices: vi.fn(async () => devices),
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      getUserMedia,
+    };
+    const heldInputs: MediaStream[] = [];
+    const sink: AudioSink = {
+      useInput: async () => undefined,
+      useOutput: async () => undefined,
+      useInputStream: async (acquisition) => {
+        heldInputs.push(await acquisition);
+      },
+      clearInput: async () => undefined,
+      busy: () => false,
+    };
+    const helper = new AudioHelper(media as unknown as MediaDevices, sink);
+    await settled();
+    const plug = async (next: MediaDeviceInfo[]): Promise<void> => {
+      devices = next;
+      listeners.forEach((listener) => listener());
+      await settled();
+    };
+    const runFrames = (): void => {
+      frames.splice(0).forEach((frame) => frame());
+    };
+    const polling = (): boolean => (helper as unknown as { pollingVolume: boolean }).pollingVolume;
+    return { helper, plug, getUserMedia, heldInputs, runFrames, frames, polling };
+  }
+
+  it('an explicitly selected sole microphone lost: the processed stream is destroyed and nothing is reported', async () => {
+    const { helper, plug } = await lossRig([MIC, SPEAKER]);
+    const p = processor('p');
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream;
+    expect(live(processed)).toBe(true);
+
+    await plug([SPEAKER]);
+
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(helper.localProcessedStream).toBeNull();
+    expect(live(processed)).toBe(false);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+  });
+
+  it('the default microphone a processor captured lost: the processed stream is destroyed', async () => {
+    const { helper, plug } = await lossRig([DEFAULT_MIC, SPEAKER]);
+    const p = processor('p');
+    await helper.addProcessor(p);
+    expect(helper.inputDevice).toBe(DEFAULT_MIC);
+    const processed = helper.localProcessedStream;
+
+    await plug([SPEAKER]);
+
+    expect(helper.inputStream).toBeNull();
+    expect(live(processed)).toBe(false);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+  });
+
+  it('volume polling stops with the lost processed stream', async () => {
+    const { helper, plug, runFrames, frames, polling } = await lossRig([MIC, SPEAKER]);
+    const p = processor('p');
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    const levels: number[] = [];
+    helper.on('inputVolume', (level) => levels.push(level));
+    expect(polling()).toBe(true);
+    runFrames();
+    await settled();
+    expect(levels.length).toBe(1);
+
+    await plug([SPEAKER]);
+    runFrames();
+    await settled();
+
+    expect(polling()).toBe(false);
+    expect(frames).toHaveLength(0);
+    expect(levels.length).toBe(1);
+  });
+
+  it('with a fallback, the fallback is acquired through the processor and the old stream destroyed', async () => {
+    const { helper, plug, heldInputs } = await lossRig([MIC, HEADSET_MIC, SPEAKER]);
+    const p = processor('p');
+    await helper.setInputDevice('headset');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream;
+
+    await plug([MIC, SPEAKER]);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+    expect(helper.inputDevice).toBe(MIC);
+    expect(helper.inputStream).toBe(p.made.at(-1));
+    expect(heldInputs.at(-1)).toBe(p.made.at(-1));
+  });
+
+  it('a microphone plugged back in later is acquired through the processor', async () => {
+    const { helper, plug, heldInputs } = await lossRig([MIC, SPEAKER]);
+    const p = processor('p');
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    await plug([SPEAKER]);
+
+    await plug([MIC, SPEAKER]);
+
+    expect(helper.inputDevice).toBe(MIC);
+    expect(helper.inputStream).toBe(p.made.at(-1));
+    expect(live(helper.inputStream)).toBe(true);
+    expect(heldInputs.at(-1)).toBe(p.made.at(-1));
   });
 });
