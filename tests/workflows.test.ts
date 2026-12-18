@@ -32,7 +32,7 @@ describe('the credentials of the test account', () => {
   const live = workflows.filter(([, source]) => /secrets\.TEST_/.test(source));
 
   it('are read by the live checks alone', () => {
-    expect(live.map(([name]) => name).sort()).toEqual(['live-call.yml', 'live-pstn.yml', 'live-push.yml', 'live-register.yml', 'live-safari.yml']);
+    expect(live.map(([name]) => name).sort()).toEqual(['live-call.yml', 'live-platform.yml', 'live-pstn.yml', 'live-push.yml', 'live-register.yml', 'live-safari.yml']);
   });
 
   it.each(live)('%s reads them in the environment that only main deploys to', (_name, source) => {
