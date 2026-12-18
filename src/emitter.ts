@@ -1,5 +1,5 @@
 // The event emitters of the SDK: the one an application holds, behind Device,
-// Call and device.audio, and the one a transport reports through.
+// Call, device.audio and PreflightTest, and the one a transport reports through.
 //
 // The events an object raises are a closed set, declared as a map from
 // event name to listener: a listener for an event the object never raises,

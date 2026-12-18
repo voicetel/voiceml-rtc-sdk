@@ -8,7 +8,7 @@ import { harvestIceStats } from './media/stats.js';
 import type { HarvestedIceStats, PreflightIceCandidate } from './media/stats.js';
 import { toneBuffer } from './media/tones.js';
 import type { Tone } from './media/tones.js';
-import { Emitter } from './emitter.js';
+import { PublicEmitter, detached, runAll } from './emitter.js';
 import { ErrorCode, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import type { Device, DeviceOptions } from './device.js';
@@ -228,8 +228,16 @@ export type PreflightTestStatus = (typeof PreflightTestStatus)[keyof typeof Pref
  * A connectivity test that places one call to the token's application and
  * measures it. Returned by Device.runPreflight() at once, in `connecting`
  * state; it ends itself in `completed` or `failed`.
+ *
+ * Its listeners are an application's, as those of 's test are: what one
+ * throws stops the listeners after it and reaches whoever raised the event.
+ * That is the caller of stop() when stop() ends the test. Where the network
+ * or a timer ends it, nobody waits on it, and the exception is reported as
+ * one that nothing caught, as 's `completed` is from its timer. The
+ * test has finished its own change before it raises an event: its status, its
+ * timers and the fake microphone are settled whatever a listener throws.
  */
-export class PreflightTest extends Emitter<PreflightEvents> {
+export class PreflightTest extends PublicEmitter<PreflightEvents> {
   /** The names of the events, as 's reference has them. */
   static readonly Events = {
     Connected: 'connected',
@@ -327,7 +335,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       //  returns the test and raises `failed` on a later tick, so that the
       // consumer can capture the event: its _initDevice catches on purpose.
       const refusal = error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error));
-      setTimeout(() => this.finishFailed(refusal), 0);
+      setTimeout(() => detached(() => this.finishFailed(refusal)), 0);
       return;
     }
     this.device = made;
@@ -342,9 +350,11 @@ export class PreflightTest extends Emitter<PreflightEvents> {
       // The registration is given up on: its settling no longer gates the
       // verdict, which a gated transport would hold back forever.
       this.registerSettled = true;
-      this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionError, 'WebSocket Connection Timeout'));
+      detached(() => this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionError, 'WebSocket Connection Timeout')));
     }, this.options.signalingTimeoutMs);
 
+    // What a listener throws from a verdict raised here is reported as
+    // uncaught, rather than left in a promise nobody holds.
     void this.device.register().then(
       () => {
         // A registration that came apart unregisters the device before its
@@ -352,12 +362,12 @@ export class PreflightTest extends Emitter<PreflightEvents> {
         // says whether it was a fault.
         this.registerSettled = true;
         if (this.unregisteredEarly) {
-          this.deliverVerdict();
+          detached(() => this.deliverVerdict());
         }
       },
       (error: unknown) => {
         this.registerSettled = true;
-        this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error)));
+        detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       },
     );
   }
@@ -426,9 +436,13 @@ export class PreflightTest extends Emitter<PreflightEvents> {
    * on the way when it was registered, and nothing when it no longer was.
    */
   private takeDown(device: Device): void {
-    device.destroy();
-    this.releaseFakeMic();
-    this.deliverVerdict();
+    // All of it, whatever a listener of the verdict throws: the verdict may be
+    // raised from inside destroy(), by the device's `unregistered`.
+    runAll(
+      () => device.destroy(),
+      () => this.releaseFakeMic(),
+      () => this.deliverVerdict(),
+    );
   }
 
   private async onRegistered(): Promise<void> {
@@ -443,7 +457,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     } catch (error) {
       // A call that cannot be placed, above all for want of the microphone,
       // rejects here alone: neither the device nor a Call raises it.
-      this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error)));
+      detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       return;
     }
     if (this.call === undefined) {
@@ -497,7 +511,8 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     }
     this.currentState = PreflightTestStatus.Connected;
     this.connectedOnce = true;
-    this.emit('connected');
+    // Before the event, so that a listener that throws does not keep a test
+    // with a fake microphone from ending itself.
     if (this.options.fakeMicInput) {
       // A context the browser kept suspended for want of a gesture is asked
       // again to run once the call is up.
@@ -507,6 +522,7 @@ export class PreflightTest extends Emitter<PreflightEvents> {
         this.echoTimer = setTimeout(() => device.disconnectAll(), ECHO_TEST_DURATION_MS);
       }
     }
+    this.emit('connected');
   }
 
   private onCallDisconnected(): void {
@@ -519,7 +535,8 @@ export class PreflightTest extends Emitter<PreflightEvents> {
     this.callOver = true;
     void (async () => {
       await Promise.race([this.harvestIce(), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
-      if (this.device !== undefined) this.takeDown(this.device);
+      const { device } = this;
+      if (device !== undefined) detached(() => this.takeDown(device));
     })();
   }
 
