@@ -46,7 +46,7 @@ jobs:
       - name: Test with coverage thresholds
         run: npm test -- --coverage
       - name: Test offline RTC comparisons and inbound routing
-        run: node --test scripts/*.test.mjs scripts/rtc-parity/*.test.mjs
+        run: npm run test:scripts
       - name: Test the built package
         run: npx vitest run tests/package.test.ts
       - name: The package packs only what a consumer needs
@@ -73,6 +73,30 @@ jobs:
           "
       - name: The package resolves for every kind of TypeScript consumer
         run: npm run check:exports
+
+  capacitor-smoke:
+    name: Capacitor smoke harness tests (Node 24)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          # The harness has its own lockfile and needs Node 24 or newer.
+          cache-dependency-path: scripts/capacitor-smoke/package-lock.json
+      - name: Install the harness
+        working-directory: scripts/capacitor-smoke
+        run: npm ci
+      - name: Test the harness source contracts and scenarios
+        working-directory: scripts/capacitor-smoke
+        run: npm test
+      - name: Build the harness web app
+        working-directory: scripts/capacitor-smoke
+        run: npm run build
 
   security:
     name: Dependencies, secrets and static analysis
