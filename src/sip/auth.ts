@@ -233,3 +233,35 @@ export function mapSipResponseError(
   const expired = code === ErrorCode.Authorization && /expir/i.test(reasonPhrase ?? '');
   return expired ? voiceMLError(ErrorCode.AccessTokenExpiredVoice) : voiceMLError(code, detail);
 }
+
+/** The codes that describe a call's destination: a registration has none. */
+const CALL_DESTINATION_CODES: ReadonlySet<number> = new Set([
+  ErrorCode.ConnectionDeclined,
+  ErrorCode.NotFound,
+  ErrorCode.TemporarilyUnavailable,
+  ErrorCode.BusyHere,
+  ErrorCode.Decline,
+]);
+
+/**
+ * Maps the refusal of a REGISTER or of an unregister. The call-destination
+ * codes speak of a call's callee, and a registration has no callee: 
+ * reports a failed registration with the codes of its signalling stream too,
+ * never the 314xx codes of a call destination. Such a refusal is therefore
+ * reported as 53000, with the message still naming the SIP status. The
+ * faults of authorization, of the token, of rate and of timeout keep their
+ * precise codes: those are registration-scoped in  as well.
+ */
+export function mapRegisterResponseError(
+  statusCode: number,
+  reasonPhrase?: string,
+  errorHeader?: string,
+): VoiceMLError {
+  const error = mapSipResponseError(statusCode, reasonPhrase, errorHeader);
+  if (!CALL_DESTINATION_CODES.has(error.code)) {
+    return error;
+  }
+
+  const detail = reasonPhrase ? `SIP ${statusCode} ${reasonPhrase}` : `SIP ${statusCode}`;
+  return voiceMLError(ErrorCode.SignalingConnectionError, detail);
+}

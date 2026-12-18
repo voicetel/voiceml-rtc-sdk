@@ -207,11 +207,11 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31206` | `RateExceeded` | Too many requests (`429`) |
 | `31401` | `MicrophonePermissionDenied` | User or browser denied microphone access |
 | `31402` | `MicrophoneAcquisitionFailed` | The microphone is missing, in use, or does not meet the constraints |
-| `31404` | `NotFound` | No one is at the destination (`404`) |
+| `31404` | `NotFound` | No one is at a call's destination (`404`) |
 | `31480` | `TemporarilyUnavailable` | The destination cannot take the call now (`503`) |
 | `31486` | `BusyHere` | The destination declined with busy (`486`) |
 | `31603` | `Decline` | The destination declined the call (`603`) |
-| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`), or a request had no answer in 10 seconds |
+| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`), or a request had no answer in 10 seconds. A refused `register()` or `unregister()` reports it too when the registrar answers with a call-destination status (`404`, `410`, `480`, `486`, `600`, `603`, `503`): the destination codes above belong to the call path, as  reports a failed registration with signalling codes |
 | `53001` | `SignalingConnectionDisconnected` | Given with a call's `reconnecting`: its signalling connection was lost, or could not be reopened. The audio goes on meanwhile |
 | `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key; 's SDK only logs it) or cannot read the call's statistics |
 

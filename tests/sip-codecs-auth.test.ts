@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Core } from 'sip.js';
 import { ErrorCode } from '../src/errors.js';
 import {
+  mapRegisterResponseError,
   mapSipResponseError,
   resolveTokenCredentials,
   TokenDigestAuthentication,
@@ -174,6 +175,7 @@ describe('SIP token credentials and digest authentication', () => {
   });
 
   it('maps SIP response status codes and X-Twilio-Error headers to VoiceMLError codes', () => {
+    // The call path: a refusal of an INVITE keeps the precise destination codes.
     expect(mapSipResponseError(403, 'Forbidden', '31204').code).toBe(20101);
     expect(mapSipResponseError(403, 'Forbidden', '31205').code).toBe(20104);
     expect(mapSipResponseError(403, 'Token Expired').code).toBe(20104);
@@ -185,6 +187,24 @@ describe('SIP token credentials and digest authentication', () => {
     expect(mapSipResponseError(429, 'Too Many Requests').code).toBe(ErrorCode.RateExceeded);
     expect(mapSipResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.TemporarilyUnavailable);
     expect(mapSipResponseError(418, 'Teapot').code).toBe(ErrorCode.UnknownError);
+  });
+
+  it('maps a refused registration to signalling codes, never a call destination’s', () => {
+    // A registration has no callee: the destination codes become 53000, as
+    //  reports a failed registration with signalling-stream codes.
+    expect(mapRegisterResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapRegisterResponseError(404, 'Not Found').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapRegisterResponseError(486, 'Busy Here').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapRegisterResponseError(603, 'Decline').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapRegisterResponseError(480, 'Temporarily Unavailable').code).toBe(ErrorCode.SignalingConnectionError);
+    expect(mapRegisterResponseError(503, 'Service Unavailable').message).toContain('SIP 503 Service Unavailable');
+
+    // The registration-scoped faults keep their precise codes.
+    expect(mapRegisterResponseError(403, 'Forbidden').code).toBe(ErrorCode.Authorization);
+    expect(mapRegisterResponseError(403, 'Forbidden', '31205').code).toBe(20104);
+    expect(mapRegisterResponseError(408, 'Request Timeout').code).toBe(ErrorCode.ConnectionTimeout);
+    expect(mapRegisterResponseError(429, 'Too Many Requests').code).toBe(ErrorCode.RateExceeded);
+    expect(mapRegisterResponseError(418, 'Teapot').code).toBe(ErrorCode.UnknownError);
   });
 
   it('encodes custom parameters into a JSON X-VoiceML-Params header and decodes JSON + per-param fallbacks', () => {
