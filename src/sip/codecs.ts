@@ -35,6 +35,7 @@ export function createCodecModifier(
 ): SessionDescriptionHandlerModifier {
   const order = preferences.map((c) => c.toLowerCase());
   const allowed = only && new Set([...only.map((c) => c.toLowerCase()), ...AUXILIARY_CODECS]);
+  const wanted = only && new Set(only.map((c) => c.toLowerCase()));
 
   return (description: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> => {
     const sdp = description.sdp;
@@ -56,8 +57,10 @@ export function createCodecModifier(
     const ranked = rankedPayloads(lines[audioIdx], codecByPayload, order, allowed);
 
     // If none of the codecs wanted appeared in the SDP, leave the offer
-    // untouched rather than emitting an empty m=audio payload list.
-    if (ranked.length === 0) {
+    // untouched. Comfort noise and telephone-event payloads are no audio
+    // codec: an m-line holding them alone is an offer no peer can play.
+    const noneWanted = wanted !== undefined && !ranked.some((payload) => wanted.has(codecByPayload[payload] ?? ''));
+    if (ranked.length === 0 || noneWanted) {
       return Promise.resolve(description);
     }
 
