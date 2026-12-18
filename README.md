@@ -50,17 +50,17 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 
 ### 📦 Clean Distribution
 - Zero bundled runtime dependencies (`sip.js 0.21.2` as the sole peer dependency).
-- Built with `tsc`; packs only `dist/`, `README.md`, `LICENSE`, and `package.json`.
+- Built with `tsc`; packs only `dist/`, `README.md`, `CHANGELOG.md`, `LICENSE`, and `package.json`.
 
 ## 🚀 Installation
 
-While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source.
+While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Pin a released tag, not moving `main`, so the install cannot change what it ships.
 
 ```bash
-npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git sip.js@0.21.2
+npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git#v0.3.0 sip.js@0.21.2
 ```
 
-If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout. Install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
+Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source. If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout of the same tag and install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
 
 ### Requirements
 
@@ -145,7 +145,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
 | `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
-| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `closeProtection`, `disableAudioContextSounds`, `logLevel`, `sounds`, `tokenRefreshMs` |
+| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
