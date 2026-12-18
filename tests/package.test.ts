@@ -141,7 +141,7 @@ describe('the built package', () => {
 
   it('lists only what a consumer needs', () => {
     const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
-    expect(manifest.files).toEqual(['dist', 'README.md', 'LICENSE']);
+    expect(manifest.files).toEqual(['dist', 'README.md', 'CHANGELOG.md', 'LICENSE']);
     expect(manifest.peerDependencies).toHaveProperty('sip.js');
     expect(manifest.dependencies).toBeUndefined();
   });
