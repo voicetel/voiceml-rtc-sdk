@@ -420,6 +420,38 @@ describe('the volumes', () => {
     expect(volumes).toEqual([]);
     expect(samples).toHaveLength(2);
   });
+
+
+  it('raises the constant output level for the publisher alone, and never as a warning', async () => {
+    const { monitor, events, seconds } = makeRig(undefined, true);
+    const outputs: WarningData[] = [];
+    const cleared: WarningData[] = [];
+    monitor.on('constantOutput', (_name, given) => outputs.push(given));
+    monitor.on('constantOutputCleared', (_name, given) => cleared.push(given));
+    await seconds(11);
+
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]).toMatchObject({ name: 'audioOutputLevel', value: 0, threshold: { name: 'minStandardDeviation' } });
+    expect(events).toEqual(['+audio-level-constant-audio-input-level']);
+
+    level = 120;
+    await seconds(6);
+    expect(cleared).toHaveLength(1);
+    expect(events).toEqual(['+audio-level-constant-audio-input-level', '-audio-level-constant-audio-input-level']);
+  });
+
+  it('carries the data on warningCleared, for the publisher', async () => {
+    const { monitor, seconds } = makeRig(undefined, true);
+    const cleared: WarningData[] = [];
+    monitor.on('warningCleared', (_name, given) => cleared.push(given));
+    await seconds(11);
+
+    level = 120;
+    await seconds(6);
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]).toMatchObject({ name: 'audioInputLevel', threshold: { name: 'minStandardDeviation' } });
+  });
+
 });
 
 describe('readStats()', () => {

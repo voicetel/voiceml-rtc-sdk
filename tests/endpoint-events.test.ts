@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { EndpointEvents } from '../src/endpoint-events';
+import { VERSION } from '../src/version.js';
 import { Logger } from '../src/logger';
 
 const ENDPOINT = 'https://reserved.example/v4/EndpointEvents';
@@ -331,4 +332,100 @@ it('destroy starts all remaining final requests concurrently, without retries', 
   await sending;
   await Promise.resolve();
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+const SAMPLE = {
+  timestamp: 1_700_000_000_000,
+  audioInputLevel: 11122,
+  audioOutputLevel: 2138,
+  bytesReceived: 8600,
+  bytesSent: 8600,
+  packetsLost: 1,
+  packetsLostFraction: 2.3456,
+  packetsReceived: 50,
+  packetsSent: 51,
+  codecName: 'opus',
+  jitter: 0.04,
+  mos: 4.397229249317001,
+  rtt: 77,
+  localAddress: '192.0.2.1',
+  remoteAddress: '198.51.100.2',
+  totals: {
+    bytesReceived: 63640, bytesSent: 83936, packetsLost: 3,
+    packetsLostFraction: 1.2, packetsReceived: 370, packetsSent: 488,
+  },
+};
+
+it('posts a batch of quality samples as one metrics-sample event, field-mapped as \'s', async () => {
+  const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postMetrics(
+    [
+      { ...SAMPLE, inputVolume: 0.25, outputVolume: 0.5 },
+      { ...SAMPLE, timestamp: 1_700_000_001_000, mos: null, rtt: undefined },
+    ],
+    'OUTGOING', CALL,
+  );
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+
+  const body = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+  expect(body).toMatchObject({
+    group: 'quality-metrics-samples', level: 'INFO', name: 'metrics-sample',
+    payload_type: 'application/json', private: false, publisher: 'twilio-js-sdk',
+    publisher_metadata: {},
+  });
+  const [one, two] = body.payload;
+  expect(one).toEqual({
+    audio_codec: 'opus', audio_level_in: 11122, audio_level_out: 2138,
+    bytes_received: 8600, bytes_sent: 8600,
+    call_volume_input: 0.25, call_volume_output: 0.5,
+    jitter: 0.04, mos: 4.4, packets_lost: 1, packets_lost_fraction: 2.35,
+    packets_received: 50, rtt: 77, timestamp: '2023-11-14T22:13:20.000Z',
+    total_bytes_received: 63640, total_bytes_sent: 83936, total_packets_lost: 3,
+    total_packets_received: 370, total_packets_sent: 488,
+    call_sid: CALL.parameters.CallSid, dscp: false, direction: 'OUTGOING', sdk_version: VERSION,
+  });
+  expect(two.mos).toBeUndefined();
+  expect(two.rtt).toBeUndefined();
+});
+
+it('drops quality events for a call with no CallSid and no outbound connection id', async () => {
+  const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+  const anonymous = { parameters: {}, codec: undefined };
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', anonymous);
+  await events.postQualityEvent('WARN', 'network-quality-warning-raised', 'high-jitter', { data: {} }, 'OUTGOING', anonymous);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('posts a quality event with its payload over the default payload', async () => {
+  const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postQualityEvent(
+    'WARN', 'network-quality-warning-raised', 'high-jitter',
+    { data: { threshold: 30, values: [31.234, 30.5] } },
+    'INCOMING', CALL,
+  );
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+
+  const body = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+  expect(body).toMatchObject({
+    group: 'network-quality-warning-raised', level: 'WARN', name: 'high-jitter',
+    payload_type: 'application/json', private: false, publisher: 'twilio-js-sdk',
+    payload: {
+      aggressive_nomination: false, browser_extension: false, dscp: false,
+      ice_restart_enabled: true, platform: 'WebRTC', direction: 'INCOMING',
+      call_sid: CALL.parameters.CallSid, audio_codec: 'opus',
+      data: { threshold: 30, values: [31.234, 30.5] },
+    },
+  });
 });

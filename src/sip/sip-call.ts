@@ -20,8 +20,9 @@ import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
-import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions } from '../types.js';
-import { MediaMonitor } from '../media/monitor.js';
+import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions, WarningData } from '../types.js';
+import { MediaMonitor, insightsWarning } from '../media/monitor.js';
+import type { MetricsSample } from '../endpoint-events.js';
 import type { ConnectTokenEnvelope } from '../connect-token.js';
 import { outboundConnectionId } from '../sid.js';
 import { isClientIdentity } from '../token.js';
@@ -35,6 +36,9 @@ const SIP_STATE = {
   Established: 'Established',
   Terminated: 'Terminated',
 } as const;
+
+/** How many quality samples one metrics-sample event carries, as 's METRICS_BATCH_SIZE. */
+const METRICS_BATCH_SIZE = 10;
 
 /**
  * The SIP response a decline is answered with, by status: 486 when the
@@ -143,6 +147,10 @@ export interface SipCallMediaConfig {
   readonly dscp?: () => boolean;
   /** Runs the call's remote stream through the helper's remote processor, when one is set. */
   readonly processRemote?: (stream: MediaStream) => Promise<MediaStream>;
+  /** Publishes a batch of quality samples with this call's metadata. */
+  readonly postMetrics?: (samples: MetricsSample[], direction: CallDirection, call: SipTransportCall) => Promise<void>;
+  /** Publishes one call-quality event with this call's metadata. */
+  readonly postQualityEvent?: (level: 'INFO' | 'WARN', group: string, name: string, payload: Record<string, unknown>, direction: CallDirection, call: SipTransportCall) => Promise<void>;
 }
 
 /** A microphone that was opened for a call and is not in use yet. */
@@ -547,6 +555,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remoteStream: MediaStream | undefined;
   /** What the remote stream is played as: it, or the remote processor's version of it. */
   private remotePlayback: MediaStream | undefined;
+  /** The latest input volume, for the samples being batched, as 's _latestInputVolume. */
+  private latestInputVolume = 0;
+  /** The latest output volume, for the samples being batched, as 's _latestOutputVolume. */
+  private latestOutputVolume = 0;
+  /** The quality samples not yet published, sent ten at a time and the rest at the end. */
+  private readonly metricSamples: MetricsSample[] = [];
 
   private constructor(
     outgoing: boolean,
@@ -572,21 +586,43 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     });
     this.sdhOptions = this.captureOptions();
 
-    this.monitor.on('sample', (sample) => this.emit('sample', sample));
-    this.monitor.on('volume', (input, output) => this.emit('volume', input, output));
+    this.monitor.on('sample', (sample) => {
+      const metrics: MetricsSample = {
+        ...sample,
+        inputVolume: this.latestInputVolume,
+        outputVolume: this.latestOutputVolume,
+      };
+      this.metricSamples.push(metrics);
+      if (this.metricSamples.length >= METRICS_BATCH_SIZE) {
+        void this.publishMetrics();
+      }
+      this.emit('sample', sample);
+    });
+    this.monitor.on('volume', (input, output) => {
+      this.latestInputVolume = input;
+      this.latestOutputVolume = output;
+      this.emit('volume', input, output);
+    });
     this.monitor.on('warning', (name, data) => {
       // 's LowBytes trigger: a low-bytes warning is the evidence that
       // starts a restart of a disconnected ICE connectivity.
       if (LOW_BYTES_WARNINGS.includes(name)) {
         this.onLowBytesWarning();
       }
+      this.publishWarning(data, false);
       this.emit('warning', name, data);
     });
     // 's listeners get (name, null) for the clearing of a quality
     // warning: its second argument is the data of a raising, and null of a
     // clearing. The connectivity clear below stays single-argument, as
     // 's is.
-    this.monitor.on('warningCleared', (name) => this.emit('warningCleared', name, null));
+    this.monitor.on('warningCleared', (name, data) => {
+      this.publishWarning(data, true);
+      this.emit('warningCleared', name, null);
+    });
+    // A constant output level is published, never raised on the call.
+    this.monitor.on('constantOutput', (_name, data) => this.publishWarning(data, false));
+    this.monitor.on('constantOutputCleared', (_name, data) => this.publishWarning(data, true));
     this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
 
@@ -1080,6 +1116,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       //  warns of the lost connectivity on the transition itself,
       // with no data, whichever way it began.
       this.iceWarningCleared = false;
+      this.publishIceWarning(true);
       this.emit('warning', 'ice-connectivity-lost');
       this.onMediaDisconnected();
     } else {
@@ -1320,6 +1357,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       //  clears the warning on the recovery — on the recovery of a
       // disconnection that never became a reconnection, and after a
       // failure that never raised it.
+      this.publishIceWarning(false);
       this.emit('warningCleared', 'ice-connectivity-lost');
     }
     this.reconnectingMedia = false;
@@ -1527,6 +1565,63 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   async postFeedback(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection): Promise<void> {
     await this.mediaConfig.postFeedback?.(score, issue, direction, this);
+  }
+
+  /** The direction on the wire, for the events this call publishes. */
+  private direction(): CallDirection {
+    return this.outgoing ? 'OUTGOING' : 'INCOMING';
+  }
+
+  /** Publishes the queued samples as one metrics-sample event, as 's batches. */
+  private publishMetrics(): Promise<void> {
+    const batch = this.metricSamples.splice(0);
+    if (batch.length === 0) {
+      return Promise.resolve();
+    }
+    return this.mediaConfig.postMetrics?.(batch, this.direction(), this) ?? Promise.resolve();
+  }
+
+  /** Publishes a quality warning, exactly as 's Call._emitWarning. */
+  private publishWarning(data: WarningData, wasCleared: boolean): void {
+    const { group, name } = insightsWarning(data);
+    //  ignores constant input while the call is muted (expected).
+    if (name === 'constant-audio-input-level' && this.muted) {
+      return;
+    }
+    const level = name === 'constant-audio-output-level' || wasCleared ? 'INFO' : 'WARN';
+    const payloadData: Record<string, unknown> = { threshold: data.threshold.value };
+    const value = data.values.length > 0 ? data.values : data.value;
+    if (value) {
+      if (Array.isArray(value)) {
+        payloadData.values = value.map((each) => Math.round(each * 100) / 100);
+      } else {
+        payloadData.value = value;
+      }
+    }
+    void this.mediaConfig.postQualityEvent?.(
+      level,
+      `${group}-warning-${wasCleared ? 'cleared' : 'raised'}`,
+      name,
+      { data: payloadData },
+      this.direction(),
+      this,
+    );
+  }
+
+  /** Publishes the lost or restored ICE connectivity, as 's media handler does. */
+  private publishIceWarning(raised: boolean): void {
+    void this.mediaConfig.postQualityEvent?.(
+      raised ? 'WARN' : 'INFO',
+      raised ? 'network-quality-warning-raised' : 'network-quality-warning-cleared',
+      'ice-connectivity-lost',
+      {
+        message: raised
+          ? 'ICE liveliness check failed. May be having trouble connecting to the platform'
+          : 'ICE liveliness check succeeded. Connection with the platform restored',
+      },
+      this.direction(),
+      this,
+    );
   }
 
   // Sends a request in the dialog, and settles with its answer. sip.js would
@@ -2123,6 +2218,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.initialInput.close();
     this.recoveryPending = false;
     this.monitor.stop();
+    // The end of the media is the end of the samples: the rest is published,
+    // as 's media handler close does.
+    void this.publishMetrics();
     this.clearIceRestart();
     this.cleanupIceListener();
     this.stopPlayback?.();

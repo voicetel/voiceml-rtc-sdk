@@ -1166,6 +1166,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       postFeedback: (score, issue, direction, call) => this.events.postFeedback(score, issue, direction, call, metadata),
       dscp: () => this.dscp,
       processRemote: (stream) => this.remoteStreamProcessor?.(stream) ?? Promise.resolve(stream),
+      postMetrics: (samples, direction, call) => this.events.postMetrics(samples, direction, call, metadata),
+      postQualityEvent: (level, group, name, payload, direction, call) =>
+        this.events.postQualityEvent(level, group, name, payload, direction, call, metadata),
     };
   }
 

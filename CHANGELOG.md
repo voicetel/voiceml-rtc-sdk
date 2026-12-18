@@ -7,6 +7,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `device.audio` has 's audio processors: `addProcessor()` and `removeProcessor()` take an `AudioProcessor` — its `createProcessedStream()` and `destroyProcessedStream()` — and run the microphone's audio through it before it is sent, or, with `isRemote`, a caller's before it is played, one of each at a time. The errors, the accessors `inputStream`, `localProcessedStream`, `remoteProcessedStream` and the deprecated `processedStream`, and the volume measurement following the processed stream are 's. A processor added while nothing is chosen acquires the default microphone at once, as difference 13 in `docs/-differences.md` explains.
+- The default call-quality events  publishes now go to the platform's EndpointEvents endpoint: the per-second samples in batches of ten (`quality-metrics-samples`/`metrics-sample`, field-mapped as 's `formatMetric` and merged with the call's identity, the remainder at the end of the media), the network and audio quality warnings and their clearings with 's groups, names, levels and payload (`{ data: { threshold, value | values } }` — a constant output level at `INFO`, never a Call event, and no constant input on a muted call), and the lost ICE connectivity with 's message shape.
 
 ### Changed
 

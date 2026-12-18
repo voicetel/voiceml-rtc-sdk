@@ -17,7 +17,13 @@ export interface MediaMonitorEvents {
   sample: (sample: CallSample) => void;
   volume: (inputVolume: number, outputVolume: number) => void;
   warning: (name: string, data: WarningData) => void;
-  warningCleared: (name: string) => void;
+  warningCleared: (name: string, data: WarningData) => void;
+  /**
+   * A constant output level, for the publisher alone: 's Call
+   * publishes it at INFO and never raises it as a Call event.
+   */
+  constantOutput: (name: string, data: WarningData) => void;
+  constantOutputCleared: (name: string, data: WarningData) => void;
   /** The browser could not give its statistics. Measuring goes on, and answers again once it can. */
   error: (error: unknown) => void;
 }
@@ -101,11 +107,22 @@ const WARNING_PREFIXES: Readonly<Record<string, string>> = {
 };
 
 function publicWarningName(data: WarningData): string {
-  const group = data.name.startsWith('audio') ? 'audio-level-' : 'network-quality-';
+  const { group, name } = insightsWarning(data);
+  return `${group}-${name}`;
+}
+
+/**
+ * The group and name of a warning on the wire, as 's Call._reemitWarning
+ * builds them: the Insights group (`network-quality` unless the measure is an
+ * audio level) and the public name (`high-rtt`), with a measure that has two
+ * thresholds named separately.
+ */
+export function insightsWarning(data: WarningData): { group: 'audio-level' | 'network-quality'; name: string } {
+  const group = data.name.startsWith('audio') ? 'audio-level' : 'network-quality';
   const base =
     MULTIPLE_THRESHOLD_WARNING_NAMES[data.name]?.[data.threshold.name] ?? WARNING_NAMES[data.name] ?? data.name;
 
-  return `${group}${WARNING_PREFIXES[data.threshold.name] ?? ''}${base}`;
+  return { group, name: `${WARNING_PREFIXES[data.threshold.name] ?? ''}${base}` };
 }
 
 // A level that hardly moves for ten seconds is one that carries nothing:
@@ -132,6 +149,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   private outputLevels: number[] = [];
   /** The input levels of each of the last seconds. */
   private inputSeconds: number[][] = [];
+  private outputSeconds: number[][] = [];
   private readonly raised = new Map<string, number>();
   private readonly constructedAt = Date.now();
   private reading = false;
@@ -201,6 +219,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     this.inputLevels = [];
     this.outputLevels = [];
     this.inputSeconds = [];
+    this.outputSeconds = [];
     this.raised.clear();
     this.failing = false;
   }
@@ -283,6 +302,9 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       this.inputSeconds = [...this.inputSeconds, inputLevels].slice(-SAMPLES_KEPT);
     }
     const outputLevels = this.outputLevels.splice(0);
+    if (outputLevels.length > 0) {
+      this.outputSeconds = [...this.outputSeconds, outputLevels].slice(-SAMPLES_KEPT);
+    }
 
     return {
       timestamp: stats.timestamp,
@@ -346,20 +368,22 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     if (this.source?.isMuted?.()) {
       // What was heard before does not count towards what follows.
       this.inputSeconds = [];
-      return;
+    } else {
+      this.checkConstantLevel(this.inputSeconds, false);
     }
-
-    this.checkConstantLevel(this.inputSeconds);
+    // The output side is for the publisher alone: 's Call publishes
+    // its constant output level and never raises it as a Call event.
+    this.checkConstantLevel(this.outputSeconds, true);
   }
 
-  private checkConstantLevel(seconds: number[][]): void {
+  private checkConstantLevel(seconds: number[][], output: boolean): void {
     if (seconds.length < SAMPLES_KEPT) {
       return;
     }
 
     const value = deviation(seconds.flat());
     const data: WarningData = {
-      name: 'audioInputLevel',
+      name: output ? 'audioOutputLevel' : 'audioInputLevel',
       value,
       values: [],
       samples: [...this.samples],
@@ -367,26 +391,26 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     };
 
     if (value < CONSTANT_DEVIATION) {
-      this.raiseWarning(data);
+      this.raiseWarning(data, output);
     } else {
-      this.clearWarning(data);
+      this.clearWarning(data, output);
     }
   }
 
-  private raiseWarning(data: WarningData): void {
+  private raiseWarning(data: WarningData, publishOnly = false): void {
     const name = publicWarningName(data);
     if (!this.raised.has(name)) {
       this.raised.set(name, Date.now());
-      this.emit('warning', name, data);
+      this.emit(publishOnly ? 'constantOutput' : 'warning', name, data);
     }
   }
 
-  private clearWarning(data: WarningData): void {
+  private clearWarning(data: WarningData, publishOnly = false): void {
     const name = publicWarningName(data);
     const since = this.raised.get(name);
     if (since !== undefined && Date.now() - since >= WARNING_LASTS_MS) {
       this.raised.delete(name);
-      this.emit('warningCleared', name);
+      this.emit(publishOnly ? 'constantOutputCleared' : 'warningCleared', name, data);
     }
   }
 }

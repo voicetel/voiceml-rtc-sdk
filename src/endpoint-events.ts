@@ -1,10 +1,11 @@
-// EndpointEvents feedback publication, following 's event shape and
-// outbox boundaries. This is deliberately not a general application event API:
-// only Call.postFeedback can create an event here.
+// EndpointEvents publication, following 's event shape and outbox
+// boundaries: call feedback, the per-second quality samples and the quality
+// warnings a call raises. This is deliberately not a general application
+// event API: only a Call's own events can create entries here.
 
 import { InvalidArgumentError } from './errors.js';
 import type { Logger } from './logger.js';
-import type { CallDirection, FeedbackIssue, FeedbackScoreInput } from './types.js';
+import type { CallDirection, CallSample, FeedbackIssue, FeedbackScoreInput } from './types.js';
 import { VERSION } from './version.js';
 
 const MAX_EVENTS = 200;
@@ -17,6 +18,14 @@ interface FeedbackCall {
   readonly parameters: Record<string, string>;
   readonly codec: string | undefined;
   readonly outboundConnectionId?: string | undefined;
+}
+
+/** A per-second quality sample with the volumes of its second, as  batches them. */
+export interface MetricsSample extends CallSample {
+  /** The input volume in force when the sample was taken. */
+  inputVolume?: number | undefined;
+  /** The output volume in force when the sample was taken. */
+  outputVolume?: number | undefined;
 }
 
 interface Entry {
@@ -69,6 +78,19 @@ function feedbackEntry(
   publisherMetadata: Readonly<Record<string, string>>,
   dscp: boolean,
 ): Entry {
+  const payload = defaultPayload(direction, call, dscp);
+  if (score !== null) {
+    payload.quality_score = score;
+    if (issue !== undefined) payload.issue_name = issue;
+  }
+  return eventEntry(
+    'INFO', 'feedback', score === null ? 'received-none' : 'received',
+    payload, now, generation, publisherMetadata,
+  );
+}
+
+/** 's `_defaultPayload(connection)`: what every call event carries. */
+function defaultPayload(direction: CallDirection, call: FeedbackCall, dscp: boolean): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     aggressive_nomination: false,
     browser_extension: isBrowserExtension(),
@@ -79,22 +101,57 @@ function feedbackEntry(
     direction,
   };
   const callSid = call.parameters.CallSid;
+  // As : a temporary identifier is not a CallSid on the wire.
   if (callSid && !callSid.startsWith('TJ')) payload.call_sid = callSid;
   if (call.outboundConnectionId) payload.temp_call_sid = call.outboundConnectionId;
   if (call.codec) payload.audio_codec = call.codec;
-  if (score !== null) {
-    payload.quality_score = score;
-    if (issue !== undefined) payload.issue_name = issue;
-  }
+  return payload;
+}
+
+/** A general event envelope, the shape 's publisher posts. */
+function eventEntry(
+  level: 'INFO' | 'WARN',
+  group: string,
+  name: string,
+  payload: Record<string, unknown> | unknown[],
+  now: number,
+  generation: number,
+  publisherMetadata: Readonly<Record<string, string>>,
+): Entry {
   return {
     createdAt: now,
     generation,
     event: {
-      group: 'feedback', level: 'INFO', name: score === null ? 'received-none' : 'received',
+      group, level, name,
       payload, payload_type: 'application/json', private: false,
       publisher: 'twilio-js-sdk', publisher_metadata: { ...publisherMetadata },
       timestamp: new Date(now).toISOString(),
     },
+  };
+}
+
+/** 's `formatMetric`: the wire shape of one quality sample. */
+function formatMetric(sample: MetricsSample): Record<string, unknown> {
+  return {
+    audio_codec: sample.codecName,
+    audio_level_in: sample.audioInputLevel,
+    audio_level_out: sample.audioOutputLevel,
+    bytes_received: sample.bytesReceived,
+    bytes_sent: sample.bytesSent,
+    call_volume_input: sample.inputVolume,
+    call_volume_output: sample.outputVolume,
+    jitter: sample.jitter,
+    mos: sample.mos === null ? undefined : Math.round(sample.mos * 100) / 100,
+    packets_lost: sample.packetsLost,
+    packets_lost_fraction: Math.round(sample.packetsLostFraction * 100) / 100,
+    packets_received: sample.packetsReceived,
+    rtt: sample.rtt,
+    timestamp: new Date(sample.timestamp).toISOString(),
+    total_bytes_received: sample.totals.bytesReceived,
+    total_bytes_sent: sample.totals.bytesSent,
+    total_packets_lost: sample.totals.packetsLost,
+    total_packets_received: sample.totals.packetsReceived,
+    total_packets_sent: sample.totals.packetsSent,
   };
 }
 
@@ -222,6 +279,64 @@ export class EndpointEvents {
     return this.sendNext();
   }
 
+  /**
+   * Posts a batch of per-second quality samples, as 's
+   * quality-metrics-samples/metrics-sample: one event whose payload is the
+   * batch, each sample field-mapped as 's formatMetric and merged with
+   * the call's identity.
+   */
+  postMetrics(
+    samples: MetricsSample[],
+    direction: CallDirection,
+    call: FeedbackCall,
+    metadata: Readonly<Record<string, string>> = this.publisherMetadata,
+  ): Promise<void> {
+    if (this.destroyed || samples.length === 0) return Promise.resolve();
+    // Non-error events without either call identifier are dropped, as
+    // 's publisher does.
+    if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
+    const payload = samples.map(formatMetric).map((sample) => ({ ...sample, ...this.metricFields(direction, call) }));
+    this.entries.push(eventEntry(
+      'INFO', 'quality-metrics-samples', 'metrics-sample', payload, this.now(), this.generation, metadata,
+    ));
+    this.enforceBounds();
+    if (!this.endpoint || this.sending || this.retryTimer) return Promise.resolve();
+    return this.sendNext();
+  }
+
+  /** The call's identity, merged into every sample of a batch, as 's _createMetricPayload. */
+  private metricFields(direction: CallDirection, call: FeedbackCall): Record<string, unknown> {
+    const callSid = call.parameters.CallSid;
+    return {
+      call_sid: callSid && !callSid.startsWith('TJ') ? callSid : undefined,
+      dscp: this.dscpOf(),
+      sdk_version: VERSION,
+      direction,
+    };
+  }
+
+  /**
+   * Posts one call-quality event, as 's publisher.post: the payload
+   * merges over the call's default payload.
+   */
+  postQualityEvent(
+    level: 'INFO' | 'WARN',
+    group: string,
+    name: string,
+    payload: Record<string, unknown>,
+    direction: CallDirection,
+    call: FeedbackCall,
+    metadata: Readonly<Record<string, string>> = this.publisherMetadata,
+  ): Promise<void> {
+    if (this.destroyed) return Promise.resolve();
+    if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
+    const merged = { ...defaultPayload(direction, call, this.dscpOf()), ...payload };
+    this.entries.push(eventEntry(level, group, name, merged, this.now(), this.generation, metadata));
+    this.enforceBounds();
+    if (!this.endpoint || this.sending || this.retryTimer) return Promise.resolve();
+    return this.sendNext();
+  }
+
   /** A new account or identity does not inherit queued feedback. */
   clear(): void {
     this.entries = [];
@@ -323,10 +438,10 @@ export class EndpointEvents {
     const detail = outcome.detail ? ` (${outcome.detail})` : '';
     if (outcome.kind === 'retry') {
       this.log.warn(willRetry
-        ? `Unable to publish endpoint feedback${detail}; buffering and retrying.`
-        : `Endpoint feedback publication failed${detail}.`);
+        ? `Unable to publish an endpoint event${detail}; buffering and retrying.`
+        : `Endpoint event publication failed${detail}.`);
     } else if (outcome.kind === 'drop') {
-      this.log.warn(`Dropped endpoint feedback after a non-retryable response${detail}.`);
+      this.log.warn(`Dropped an endpoint event after a non-retryable response${detail}.`);
     }
   }
 
@@ -346,7 +461,7 @@ export class EndpointEvents {
     this.entries = this.entries.filter(entry => entry.createdAt >= oldest);
     if (this.entries.length > MAX_EVENTS) {
       this.entries.splice(0, this.entries.length - MAX_EVENTS);
-      this.log.warn(`Dropped the oldest endpoint feedback events beyond ${MAX_EVENTS}.`);
+      this.log.warn(`Dropped the oldest endpoint events beyond ${MAX_EVENTS}.`);
     }
   }
 
