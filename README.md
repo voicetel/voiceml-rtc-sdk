@@ -388,7 +388,7 @@ without an explicit platform error matches the SDK receiver's `reject()`
 sequence. The caller gets `call.error` (`31000 UnknownError`) while ringing,
 then `disconnect`. Listen on the call for this error; it does not reach
 `device.error`. The underlying SIP error is available as `error.originalError`.
-An immediate `486` still reports `31002` on both the device and the call.
+An immediate `486` reports `31486 BusyHere`, also on the call alone.
 
 ### The decline's status
 
@@ -404,10 +404,10 @@ call.reject({ statusCode: 503 });     // 503 Service Unavailable
 
 A status is chosen once, when `reject()` is called: one made while the
 signalling connection is down keeps it. The caller maps what it receives to
-the ordinary errors: `486` and `603` to `31002 ConnectionDeclined` (except the
-`client:` rejection after ringing described above, which reports `31000`), and
-`503` to `53000 SignalingConnectionError`. Any other value throws
-`InvalidArgumentError`.
+the precise errors of the table above: `486` to `31486 BusyHere`, `603` to
+`31603 Decline` and `503` to `31480 TemporarilyUnavailable` — except the
+`client:` rejection after ringing described above, which reports `31000
+UnknownError`. Any other value throws `InvalidArgumentError`.
 
 ## 🔗 Related Projects
 
