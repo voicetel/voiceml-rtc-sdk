@@ -1,6 +1,6 @@
 {
   "name": "@voicetel/voiceml-rtc-sdk",
-  "version": "0.3.0-rc.2",
+  "version": "0.3.0",
   "description": "VoiceML RTC SDK: browser and app voice calling over WebRTC on the VoiceML platform",
   "type": "module",
   "main": "./dist/cjs/index.cjs",
