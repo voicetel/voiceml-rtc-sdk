@@ -4,6 +4,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `device.audio` has 's audio processors: `addProcessor()` and `removeProcessor()` take an `AudioProcessor` — its `createProcessedStream()` and `destroyProcessedStream()` — and run the microphone's audio through it before it is sent, or, with `isRemote`, a caller's before it is played, one of each at a time. The errors, the accessors `inputStream`, `localProcessedStream`, `remoteProcessedStream` and the deprecated `processedStream`, and the volume measurement following the processed stream are 's. A processor added while nothing is chosen acquires the default microphone at once, as difference 13 in `docs/-differences.md` explains.
+
 ### Changed
 
 - The preflight test has 's accessors: `status`, `startTime`, `endTime`, `callSid`, `latestSample` and `report`. **`testStatus`, `currentStatus` and `startedAt` of v0.3.0-rc.1 are gone.** Its `warning` event carries one object with `name`, `description` and `rtcWarning`, and its report has 's shape: what was not measured is left out and no longer `null`, `false` or zero, a relay on either side counts for `isTurnRequired`, and `networkTiming.signaling` runs from the call being placed to its answer.

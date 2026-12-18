@@ -141,6 +141,8 @@ export interface SipCallMediaConfig {
   readonly postFeedback?: (score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection, call: SipTransportCall) => Promise<void>;
   /** Whether the call marks its audio as high priority on the network ('s `dscp`, on by default). */
   readonly dscp?: () => boolean;
+  /** Runs the call's remote stream through the helper's remote processor, when one is set. */
+  readonly processRemote?: (stream: MediaStream) => Promise<MediaStream>;
 }
 
 /** A microphone that was opened for a call and is not in use yet. */
@@ -543,6 +545,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private outputIds: readonly string[] = [];
   /** The media the elements play: what an extra element is given too. */
   private remoteStream: MediaStream | undefined;
+  /** What the remote stream is played as: it, or the remote processor's version of it. */
+  private remotePlayback: MediaStream | undefined;
 
   private constructor(
     outgoing: boolean,
@@ -1750,14 +1754,52 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     el.srcObject = stream;
     this.audioElement = el;
     this.remoteStream = stream;
+    this.remotePlayback = stream;
     this.outputIds = [...deviceIds];
     //  reports the element before asking it to play.
     this.emit('audio', el);
+    // The remote processor, when one is set, takes over what is played: the
+    // element the application got stays the one in use, as 's
+    // setAudioSource swaps its stream.
+    void this.routeRemoteTo(el);
     if (this.audioElement === el && !this.hasEnded()) {
       this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
       for (const extra of deviceIds.slice(1)) {
         this.wireExtra(extra);
       }
+    }
+  }
+
+  /** Points an element at what the remote stream is played as: through the remote processor when one is set. */
+  private async routeRemoteTo(element: HTMLAudioElement): Promise<void> {
+    const remote = this.remoteStream;
+    if (!remote) {
+      return;
+    }
+    let playback: MediaStream;
+    try {
+      playback = (await this.mediaConfig.processRemote?.(remote)) ?? remote;
+    } catch {
+      // As 's: a failing processor leaves what is played as it is.
+      return;
+    }
+    if (this.hasEnded()) {
+      return;
+    }
+    this.remotePlayback = playback;
+    element.srcObject = playback;
+  }
+
+  /** The remote processor was added or removed: what is played follows it. */
+  async rerouteRemoteAudio(): Promise<void> {
+    if (this.audioElement && this.remoteStream) {
+      await this.routeRemoteTo(this.audioElement);
+    }
+    if (!this.remotePlayback) {
+      return;
+    }
+    for (const extra of this.extraOutputs.values()) {
+      extra.element.srcObject = this.remotePlayback;
     }
   }
 
@@ -1953,7 +1995,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // A speaker beyond the first gets an element of its own playing the same
   // media: how 's calls split their audio over several devices.
   private async addExtra(deviceId: string): Promise<void> {
-    const remote = this.remoteStream;
+    const remote = this.remotePlayback ?? this.remoteStream;
     if (!remote || typeof document === 'undefined' || typeof document.createElement !== 'function') {
       throw new PlaybackError('There is no media to play on another device.', null);
     }
@@ -2089,6 +2131,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.removeExtra(deviceId);
     }
     this.remoteStream = undefined;
+    this.remotePlayback = undefined;
     if (this.audioElement) {
       if (typeof this.audioElement.pause === 'function') {
         this.audioElement.pause();

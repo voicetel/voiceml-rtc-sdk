@@ -502,6 +502,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private destroyed = false;
   private readonly liveness: Liveness;
   private readonly events: EndpointEvents;
+  /**
+   * The audio helper's remote processing, set by the Device once its audio
+   * helper exists. Absent for a transport used without one, or where the
+   * browser has no media devices.
+   */
+  remoteStreamProcessor?: ((stream: MediaStream) => Promise<MediaStream>) | undefined;
   /** Why this transport closed the socket itself. */
   private socketFault: Error | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1159,7 +1165,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       },
       postFeedback: (score, issue, direction, call) => this.events.postFeedback(score, issue, direction, call, metadata),
       dscp: () => this.dscp,
+      processRemote: (stream) => this.remoteStreamProcessor?.(stream) ?? Promise.resolve(stream),
     };
+  }
+
+  /**
+   * Plays each call's remote audio through the helper's remote processor
+   * now in force, or back to the raw stream when none is: the helper calls
+   * it when a remote processor is added or removed.
+   */
+  async rerouteRemote(): Promise<void> {
+    await Promise.allSettled([...this.calls].map((call) => call.rerouteRemoteAudio()));
   }
 
   private whenConnected(send: () => void, termination?: boolean): boolean {

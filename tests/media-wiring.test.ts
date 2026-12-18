@@ -396,6 +396,57 @@ describe('device.audio', () => {
     expect(elements.map((each) => each.srcObject)).toEqual([null, null]);
   });
 
+  it('plays the caller through a remote processor, and back to the raw stream on remove', async () => {
+    interface Element {
+      paused: boolean;
+      srcObject: unknown;
+      play: () => Promise<void>;
+      pause: () => void;
+      setSinkId: (id: string) => Promise<void>;
+    }
+    const sinks: string[] = [];
+    const elements: Element[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const el: Element = {
+          paused: false,
+          srcObject: null,
+          play: async () => undefined,
+          pause: () => {
+            el.paused = true;
+          },
+          setSinkId: async (id: string) => void sinks.push(id),
+        };
+        elements.push(el);
+        return el;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device } = makeRig();
+    await flush();
+    const call = await openCall(device);
+    const raw = elements[0].srcObject;
+    expect(raw).not.toBeNull();
+
+    const processed = makeStream(makeTrack('processed')) as unknown as MediaStream;
+    const processor = {
+      createProcessedStream: vi.fn(async () => processed),
+      destroyProcessedStream: vi.fn(async () => undefined),
+    };
+    await device.audio!.addProcessor(processor, true);
+    await flush();
+    expect(processor.createProcessedStream).toHaveBeenCalledWith(raw);
+    expect(elements[0].srcObject).toBe(processed);
+
+    await device.audio!.removeProcessor(processor, true);
+    await flush();
+    expect(elements[0].srcObject).toBe(raw);
+    expect(processor.destroyProcessedStream).toHaveBeenCalledWith(processed);
+
+    call.disconnect();
+  });
+
   it('reads the devices again once a call is accepted: only then does a browser name them', async () => {
     const { device } = makeRig();
     const read = vi.mocked(navigator.mediaDevices.enumerateDevices);

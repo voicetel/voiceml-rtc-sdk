@@ -16,6 +16,7 @@ import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import { AudioHelper } from './media/audio-helper.js';
+import type { AudioSink } from './media/audio-helper.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
@@ -796,23 +797,30 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return null;
     }
 
-    return new AudioHelper(
-      devices,
-      {
-        useInput: (constraints) => transport.useInput!(constraints),
-        useOutput: async (deviceIds) => {
-          await playOn(transport, deviceIds);
-          this.sounds.useSpeakers(deviceIds);
-        },
-        useRingtoneDevices: (deviceIds) => this.sounds.useRingtoneDevices(deviceIds),
-        useInputStream: transport.useInputStream
-          ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
-          : undefined,
-        clearInput: transport.clearInput ? (constraints) => transport.clearInput!(constraints) : undefined,
-        busy: () => this.isBusy,
+    const helper = new AudioHelper(devices, this.audioSink(transport), (message) => this.log.warn(message));
+    // The calls learn the helper's remote processing through the transport.
+    if (transport instanceof SipTransport) {
+      transport.remoteStreamProcessor = (stream) => helper.processRemoteStream(stream);
+    }
+    return helper;
+  }
+
+  /** What the audio helper asks of the transport, in the Device's wiring. */
+  private audioSink(transport: Transport): AudioSink {
+    return {
+      useInput: (constraints) => transport.useInput!(constraints),
+      useOutput: async (deviceIds) => {
+        await playOn(transport, deviceIds);
+        this.sounds.useSpeakers(deviceIds);
       },
-      (message) => this.log.warn(message),
-    );
+      useRingtoneDevices: (deviceIds) => this.sounds.useRingtoneDevices(deviceIds),
+      useInputStream: transport.useInputStream
+        ? (acquisition, constraints) => transport.useInputStream!(acquisition, constraints)
+        : undefined,
+      clearInput: transport.clearInput ? (constraints) => transport.clearInput!(constraints) : undefined,
+      busy: () => this.isBusy,
+      rerouteRemote: transport.rerouteRemote ? () => transport.rerouteRemote!() : undefined,
+    };
   }
 
   private throwIfDestroyed(): void {

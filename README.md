@@ -340,7 +340,6 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 | `Device` options | `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `Device` members | `edge`, `home` | |
 | `Call` members | `outboundConnectionId` | |
-| `device.audio` | `addProcessor()`, `localProcessedStream`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
 
 ### Sounds
 
