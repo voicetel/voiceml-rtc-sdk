@@ -68,7 +68,7 @@ const MEDIA_BACKOFF = { min: 1, factor: 1.1, jitter: 0.5, max: 30_000 } as const
  * `LowBytes` trigger, which is what turns a disconnected ICE connectivity
  * into an ICE restart.
  */
-const LOW_BYTES_WARNINGS = ['network-quality-low-bytes-received', 'network-quality-low-bytes-sent'];
+const LOW_BYTES_WARNINGS = ['low-bytes-received', 'low-bytes-sent'];
 
 /**
  * 's retry delay (its backoff.ts): `min * factor^attempts`, moved by

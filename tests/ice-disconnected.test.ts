@@ -76,7 +76,7 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     const { call, pc, warnings, cleared, restarts } = await open(false);
     // Past the monitor's warm-up, with the byte counters moving.
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(warnings).not.toContain('network-quality-low-bytes-received');
+    expect(warnings).not.toContain('low-bytes-received');
 
     pc.setIceConnectionState('disconnected');
     //  emits `reconnecting` only when a restart actually begins:
@@ -99,7 +99,7 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     const { call, pc, warnings, restarts } = await open(true);
     // The flat byte counters raise the warning once the warm-up has passed.
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(warnings).toContain('network-quality-low-bytes-received');
+    expect(warnings).toContain('low-bytes-received');
 
     pc.setIceConnectionState('disconnected');
     expect(call.status()).toBe('reconnecting');
