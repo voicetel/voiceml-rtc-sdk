@@ -38,7 +38,7 @@
     "posttest": "node scripts/voice-parity.mjs --if-configured",
     "test:voice": "node scripts/voice-parity.mjs",
     "test:rtc": "npm run build:esm && node --test scripts/rtc-parity/compare.test.mjs scripts/rtc-parity/offline.test.mjs && node scripts/rtc-parity/run.mjs",
-    "test:scripts": "npm run build:esm && node --test scripts/*.test.mjs scripts/rtc-parity/*.test.mjs scripts/device-run/*.test.mjs",
+    "test:scripts": "npm run build:esm && node --test scripts/*.test.mjs scripts/rtc-parity/*.test.mjs scripts/device-run/*.test.mjs scripts/platform-test/drivers/*.test.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",

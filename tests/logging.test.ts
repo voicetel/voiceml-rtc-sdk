@@ -36,6 +36,9 @@ const logged = (...patterns: RegExp[]): void => {
 };
 
 beforeEach(() => {
+  // Every test starts from the documented default shared level, whatever an
+  // earlier test left behind.
+  Logger.setLevel('error');
   lines = [];
   for (const method of ['debug', 'log', 'warn', 'error'] as const) {
     vi.spyOn(console, method).mockImplementation((line: string) => {
@@ -45,7 +48,16 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  devices.splice(0).forEach((device) => device.destroy());
+  for (const device of devices.splice(0)) {
+    // A device given its own trace/debug level keeps it after the test, and
+    // a sip.js non-INVITE transaction's teardown log fires later, from its
+    // own timer, whenever the next test is running. Silencing the device
+    // first reaches the sip.js logger through the shared threshold, so the
+    // late lines never reach a later test's console capture. A device the
+    // test itself destroyed is left alone: its state no longer allows it.
+    if (device.state !== 'destroyed') device.updateOptions({ logLevel: 'silent' });
+    device.destroy();
+  }
   Logger.setLevel('error');
   await settled();
   vi.useRealTimers();
@@ -227,6 +239,24 @@ describe('what a device logs', () => {
     await settled();
 
     expect(lines).toEqual([]);
+  });
+
+  it('leaks nothing from a device silenced before its teardown', async () => {
+    // A device given its own level keeps it after the test ends, while a
+    // sip.js transaction's teardown log fires later, from its own timer,
+    // into whatever test is running then. The afterEach silences devices
+    // before destroying them; this test pins that: after a trace-level
+    // device is silenced and destroyed, no sip.js line may reach a fresh
+    // capture, however long the teardown takes to fire.
+    const { device } = makeRig('trace');
+    await device.register();
+    await settled();
+    device.updateOptions({ logLevel: 'silent' });
+    device.destroy();
+    lines = [];
+    for (let n = 0; n < 50; n += 1) await settled();
+
+    expect(lines.filter((line) => line.includes('sip.transaction'))).toEqual([]);
   });
 
   it('has sip.js\'s own log at trace, and never a credential at any level', async () => {
