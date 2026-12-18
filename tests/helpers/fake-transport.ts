@@ -151,6 +151,8 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
   destroyed = false;
   registerError: unknown;
   unregisterError: unknown;
+  // Set by the tests: updateToken() throws, as when the token cannot be read.
+  tokenUpdateError: unknown;
   // Set by the tests: the registration completes without the transport
   // announcing it, which the transport is not to do.
   silentRegistration = false;
@@ -160,6 +162,10 @@ export class FakeTransport extends Emitter<TransportEvents> implements Transport
   private gate: Promise<void> | undefined;
 
   updateToken(token: string): void {
+    if (this.tokenUpdateError !== undefined) {
+      throw this.tokenUpdateError;
+    }
+
     this.token = token;
   }
 
