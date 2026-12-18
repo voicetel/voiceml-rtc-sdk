@@ -45,6 +45,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   devices.splice(0).forEach((device) => device.destroy());
+  Logger.setLevel('error');
   await settled();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -62,6 +63,61 @@ describe('Logger', () => {
     other.error('four');
 
     expect(lines).toEqual(['debug [SipTransport] two', 'debug [SipTransport] three']);
+  });
+});
+
+describe('the shared Logger of the package root', () => {
+  it('logs through the console at the level it is given, by name or by number', () => {
+    Logger.setLevel('debug');
+    expect(Logger.getLevel()).toBe(1);
+    Logger.trace('hidden');
+    Logger.debug('shown');
+    Logger.info('noted');
+    expect(lines).toEqual(['debug [VoiceML] shown', 'log [VoiceML] noted']);
+
+    Logger.setLevel(4);
+    expect(Logger.getLevel()).toBe(4);
+    Logger.warn('quiet');
+    Logger.error('loud');
+    expect(lines).toEqual(['debug [VoiceML] shown', 'log [VoiceML] noted', 'error [VoiceML] loud']);
+  });
+
+  it('redacts what it logs', () => {
+    Logger.setDefaultLevel('error');
+    Logger.error(`refused ${TOKEN}.`);
+    expect(lines).toEqual(['error [VoiceML] refused [redacted].']);
+  });
+
+  it('carries a device that is given no level of its own', async () => {
+    const { device } = makeRig();
+
+    // A change of the shared level reaches a device that is already there.
+    Logger.setLevel('debug');
+    await device.register();
+    logged(/debug .*REGISTER sent/, /debug .*Registered/);
+
+    // An explicit level takes the device out of the following, and the
+    // shared level stays where it was.
+    device.updateOptions({ logLevel: 'silent' });
+    expect(Logger.getLevel()).toBe(1);
+    lines = [];
+    await device.unregister();
+    expect(lines).toEqual([]);
+  });
+
+  it('leaves a device of its own level alone', async () => {
+    Logger.setLevel('silent');
+    const { device } = makeRig('debug');
+    await device.register();
+    logged(/debug .*Registered/);
+  });
+
+  it('names the levels as loglevel numbers them, and enables or disables all', () => {
+    expect(Logger.levels).toEqual({ TRACE: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4, SILENT: 5 });
+    Logger.enableAll();
+    expect(Logger.getLevel()).toBe(0);
+    Logger.disableAll();
+    expect(Logger.getLevel()).toBe(5);
   });
 });
 

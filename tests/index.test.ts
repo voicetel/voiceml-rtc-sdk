@@ -73,6 +73,7 @@ describe('the public API surface', () => {
         'InvalidArgumentError',
         'InvalidStateError',
         'isVoiceMLError',
+        'Logger',
         'NotSupportedError',
         'parseLogLevel',
         'PreflightCallQuality',

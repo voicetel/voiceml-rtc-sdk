@@ -58,8 +58,9 @@ export class Logger {
   constructor(
     private readonly name: string,
     level: LogLevelName,
+    shared?: { threshold: number },
   ) {
-    this.shared = { threshold: LEVELS.indexOf(level) };
+    this.shared = shared ?? { threshold: LEVELS.indexOf(level) };
   }
 
   setLevel(level: LogLevelName): void {
@@ -101,4 +102,100 @@ export class Logger {
 
     console[method](`[${this.name}] ${redact(message)}`);
   }
+
+  // The static side of this class is the SDK's shared logger, the place the
+  // root `Logger` export of 's package is: an application sets the
+  // level of the whole SDK through it, and logs under the [VoiceML] prefix.
+  // Every Device that was given no logLevel of its own follows this level.
+
+  /** The level names, numbered as loglevel numbers them. */
+  static get levels(): Readonly<Record<'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'SILENT', number>> {
+    return Object.freeze({ TRACE: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4, SILENT: 5 });
+  }
+
+  static trace(message: string): void {
+    root().logger.trace(message);
+  }
+
+  static debug(message: string): void {
+    root().logger.debug(message);
+  }
+
+  static info(message: string): void {
+    root().logger.info(message);
+  }
+
+  static warn(message: string): void {
+    root().logger.warn(message);
+  }
+
+  static error(message: string): void {
+    root().logger.error(message);
+  }
+
+  /** Sets the shared level, by name or by number. Not persisted. */
+  static setLevel(level: LogLevel): void {
+    setRootLevel(level);
+  }
+
+  /** The same as `setLevel`: there is no persistence to be the default of. */
+  static setDefaultLevel(level: LogLevel): void {
+    setRootLevel(level);
+  }
+
+  /** Logs everything: the shared level becomes `trace`. */
+  static enableAll(): void {
+    setRootLevel('trace');
+  }
+
+  /** Logs nothing: the shared level becomes `silent`. */
+  static disableAll(): void {
+    setRootLevel('silent');
+  }
+
+  /** The shared level, as the number loglevel would give. */
+  static getLevel(): LogLevelNumber {
+    return root().shared.threshold as LogLevelNumber;
+  }
+}
+
+// The shared root: the level the static side of the exported Logger sets,
+// and the log a Device follows while it has no level of its own. It is made
+// on first use, so that loading this module only defines things.
+let rootState: { shared: { threshold: number }; logger: Logger } | undefined;
+
+function root(): { shared: { threshold: number }; logger: Logger } {
+  if (rootState === undefined) {
+    const shared = { threshold: LEVELS.indexOf('error') };
+    rootState = { shared, logger: new Logger('VoiceML', 'error', shared) };
+  }
+  return rootState;
+}
+
+// The logs that follow the shared level: the Devices that were given no
+// logLevel of their own, until they are given one or are destroyed.
+const followers = new Set<Logger>();
+
+function rootLevelName(): LogLevelName {
+  return LEVELS[root().shared.threshold];
+}
+
+function setRootLevel(level: LogLevel): void {
+  const name = parseLogLevel(level);
+  root().shared.threshold = LEVELS.indexOf(name);
+  for (const log of followers) {
+    log.setLevel(name);
+  }
+}
+
+/** A log at the level of the shared Logger, following it until detached. */
+export function followingLogger(name: string): Logger {
+  const log = new Logger(name, rootLevelName());
+  followers.add(log);
+  return log;
+}
+
+/** Takes a log out of the shared Logger's following: its level is its own. */
+export function detachLogger(log: Logger): void {
+  followers.delete(log);
 }
