@@ -152,7 +152,7 @@ describe('register() after the socket dropped', () => {
     vi.useFakeTimers();
     const { device, registrar, errors } = makeRig();
     registrar.script.connectError = new Error('network unreachable');
-    const registering = expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
+    const registering = expect(device.register()).rejects.toMatchObject({ code: ErrorCode.TemporarilyUnavailable });
     await vi.advanceTimersByTimeAsync(300);
     errors.length = 0;
 
@@ -162,7 +162,7 @@ describe('register() after the socket dropped', () => {
     await registering;
 
     expect(device.state).toBe('unregistered');
-    expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionError]);
+    expect(errors.map((error) => error.code)).toEqual([ErrorCode.TemporarilyUnavailable]);
   });
 });
 
