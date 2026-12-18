@@ -192,15 +192,32 @@ export interface FakeMediaTrack {
   enabled: boolean;
 }
 
+/** A sender whose parameters the `dscp` marking can be observed on. */
+export class FakeRtpSender {
+  parameters: { priority?: string | undefined; encodings: Array<{ priority?: string | undefined; networkPriority?: string | undefined }> } = { encodings: [{}] };
+  setParametersCalls = 0;
+
+  constructor(readonly track: FakeMediaTrack | null) {}
+
+  getParameters(): typeof this.parameters {
+    return this.parameters;
+  }
+
+  setParameters(parameters: typeof this.parameters): void {
+    this.parameters = parameters;
+    this.setParametersCalls += 1;
+  }
+}
+
 export class FakePeerConnection {
   iceConnectionState: RTCIceConnectionState = 'new';
   connectionState: RTCPeerConnectionState = 'new';
   iceGatheringState: RTCIceGatheringState = 'new';
   private readonly listeners = new Map<string, Set<() => void>>();
-  private readonly senders: Array<{ track: FakeMediaTrack | null }>;
+  private readonly senders: FakeRtpSender[];
 
   constructor(audioTrack: FakeMediaTrack) {
-    this.senders = [{ track: audioTrack }];
+    this.senders = [new FakeRtpSender(audioTrack)];
   }
 
   addEventListener(event: string, listener: () => void): void {
@@ -216,7 +233,7 @@ export class FakePeerConnection {
     this.listeners.get(event)?.delete(listener);
   }
 
-  getSenders(): Array<{ track: FakeMediaTrack | null }> {
+  getSenders(): FakeRtpSender[] {
     return this.senders;
   }
 

@@ -139,6 +139,8 @@ export interface SipCallMediaConfig {
   readonly discoverEvents?: (url: string) => void;
   /** Publishes feedback with this call's metadata. */
   readonly postFeedback?: (score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection, call: SipTransportCall) => Promise<void>;
+  /** Whether the call marks its audio as high priority on the network ('s `dscp`, on by default). */
+  readonly dscp?: () => boolean;
 }
 
 /** A microphone that was opened for a call and is not in use yet. */
@@ -310,6 +312,50 @@ function sentAudio(sdh: MediaCapableSdh | undefined): MediaStreamTrack[] {
   const captured = sdh?.localMediaStream?.getAudioTracks?.() ?? [];
   const senders = sdh?.peerConnection?.getSenders?.() ?? [];
   return [...captured, ...senders.flatMap(({ track }) => (track?.kind === 'audio' ? [track] : []))];
+}
+
+/** The sender's parameters, with the transaction-level `priority` Chrome has and the DOM types lack. */
+type PrioritySendParameters = RTCRtpSendParameters & { priority?: RTCPriorityType | undefined };
+
+/**
+ * Marks the audio a call sends as high priority, 's `dscp` marking:
+ * `priority` high on the sender's parameters and on every encoding of them,
+ * which is how Chrome turns it into the DSCP marking of the media packets.
+ */
+function markDscpPriority(sdh: MediaCapableSdh | undefined): void {
+  for (const sender of sdh?.peerConnection?.getSenders?.() ?? []) {
+    markSenderPriority(sender);
+  }
+}
+
+/** Raises the priority of one sender's parameters, where they can be had. */
+function markSenderPriority(sender: RTCRtpSender): void {
+  const params = markableParams(sender);
+  if (!params) {
+    return;
+  }
+  params.priority = 'high';
+  for (const encoding of params.encodings ?? []) {
+    encoding.priority = 'high';
+    encoding.networkPriority = 'high';
+  }
+  void Promise.resolve(sender.setParameters(params)).catch(() => undefined);
+}
+
+/**
+ * The parameters of an audio sender that can be marked, or undefined: a
+ * sender of anything else, one without the parameters API — left alone, as
+ * 's is — or one whose parameters have nothing to raise.
+ */
+function markableParams(sender: RTCRtpSender): PrioritySendParameters | undefined {
+  if (sender.track?.kind !== 'audio') {
+    return undefined;
+  }
+  if (typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+    return undefined;
+  }
+  const params = sender.getParameters() as PrioritySendParameters;
+  return params.priority || params.encodings?.length ? params : undefined;
 }
 
 function extractCallerInfo(invitation: Invitation): CallerInfo | null {
@@ -1614,6 +1660,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (stateName === SIP_STATE.Established) {
         this.wireMediaHandlers();
         this.applyMuteToTracks();
+        if (this.mediaConfig.dscp?.() ?? true) {
+          markDscpPriority(session.sessionDescriptionHandler as MediaCapableSdh | undefined);
+        }
         // Outgoing Inviter emits 'open' from requestDelegate.onAccept so
         // 200 OK headers (CallSid, AccountSid) and negotiated codec are
         // populated before Call raises 'accept'.

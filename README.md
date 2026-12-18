@@ -178,6 +178,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. G.729 is listed where WebRTC offers it, never injected |
 | `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |
 | `maxAverageBitrate` | none | The average bitrate of Opus to ask the other side for at most, in bits a second: `6000` to `510000`, and any other value is ignored |
+| `dscp` | `true` | Marks the audio of calls as high priority on the network, 's option of the same name: the DSCP marking of the media packets, in the browsers that do it. `updateOptions({ dscp })` changes it for the calls from now on |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `100` / `20000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Makes each reconnect delay up to 40 percent longer or shorter |
@@ -314,7 +315,7 @@ The comparison below is with the type declarations of `the reference SDK` 2.19.1
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - `new Device(token)`, with nothing else to configure.
 - The methods and accessors of both, except for those in the next two tables.
-- The `allowIncomingWhileBusy`, `closeProtection`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
+- The `allowIncomingWhileBusy`, `closeProtection`, `dscp`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
 
 ### What differs
@@ -336,7 +337,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `dscp`, `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
+| `Device` options | `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
 | `Device` members | `edge`, `home` | |
 | `Call` members | `outboundConnectionId` | |
 | `device.audio` | `addProcessor()`, `localProcessedStream`, `processedStream`, `remoteProcessedStream`, `removeProcessor()` | `volume` on the call and `inputVolume` on `device.audio` for levels |
@@ -372,7 +373,7 @@ const device = new Device(token, { codecPreferences: ['pcmu', 'opus'] });
 ```
 
 Both `codecPreferences` and `maxAverageBitrate` are also options of the
-`Device` itself, as in 's SDK.
+`Device` itself, as in 's SDK, and so is `dscp`.
 
 This is the order in which this device lists its codecs, and the others the
 browser has follow. It does not decide the codec of the call: the side that
