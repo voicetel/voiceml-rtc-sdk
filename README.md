@@ -156,7 +156,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 | Member | Kind | Summary |
 | --- | --- | --- |
-| `accept({ rtcConfiguration, rtcConstraints }?)` / `reject({ statusCode }?)` / `ignore()` | method | Answer, decline, or silently ignore a `pending` incoming call. A bare `reject()` sends `486`; `statusCode` chooses `486`, `603` or `503` |
+| `accept({ rtcConfiguration, rtcConstraints }?)` / `reject({ statusCode }?)` / `ignore()` | method | Answer, decline, or silently ignore a `pending` incoming call. A bare `reject()` sends `600` (Busy Everywhere); `statusCode` chooses `486`, `603` or `503` |
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
@@ -383,21 +383,27 @@ the other side must then support one of them. Check `call.codec` after
 
 ### A rejected `client:` call
 
-For a `client:` destination, `180 Ringing` or `183 Session Progress` followed by `486 Busy Here`
-without an explicit platform error matches the SDK receiver's `reject()`
+For a `client:` destination, `180 Ringing` or `183 Session Progress` followed by `600 Busy Everywhere`
+(or `486 Busy Here`, when the receiver chose `statusCode: 486`) without an explicit platform error matches
+the SDK receiver's `reject()`
 sequence. The caller gets `call.error` (`31000 UnknownError`) while ringing,
 then `disconnect`. Listen on the call for this error; it does not reach
 `device.error`. The underlying SIP error is available as `error.originalError`.
-An immediate `486` reports `31486 BusyHere`, also on the call alone.
+An immediate `486` reports `31486 BusyHere`, and an immediate `600` reports
+`31002 ConnectionDeclined`, each also on the call alone.
 
 ### The decline's status
 
-A bare `reject()` answers `486 Busy Here`, as 's does. The optional
-`statusCode` — a VoiceML addition — lets an application say why it declined,
-so that whatever answers on the far side can tell the three apart:
+A bare `reject()` answers `600 Busy Everywhere`, as 's platform does
+when a client declines. A `6xx` is relayed to the caller at once; a `4xx`
+waits for every branch of a forked call to finish, which can leave the caller
+ringing for tens of seconds. The optional `statusCode` — a VoiceML addition —
+lets an application say why it declined, so that whatever answers on the far
+side can tell the three apart:
 
 ```ts
-call.reject();                        // 486 Busy Here
+call.reject();                        // 600 Busy Everywhere
+call.reject({ statusCode: 486 });     // 486 Busy Here (held while the fork ends)
 call.reject({ statusCode: 603 });     // 603 Decline
 call.reject({ statusCode: 503 });     // 503 Service Unavailable
 ```

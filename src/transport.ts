@@ -262,7 +262,8 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
 
   /**
    * Declines an incoming call, and tells the caller. A bare call answers
-   * 486 Busy Here; the optional statusCode chooses 603 or 503.
+   * 600 Busy Everywhere, which the platform relays at once; the optional
+   * statusCode chooses 486, 603 or 503.
    */
   reject(options?: RejectOptions): void;
 

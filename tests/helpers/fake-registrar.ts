@@ -880,13 +880,13 @@ export class FakeRegistrar {
     }
   }
 
-  rejectRingingCall(errorCode?: number): void {
+  rejectRingingCall(errorCode?: number, status: number = 486, reason = 'Busy Here'): void {
     const dialog = this.lastOutgoingDialog;
     const invite = [...this.received].reverse().find((m) =>
       !m.isResponse && m.method === 'INVITE' && headerOf(m, 'call-id') === dialog?.callId);
     if (!dialog || !invite) throw new Error('No outgoing INVITE');
     const extra = errorCode === undefined ? [] : [`X-Twilio-Error: ${errorCode}`];
-    this.reply(invite, 486, 'Busy Here', extra, '', dialog.toTag);
+    this.reply(invite, status, reason, extra, '', dialog.toTag);
   }
 
   private handleCancel(msg: ParsedSipMessage): void {

@@ -242,10 +242,10 @@ describe('a call ended while signalling is down', () => {
     await tick();
 
     call.reject();
-    expect(registrar.received.some((message) => message.statusCode === 486)).toBe(false);
+    expect(registrar.received.some((message) => message.statusCode === 600)).toBe(false);
     await tick(1_000);
 
-    expect(registrar.received.filter((message) => message.statusCode === 486)).toHaveLength(1);
+    expect(registrar.received.filter((message) => message.statusCode === 600)).toHaveLength(1);
   });
 
   it('has its chosen refusal status sent with it', async () => {
@@ -259,7 +259,7 @@ describe('a call ended while signalling is down', () => {
     await tick(1_000);
 
     expect(registrar.received.filter((message) => message.statusCode === 603)).toHaveLength(1);
-    expect(registrar.received.some((message) => message.statusCode === 486)).toBe(false);
+    expect(registrar.received.some((message) => message.statusCode === 600)).toBe(false);
   });
 
   it('sends its BYE before the call placed next', async () => {
