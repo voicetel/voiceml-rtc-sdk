@@ -2,13 +2,13 @@
 
 The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a  Voice SDK–compatible `Device` and `Call` API.
 
-![Version](https://img.shields.io/badge/version-0.3.0--rc.2-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Node](https://img.shields.io/badge/node-%E2%89%A520.19-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![CI](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml)
 ![Typed](https://img.shields.io/badge/typed-strict-blue)
 
-> **Status:** `0.3.0-rc.2` is a release candidate, not broad GA, and is not yet published to npm. Install from this repository while the remaining platform and live-acceptance milestones are completed. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+> **Status:** `0.3.0` is released: calls, messages, push wake and call quality, with the live platform acceptance matrix green. It is not yet published to npm; install from this repository. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## 📚 Table of Contents
 
