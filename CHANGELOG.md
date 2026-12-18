@@ -2,6 +2,12 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- A bare `call.reject()` answers `600 Busy Everywhere` instead of `486 Busy Here`. The platform relays a `6xx` at once — a caller is told of the decline immediately, even while another registration of the same identity still has the call ringing — where a `486` is held until every branch of the forked call has finished. The explicit `statusCode` options (`486`, `603`, `503`) are unchanged; an explicit `486` keeps the fork wait. The caller side still reports a `client:` rejection after ringing on the call alone (`31000 UnknownError`), with the SIP error on `originalError`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

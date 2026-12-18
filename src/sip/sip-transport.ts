@@ -455,7 +455,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly retiring = new Set<UserAgent>();
   /** Ends each agent that is being retired, ahead of its time. */
   private readonly retirements = new Set<() => void>();
-  /** The dialog terminations (BYE/CANCEL/486) a retiring user agent still owes, per agent. */
+  /** The dialog terminations (BYE/CANCEL/refusal) a retiring user agent still owes, per agent. */
   private readonly retiringTerminations = new Map<UserAgent, Array<{ send: () => void; until: number }>>();
   private sip: SipModule | undefined;
   private userAgent: UserAgent | undefined;
@@ -834,7 +834,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.contact = undefined;
     this.socketGeneration += 1;
     this.startPromise = undefined;
-    // Keep the queued dialog terminations (BYE/CANCEL/486) so the old
+    // Keep the queued dialog terminations (BYE/CANCEL/refusal) so the old
     // identity's dialogs are ended; they are owed by the agent being given
     // up. Drop the rest, which belong to the connection being replaced.
     const terminations = this.unsent.filter((entry) => entry.termination);

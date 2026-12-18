@@ -436,7 +436,7 @@ describe('Device state machine on the wire', () => {
       await flush(200);
 
       expect(pending.status()).toBe('closed');
-      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 600)).toBe(true);
       expect(device.state).toBe('destroyed');
     });
   });
@@ -634,7 +634,7 @@ describe('Call state machine on the wire', () => {
       expect(events).toEqual(['disconnect', `error:${ErrorCode.MicrophonePermissionDenied}`]);
     });
 
-    it('reject(): closed with reject, and the caller is told with 486', async () => {
+    it('reject(): closed with reject, and the caller is told with 600', async () => {
       const { device, registrar } = track(makeRig());
       await device.register();
       const call = await pendingIncoming(device, registrar);
@@ -645,13 +645,14 @@ describe('Call state machine on the wire', () => {
 
       expect(call.status()).toBe('closed');
       expect(events).toEqual(['reject']);
-      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 600 && m.reasonPhrase === 'Busy Everywhere')).toBe(true);
     });
 
     it.each([
+      [486, 'Busy Here'],
       [603, 'Decline'],
       [503, 'Service Unavailable'],
-    ] as const)('reject({ statusCode: %s }): the caller is told with %s, and not with 486', async (statusCode, reasonPhrase) => {
+    ] as const)('reject({ statusCode: %s }): the caller is told with %s, and not with 600', async (statusCode, reasonPhrase) => {
       const { device, registrar } = track(makeRig());
       await device.register();
       const call = await pendingIncoming(device, registrar);
@@ -663,7 +664,7 @@ describe('Call state machine on the wire', () => {
       expect(call.status()).toBe('closed');
       expect(events).toEqual(['reject']);
       expect(registrar.received.some((m) => m.isResponse && m.statusCode === statusCode && m.reasonPhrase === reasonPhrase)).toBe(true);
-      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(false);
+      expect(registrar.received.some((m) => m.isResponse && m.statusCode === 600)).toBe(false);
     });
 
     it('ignore(): closed, no event, and the caller keeps ringing', async () => {

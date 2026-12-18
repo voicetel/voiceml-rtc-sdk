@@ -160,8 +160,9 @@ export type RejectStatusCode = 486 | 603 | 503;
 
 /**
  * What `call.reject()` takes, a VoiceML addition: the SIP response the
- * decline is answered with. A bare `reject()` answers 486 Busy Here, as
- * 's does.
+ * decline is answered with. A bare `reject()` answers 600 Busy Everywhere,
+ * which 's platform also reports when a client declines; the explicit
+ * `statusCode` lets the application pick the 4xx it wants.
  */
 export interface RejectOptions {
   /**
