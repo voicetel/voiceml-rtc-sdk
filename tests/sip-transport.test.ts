@@ -595,6 +595,37 @@ describe('SipTransport outgoing calls', () => {
     expect(cause).toMatchObject({ code: 31486, message: expect.stringContaining('SIP 486') });
   });
 
+  it('reports a client rejection of 600 Busy Everywhere on the call alone before disconnect', async () => {
+    const { device, registrar } = track(makeRig());
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    let cause: unknown;
+    const events: string[] = [];
+    device.on('error', () => events.push('device.error'));
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    call.on('ringing', () => events.push('ringing'));
+    call.on('error', (error) => {
+      events.push(`${error.name}:${error.code}:${call.status()}`);
+      cause = error.originalError;
+    });
+    call.on('disconnect', () => events.push(`disconnect:${call.status()}`));
+    await flushMicrotasks();
+    registrar.rejectRingingCall(undefined, 600, 'Busy Everywhere');
+    await flushMicrotasks();
+    expect(events).toEqual(['ringing', 'UnknownError:31000:ringing', 'disconnect:closed']);
+    expect(cause).toMatchObject({ code: 31002, message: expect.stringContaining('SIP 600') });
+  });
+
+  it('reports an immediate 600 Busy Everywhere on the call alone as ConnectionDeclined', async () => {
+    const { device, registrar } = track(makeRig());
+    registrar.script.inviteBehavior = { mode: 'reject', status: 600, reason: 'Busy Everywhere' };
+    const events: string[] = [];
+    device.on('error', (error) => events.push(`device:${error.code}`));
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    call.on('error', (error) => events.push(`call:${error.code}`));
+    await flushMicrotasks();
+    expect(events).toEqual(['call:31002']);
+  });
+
   it.each([
     ['client:bob', false, undefined, 31486],
     ['client:bob', true, 31005, 31005],
@@ -741,7 +772,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
     expect(registrar.sdhs[0].localDescriptions.length).toBe(2);
   });
 
-  it('rejects an incoming call with SIP 486', async () => {
+  it('rejects an incoming call with SIP 600', async () => {
     const { device, registrar } = track(makeRig());
     await device.register();
 
@@ -763,7 +794,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
 
     expect(rejected).toBe(true);
     expect(incomingCall!.status()).toBe('closed');
-    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 486)).toBe(true);
+    expect(registrar.received.some((m) => m.isResponse && m.statusCode === 600 && m.reasonPhrase === 'Busy Everywhere')).toBe(true);
   });
 
   it('ignores an incoming call locally without sending any final SIP rejection', async () => {

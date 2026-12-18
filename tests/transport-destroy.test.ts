@@ -98,7 +98,7 @@ describe('destroy() with a call up', () => {
 
     transport.destroy();
 
-    expect(answered(486)).toBe(1);
+    expect(answered(600)).toBe(1);
   });
 
   it('says nothing to one that was ignored', async () => {

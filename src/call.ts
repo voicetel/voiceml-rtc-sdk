@@ -228,10 +228,12 @@ export class Call extends PublicEmitter<CallEvents> {
    * Declines an incoming call, and tells the caller. `reject` is raised.
    * Nothing happens unless the call is pending.
    *
-   * As in 's SDK, a bare `reject()` answers 486 Busy Here. The optional
-   * `statusCode` — a VoiceML addition — lets the application say why it
-   * declined: 486 when it is busy, 603 when it declines, 503 when it cannot
-   * take the call. Any other value throws `InvalidArgumentError`.
+   * A bare `reject()` answers 600 Busy Everywhere, which the platform relays
+   * to the caller at once; a 4xx is held until every branch of a forked call
+   * has finished. The optional `statusCode` — a VoiceML addition — lets the
+   * application say why it declined: 486 when it is busy, 603 when it
+   * declines, 503 when it cannot take the call. Any other value throws
+   * `InvalidArgumentError`.
    */
   reject(options?: RejectOptions): void {
     const statusCode = options?.statusCode;

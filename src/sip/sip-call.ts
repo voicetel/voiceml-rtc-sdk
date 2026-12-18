@@ -41,12 +41,16 @@ const SIP_STATE = {
 const METRICS_BATCH_SIZE = 10;
 
 /**
- * The SIP response a decline is answered with, by status: 486 when the
- * client is busy, 603 when it declines, 503 when the application cannot take
- * the call. The status is chosen by the application; the phrase is fixed.
+ * The SIP response a decline is answered with, by status. A bare `reject()`
+ * answers 600 Busy Everywhere, which the platform relays at once even while
+ * other branches of a forked call are still ringing; a 4xx waits for every
+ * branch to finish. The application may choose one instead: 486 when the
+ * client is busy, 603 when it declines, 503 when it cannot take the call.
+ * The status is chosen by the application; the phrase is fixed.
  */
 const REJECT_RESPONSES = {
   486: { statusCode: 486, reasonPhrase: 'Busy Here' },
+  600: { statusCode: 600, reasonPhrase: 'Busy Everywhere' },
   603: { statusCode: 603, reasonPhrase: 'Decline' },
   503: { statusCode: 503, reasonPhrase: 'Service Unavailable' },
 } as const;
@@ -475,8 +479,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private muted = false;
   private locallyEnded = false;
   private ignored = false;
-  /** The SIP response a decline is answered with: 486 unless the application chose another. */
-  private rejectStatus: 486 | 603 | 503 = 486;
+  /** The SIP response a decline is answered with: 600 unless the application chose another. */
+  private rejectStatus: 486 | 603 | 503 | 600 = 600;
   private closedEmitted = false;
   private setupPending = false;
   /** Events an early INVITE answer produced before Device could expose its Call. */
@@ -826,9 +830,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             const status = response.message.statusCode ?? 500;
             const code = readHeader(response.message, 'X-Twilio-Error');
             const err = mapSipResponseError(status, response.message.reasonPhrase, code);
-            // reject() sends 486 after ringing. An immediate busy response or
-            // an explicit platform error is a signalling failure instead.
-            const declined = this.clientTarget && rang && status === 486 && !code;
+            // reject() sends 600 (or the 4xx the application chose) after
+            // ringing. An immediate busy response or an explicit platform
+            // error is a signalling failure instead.
+            const declined = this.clientTarget && rang && (status === 486 || status === 600) && !code;
             this.pendingEnd = { cause: 'hangup', error: declined ? new ClientRejectionError(err) : err };
             this.emitClosed(this.pendingEnd);
           },
@@ -1404,7 +1409,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   reject(options?: RejectOptions): void {
-    this.rejectStatus = options?.statusCode ?? 486;
+    this.rejectStatus = options?.statusCode ?? 600;
     this.locallyEnded = true;
     this.cleanupMediaHandlers();
     if (!this.session || this.outgoing) {
@@ -1468,7 +1473,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // sent, and the far side would hold the call until its media timed out.
   // Here the call ends at once either way, its microphone included.
   private endSession(session: Session): void {
-    // A dialog termination (BYE/CANCEL/486) must survive an identity change:
+    // A dialog termination (BYE/CANCEL/refusal) must survive an identity change:
     // it ends a dialog of the identity that placed it, so it is queued with a
     // termination flag the transport keeps when the user agent is replaced.
     const sent = this.whenConnected(() => {
