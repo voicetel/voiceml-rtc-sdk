@@ -143,6 +143,14 @@ export interface Transport extends Emitter<TransportEvents> {
   clearInput?(constraints: MediaTrackConstraints): Promise<void>;
 
   /**
+   * Plays each call's remote audio through the audio helper's remote
+   * processor now in force, or back to the raw stream when none is. The
+   * helper calls it when a remote processor is added or removed; it is not
+   * an application API, as 's observer events are not.
+   */
+  rerouteRemote?(): Promise<void>;
+
+  /**
    * Plays on this device from now on, calls in progress included. An empty
    * string is the browser's default.
    */

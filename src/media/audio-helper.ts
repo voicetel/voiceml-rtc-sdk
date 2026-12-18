@@ -1,6 +1,7 @@
 // The audio devices of the machine: which there are, and which ones a call
-// uses. It is what 's `device.audio` is, without audio processors. It
-// also says which of the SDK's sounds are played, and where.
+// uses, and the audio processors a call's audio runs through. It is what
+// 's `device.audio` is. It also says which of the SDK's sounds are
+// played, and where.
 
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError, asVoiceMLError } from '../errors.js';
@@ -42,6 +43,46 @@ export interface AudioSink {
   clearInput?: ((constraints: MediaTrackConstraints) => Promise<void>) | undefined;
   /** Whether a call is in progress, one that is still connecting included. */
   busy?: (() => boolean) | undefined;
+  /**
+   * Re-routes the remote audio of every call through the remote processor
+   * now in force, or back to the raw stream when none is. The helper calls
+   * it when a remote processor is added or removed; its promise is not part
+   * of the helper's API, as 's observer events are not.
+   */
+  rerouteRemote?: (() => Promise<void>) | undefined;
+}
+
+/**
+ * A pipeline the SDK runs a call's audio through: a local one processes the
+ * microphone's audio before it is sent, a remote one the caller's audio
+ * before it is played. As 's `AudioProcessor`.
+ */
+export interface AudioProcessor {
+  /**
+   * Called by the SDK whenever the active input audio stream is updated.
+   * Use this method to initiate your audio processing pipeline.
+   *
+   * @param stream The current input audio stream. This is the MediaStream
+   * object from the input device such as a microphone. You can process or
+   * analyze this stream and create a new stream that you can send to the
+   * platform.
+   * @returns The resulting audio stream after processing or analyzing the
+   * original input stream.
+   */
+  createProcessedStream(stream: MediaStream): Promise<MediaStream>;
+  /**
+   * Called by the SDK after the original input audio stream and the
+   * processed stream have been destroyed. The stream is considered
+   * destroyed when all of its tracks are stopped and its references in the
+   * SDK are removed.
+   *
+   * This method is called whenever the current input stream is updated.
+   * Use this method to run any necessary teardown routines needed by your
+   * audio processing pipeline.
+   *
+   * @param stream The destroyed processed audio stream.
+   */
+  destroyProcessedStream(stream: MediaStream): Promise<void>;
 }
 
 export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
@@ -75,6 +116,17 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * and only `unsetInputDevice` or a later selection lets it go.
    */
   private selectedStream: MediaStream | null = null;
+  /** The local processor, when one is set: the microphone's audio goes through it before it is sent. */
+  private localProcessor: AudioProcessor | null = null;
+
+  /** The stream the local processor made of the held microphone, when there is one. */
+  private processedLocal: MediaStream | null = null;
+
+  /** The remote processor, when one is set: a caller's audio goes through it before it is played. */
+  private remoteProcessor: AudioProcessor | null = null;
+
+  /** The stream the remote processor last made, when there is one. */
+  private processedRemote: MediaStream | null = null;
   private last: Promise<unknown> = Promise.resolve();
   private destroyed = false;
   private readonly onDeviceChange = (): void => void this.refresh();
@@ -122,9 +174,29 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return this.input;
   }
 
-  /** The stream the chosen microphone holds, or null: nothing is chosen. */
+  /** The stream the chosen microphone holds, processed by the local processor when one is set. */
   get inputStream(): MediaStream | null {
-    return this.selectedStream;
+    return this.processedLocal ?? this.selectedStream;
+  }
+
+  /**
+   * The processed stream if a local {@link AudioProcessor} was previously
+   * added.
+   * @deprecated Use {@link AudioHelper.localProcessedStream} instead.
+   */
+  get processedStream(): MediaStream | null {
+    this.warn('AudioHelper#processedStream is deprecated. Please use AudioHelper#localProcessedStream instead.');
+    return this.processedLocal;
+  }
+
+  /** The processed stream if a local {@link AudioProcessor} was previously added. */
+  get localProcessedStream(): MediaStream | null {
+    return this.processedLocal;
+  }
+
+  /** The processed stream if a remote {@link AudioProcessor} was previously added. */
+  get remoteProcessedStream(): MediaStream | null {
+    return this.processedRemote;
   }
 
   /** The first of the speakers in use, or null while the collection is empty. */
@@ -259,6 +331,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       const previous = this.selectedStream;
       const constraints = this.constraintsFor(null, this.constraints);
+      this.destroyLocalProcessedStream();
       if (this.sink.clearInput) {
         await this.sink.clearInput(constraints);
       } else {
@@ -269,6 +342,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       this.maybeStopPollingVolume();
       if (previous) {
         stop(previous);
+      }
+      // A local processor must keep applying to later calls, and the
+      // transport captures on its own unless a device is selected: the
+      // helper owns the capture again, through the default device. See
+      // difference 13 in docs/-differences.md.
+      if (this.localProcessor) {
+        await this.restartInputStreams();
       }
     });
   }
@@ -301,6 +381,124 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       return;
     }
     await this.changeInput(this.input, constraints);
+  }
+
+  /**
+   * Runs the microphone's audio through a processor before it is sent, or —
+   * with `isRemote` — a caller's audio through one before it is played.
+   * One of each at a time, as 's: a second of the same kind throws
+   * `NotSupportedError`.
+   */
+  addProcessor(processor: AudioProcessor, isRemote = false): Promise<void> {
+    this.validateProcessor(processor, isRemote);
+    if (isRemote) {
+      this.remoteProcessor = processor;
+      // The calls play the processed stream once it is ready; the promise is
+      // not part of the API, as 's observer events are not.
+      void this.sink.rerouteRemote?.().catch(() => undefined);
+      return Promise.resolve();
+    }
+    this.localProcessor = processor;
+    return this.inTurn(() => this.restartInputStreams());
+  }
+
+  /** The slot and shape checks 's addProcessor makes, in its order. */
+  private validateProcessor(processor: AudioProcessor, isRemote: boolean): void {
+    if (this.localProcessor && !isRemote) {
+      throw new NotSupportedError('Can only have one Local AudioProcessor at a time.');
+    }
+    if (this.remoteProcessor && isRemote) {
+      throw new NotSupportedError('Can only have one Remote AudioProcessor at a time.');
+    }
+    if (typeof processor !== 'object' || processor === null) {
+      throw new InvalidArgumentError('Missing AudioProcessor argument.');
+    }
+    if (typeof processor.createProcessedStream !== 'function') {
+      throw new InvalidArgumentError('Missing createProcessedStream() method.');
+    }
+    if (typeof processor.destroyProcessedStream !== 'function') {
+      throw new InvalidArgumentError('Missing destroyProcessedStream() method.');
+    }
+  }
+
+  /**
+   * Takes the processor off the audio it processed. It must be the very
+   * object that was added, as  requires.
+   */
+  removeProcessor(processor: AudioProcessor, isRemote = false): Promise<void> {
+    if (typeof processor !== 'object' || processor === null) {
+      throw new InvalidArgumentError('Missing AudioProcessor argument.');
+    }
+    if (this.localProcessor !== processor && !isRemote) {
+      throw new InvalidArgumentError('Cannot remove a Local AudioProcessor that has not been previously added.');
+    }
+    if (this.remoteProcessor !== processor && isRemote) {
+      throw new InvalidArgumentError('Cannot remove a Remote AudioProcessor that has not been previously added.');
+    }
+    if (isRemote) {
+      this.destroyRemoteProcessedStream();
+      this.remoteProcessor = null;
+      void this.sink.rerouteRemote?.().catch(() => undefined);
+      return Promise.resolve();
+    }
+    this.destroyLocalProcessedStream();
+    this.localProcessor = null;
+    return this.inTurn(() => this.restartInputStreams());
+  }
+
+  /**
+   * Re-acquires the microphone in use so the calls capture through the
+   * processor now in force. With nothing chosen, the default device is
+   * acquired —  does that only while a call is up, because it owns
+   * every capture; here the transport captures on its own unless a device
+   * is selected, so without it a processor added before `connect()` would
+   * never apply. See difference 13 in docs/-differences.md.
+   */
+  private restartInputStreams(): Promise<void> {
+    if (this.input && this.selectedStream) {
+      return this.select(this.input.deviceId, true);
+    }
+    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    if (fallback) {
+      return this.select(fallback.deviceId, true);
+    }
+    return Promise.resolve();
+  }
+
+  /** Destroys the local processed stream, letting its processor tear its pipeline down, when there is one. */
+  private destroyLocalProcessedStream(): void {
+    const processor = this.localProcessor;
+    const processed = this.processedLocal;
+    if (processor && processed) {
+      this.processedLocal = null;
+      processed.getTracks().forEach((track) => track.stop());
+      void processor.destroyProcessedStream(processed).catch(() => undefined);
+    }
+  }
+
+  /** Destroys the remote processed stream, letting its processor tear its pipeline down, when there is one. */
+  private destroyRemoteProcessedStream(): void {
+    const processor = this.remoteProcessor;
+    const processed = this.processedRemote;
+    if (processor && processed) {
+      this.processedRemote = null;
+      processed.getTracks().forEach((track) => track.stop());
+      void processor.destroyProcessedStream(processed).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Runs a call's remote stream through the remote processor, when one is
+   * set: what the call should play. Returns the stream as given without one.
+   */
+  processRemoteStream(stream: MediaStream): Promise<MediaStream> {
+    if (!this.remoteProcessor) {
+      return Promise.resolve(stream);
+    }
+    return this.remoteProcessor.createProcessedStream(stream).then((processed) => {
+      this.processedRemote = processed;
+      return processed;
+    });
   }
 
   /**
@@ -338,7 +536,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     // a microphone of its own that is stale the moment this one lands.
     // Its result is gated too: after destroy, neither the sink nor this
     // helper can retain it, and every track it opened is closed at once.
-    const acquisition = this.media
+    const raw = this.media
       .getUserMedia({
         audio: Object.keys(constraints).length > 0 ? constraints : true,
       })
@@ -349,20 +547,38 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         this.assertNotDestroyed();
         return stream;
       });
+    // The previous processed stream is destroyed first, as 's: a
+    // processor's teardown sees the pipeline it built. What the sink sees —
+    // and the calls clone — resolves to the processed stream when a
+    // processor is set; the raw stream stays the held one.
+    this.destroyLocalProcessedStream();
+    const processor = this.localProcessor;
+    const acquisition = processor
+      ? raw.then((stream) =>
+          processor.createProcessedStream(stream).then((processed) => {
+            this.processedLocal = processed;
+            return processed;
+          }),
+        )
+      : raw;
     // A sink that never looks at the acquisition must not turn its failure
     // into an unhandled rejection.
     acquisition.catch(() => undefined);
     try {
       await this.sink.useInputStream!(acquisition, constraints);
     } catch (error) {
-      const stream = await acquisition.catch(() => undefined);
-      if (stream) {
-        stop(stream);
+      const processed = await acquisition.catch(() => undefined);
+      if (processed) {
+        stop(processed);
+      }
+      const source = await raw.catch(() => undefined);
+      if (source) {
+        stop(source);
       }
       throw error;
     }
 
-    const stream = await acquisition;
+    const stream = await raw;
     if (this.destroyed) {
       stop(stream);
     }
@@ -538,6 +754,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.stopPollingVolume();
     const held = this.selectedStream;
     this.selectedStream = null;
+    this.destroyLocalProcessedStream();
+    this.destroyRemoteProcessedStream();
     // The choice goes along with the stream it held: a destroyed helper
     // reports nothing chosen, and no later call reaches into the transport.
     this.input = null;
@@ -566,12 +784,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   };
 
   // Starts measuring the level of the held stream, while there is a
-  // listener for it — 's `_maybeStartPollingVolume`.
+  // listener for it — 's `_maybeStartPollingVolume`. What is measured
+  // is what is sent: the processed stream when a processor is set.
   private maybeStartPollingVolume(): void {
     if (this.destroyed || !this.isVolumeSupported) {
       return;
     }
-    if (!this.selectedStream || this.listenerCount('inputVolume') === 0) {
+    if (!this.inputStream || this.listenerCount('inputVolume') === 0) {
       return;
     }
     if (!this.audioContext) {
@@ -602,7 +821,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       // A once-listener that fired took the last listener with it: the loop
       // stops itself, as a `removeListener` event stops 's.
-      if (this.destroyed || !this.selectedStream || this.listenerCount('inputVolume') === 0) {
+      if (this.destroyed || !this.inputStream || this.listenerCount('inputVolume') === 0) {
         this.stopPollingVolume();
         return;
       }
@@ -618,7 +837,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   // Stops measuring where there is nothing to measure for: no listener, or
   // no stream — 's `_maybeStopPollingVolume`.
   private maybeStopPollingVolume(): void {
-    if (!this.pollingVolume || (this.selectedStream && this.listenerCount('inputVolume') > 0)) {
+    if (!this.pollingVolume || (this.inputStream && this.listenerCount('inputVolume') > 0)) {
       return;
     }
     this.stopPollingVolume();
@@ -636,13 +855,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   // Points the measurement at the stream held now — 's
   // `_updateVolumeSource`.
   private updateVolumeSource(): void {
-    if (!this.selectedStream || !this.audioContext || !this.analyser) {
+    if (!this.inputStream || !this.audioContext || !this.analyser) {
       return;
     }
 
     this.volumeSource?.disconnect();
     try {
-      this.volumeSource = this.audioContext.createMediaStreamSource(this.selectedStream);
+      this.volumeSource = this.audioContext.createMediaStreamSource(this.inputStream);
       this.volumeSource.connect(this.analyser);
     } catch {
       this.volumeSource = null;

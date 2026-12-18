@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError } from '../src/errors.js';
 import { AudioHelper } from '../src/media/audio-helper.js';
-import type { AudioSink } from '../src/media/audio-helper.js';
+import type { AudioProcessor, AudioSink } from '../src/media/audio-helper.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { settled, tokenExpiringAt } from './helpers/fake-transport.js';
@@ -83,15 +84,18 @@ async function makeRig(outputSelection = true, holds = false, initial?: MediaDev
   const useOutput = vi.fn<(deviceIds: readonly string[]) => Promise<void>>(async () => undefined);
   // As the SIP transport does it: the acquisition is awaited, and its
   // failure is the failure of the change.
+  const heldInputs: MediaStream[] = [];
   const useInputStream = vi.fn(async (acquisition: Promise<MediaStream>, _constraints: MediaTrackConstraints) => {
-    await acquisition;
+    heldInputs.push(await acquisition);
   });
   const clearInput = vi.fn(async (_constraints: MediaTrackConstraints) => undefined);
+  const rerouteRemote = vi.fn<() => Promise<void>>(async () => undefined);
   let busy = false;
   const sink: AudioSink = holds
-    ? { useInput, useOutput, useInputStream, clearInput, busy: () => busy }
-    : { useInput, useOutput };
-  const helper = new AudioHelper(media as unknown as MediaDevices, sink);
+    ? { useInput, useOutput, useInputStream, clearInput, busy: () => busy, rerouteRemote }
+    : { useInput, useOutput, rerouteRemote };
+  const warnings: string[] = [];
+  const helper = new AudioHelper(media as unknown as MediaDevices, sink, (message) => warnings.push(message));
   const changes: string[][] = [];
   await settled();
   helper.on('deviceChange', (lost) => changes.push(lost.map((each) => each.deviceId)));
@@ -107,6 +111,7 @@ async function makeRig(outputSelection = true, holds = false, initial?: MediaDev
   return {
     helper, media, listeners, useInput, useOutput, changes, plug,
     getUserMedia, useInputStream, clearInput, streams, setBusy,
+    heldInputs, rerouteRemote, warnings,
   };
 }
 
@@ -1007,5 +1012,214 @@ describe('the input volume', () => {
     expect(helper.inputStream).toBeNull();
     expect(contexts).toEqual([]);
     expect(scheduled).toEqual([]);
+  });
+});
+
+describe('AudioProcessor', () => {
+  const processor = (): {
+    createProcessedStream: Mock<(stream: MediaStream) => Promise<MediaStream>>;
+    destroyProcessedStream: Mock<(stream: MediaStream) => Promise<void>>;
+  } => ({
+    createProcessedStream: vi.fn<(stream: MediaStream) => Promise<MediaStream>>(
+      async () => heldStream('processed') as unknown as MediaStream,
+    ),
+    destroyProcessedStream: vi.fn<(stream: MediaStream) => Promise<void>>(async () => undefined),
+  });
+
+  it('refuses a second local processor with \'s error', async () => {
+    const { helper } = await makeRig(true, true);
+    const first = processor();
+    await helper.addProcessor(first);
+
+    expect(() => helper.addProcessor(processor())).toThrow('Can only have one Local AudioProcessor at a time.');
+  });
+
+  it('refuses a second remote processor with \'s error', async () => {
+    const { helper } = await makeRig();
+    await helper.addProcessor(processor(), true);
+
+    expect(() => helper.addProcessor(processor(), true)).toThrow('Can only have one Remote AudioProcessor at a time.');
+  });
+
+  it('checks the matching slot before the argument, as  does', async () => {
+    const { helper } = await makeRig();
+    await helper.addProcessor(processor());
+
+    expect(() => helper.addProcessor(null as unknown as AudioProcessor)).toThrow(NotSupportedError);
+    expect(() => helper.addProcessor(null as unknown as AudioProcessor))
+      .toThrow('Can only have one Local AudioProcessor at a time.');
+  });
+
+  it('refuses a missing argument with \'s error', async () => {
+    const { helper } = await makeRig();
+
+    expect(() => helper.addProcessor(null as unknown as AudioProcessor))
+      .toThrow('Missing AudioProcessor argument.');
+    expect(() => helper.removeProcessor(null as unknown as AudioProcessor))
+      .toThrow('Missing AudioProcessor argument.');
+  });
+
+  it('refuses a processor without its methods', async () => {
+    const { helper } = await makeRig();
+    const bare = {} as unknown as AudioProcessor;
+    const onlyCreate = { createProcessedStream: async () => heldStream('processed') } as unknown as AudioProcessor;
+
+    expect(() => helper.addProcessor(bare)).toThrow('Missing createProcessedStream() method.');
+    expect(() => helper.addProcessor(onlyCreate)).toThrow('Missing destroyProcessedStream() method.');
+  });
+
+  it('takes off only the very processor that was added', async () => {
+    const { helper } = await makeRig();
+    const added = processor();
+    const other = processor();
+    await helper.addProcessor(added);
+
+    expect(() => helper.removeProcessor(other)).toThrow('Cannot remove a Local AudioProcessor that has not been previously added.');
+    await helper.addProcessor(other, true);
+    expect(() => helper.removeProcessor(added, true)).toThrow('Cannot remove a Remote AudioProcessor that has not been previously added.');
+  });
+
+  it('acquires the default microphone when added with nothing chosen', async () => {
+    const { helper, getUserMedia } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+
+    await helper.addProcessor(processor());
+
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(helper.inputDevice).toBe(DEFAULT);
+  });
+
+  it('sends the calls the processed stream and holds the raw one', async () => {
+    const { helper, heldInputs, streams } = await makeRig(true, true);
+    const p = processor();
+
+    await helper.addProcessor(p);
+
+    expect(p.createProcessedStream).toHaveBeenCalledOnce();
+    expect(p.createProcessedStream).toHaveBeenCalledWith(streams[0]);
+    expect(heldInputs[0]).not.toBe(streams[0]);
+    expect(helper.inputStream).toBe(heldInputs[0]);
+    expect(helper.localProcessedStream).toBe(heldInputs[0]);
+    expect(helper.remoteProcessedStream).toBeNull();
+  });
+
+  it('reacquires the chosen microphone through the processor', async () => {
+    const { helper, heldInputs, streams } = await makeRig(true, true);
+    const p = processor();
+    await helper.setInputDevice('mic');
+    expect(helper.inputStream).toBe(streams[0]);
+
+    await helper.addProcessor(p);
+
+    expect(p.createProcessedStream).toHaveBeenCalledOnce();
+    expect(p.createProcessedStream).toHaveBeenCalledWith(streams[1]);
+    expect(helper.inputStream).toBe(heldInputs[1]);
+    expect(helper.inputDevice).toBe(MIC);
+  });
+
+  it('replaces the processed stream when the microphone is reacquired, tearing the old one down', async () => {
+    const { helper } = await makeRig(true, true);
+    const p = processor();
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    const firstProcessed = helper.localProcessedStream as unknown as HeldStream;
+
+    await helper.setInputDevice('headset');
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(firstProcessed);
+    expect(firstProcessed.getTracks().map((track) => track.stopped)).toEqual([true]);
+    expect(helper.localProcessedStream).not.toBe(firstProcessed);
+    expect(helper.inputDevice).toBe(HEADSET);
+  });
+
+  it('returns the calls to the raw microphone on remove', async () => {
+    const { helper, heldInputs, streams } = await makeRig(true, true);
+    const p = processor();
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream as unknown as HeldStream;
+
+    await helper.removeProcessor(p);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+    expect(processed.getTracks().map((track) => track.stopped)).toEqual([true]);
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).toBe(streams[2]);
+    expect(heldInputs.at(-1)).toBe(streams[2]);
+  });
+
+  it('unsetInputDevice tears the processed stream down and re-acquires the default through the processor', async () => {
+    const { helper, heldInputs } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+    const p = processor();
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream as unknown as HeldStream;
+
+    await helper.unsetInputDevice();
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+    expect(processed.getTracks().map((track) => track.stopped)).toEqual([true]);
+    // A local processor keeps applying to later calls: the helper owns the
+    // capture again, through the default device.
+    expect(helper.inputDevice).toBe(DEFAULT);
+    expect(helper.inputStream).toBe(heldInputs.at(-1));
+    expect(helper.inputStream).not.toBeNull();
+  });
+
+  it('unsetInputDevice without a processor releases the microphone', async () => {
+    const { helper } = await makeRig(true, true);
+    await helper.setInputDevice('mic');
+    expect(helper.inputStream).not.toBeNull();
+
+    await helper.unsetInputDevice();
+
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+  });
+
+  it('destroys both processed streams on destroy()', async () => {
+    const { helper } = await makeRig(true, true);
+    const local = processor();
+    const remote = processor();
+    await helper.setInputDevice('mic');
+    await helper.addProcessor(local);
+    const localProcessed = helper.localProcessedStream as unknown as HeldStream;
+    await helper.addProcessor(remote, true);
+    const remoteStream = heldStream('remote');
+    const remoteProcessed = (await helper.processRemoteStream(remoteStream as unknown as MediaStream)) as unknown as HeldStream;
+
+    helper.destroy();
+
+    expect(local.destroyProcessedStream).toHaveBeenCalledWith(localProcessed);
+    expect(remote.destroyProcessedStream).toHaveBeenCalledWith(remoteProcessed);
+    expect(localProcessed.getTracks().map((track) => track.stopped)).toEqual([true]);
+    expect(remoteProcessed.getTracks().map((track) => track.stopped)).toEqual([true]);
+  });
+
+  it('warns on the deprecated processedStream getter', async () => {
+    const { helper, warnings } = await makeRig(true, true);
+
+    // The deprecated getter warns on every access, with or without a stream.
+    const seen = helper.processedStream;
+    expect(seen).toBeNull();
+    expect(warnings).toEqual(['AudioHelper#processedStream is deprecated. Please use AudioHelper#localProcessedStream instead.']);
+  });
+
+  it('a remote processor reroutes the calls and processes their remote streams', async () => {
+    const { helper, rerouteRemote } = await makeRig();
+    const p = processor();
+    await helper.addProcessor(p, true);
+    expect(rerouteRemote).toHaveBeenCalledTimes(1);
+
+    const remote = heldStream('remote');
+    const out = await helper.processRemoteStream(remote as unknown as MediaStream);
+
+    expect(p.createProcessedStream).toHaveBeenCalledWith(remote);
+    expect(out).toBe(helper.remoteProcessedStream);
+    expect(helper.remoteProcessedStream).not.toBe(remote);
+
+    await helper.removeProcessor(p, true);
+    expect(rerouteRemote).toHaveBeenCalledTimes(2);
+    // Without a remote processor the stream comes back as it is.
+    expect(await helper.processRemoteStream(remote as unknown as MediaStream)).toBe(remote);
   });
 });
