@@ -1,0 +1,343 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import { AudioHelper } from '../src/media/audio-helper.js';
+import type { AudioProcessor, AudioSink } from '../src/media/audio-helper.js';
+import { settled } from './helpers/fake-transport.js';
+
+// The ownership of the streams the audio processors make: a creation that
+// is still running when its processor is removed, replaced or the helper is
+// destroyed must be torn down through the processor that made it, and never
+// recorded where no cleanup could reach it.
+
+const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): MediaDeviceInfo =>
+  ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;
+
+const MIC = device('audioinput', 'mic');
+const SPEAKER = device('audiooutput', 'speaker');
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
+class Track {
+  stopped = false;
+  enabled = true;
+  constructor(readonly source: string) {}
+  stop(): void {
+    this.stopped = true;
+  }
+}
+
+interface Stream {
+  readonly name: string;
+  getTracks(): Track[];
+  getAudioTracks(): Track[];
+  clone(): Stream;
+}
+
+function stream(name: string): Stream {
+  const tracks = [new Track(name)];
+  return { name, getTracks: () => tracks, getAudioTracks: () => tracks, clone: () => stream(`${name}-c`) };
+}
+
+const live = (each: Stream | MediaStream | null): boolean =>
+  each !== null && (each as unknown as Stream).getTracks().some((track) => !track.stopped);
+
+interface Rig {
+  helper: AudioHelper;
+  getUserMedia: Mock<() => Promise<Stream>>;
+  streams: Stream[];
+  heldInputs: MediaStream[];
+  /** Holds the next getUserMedia until released. */
+  holdNextCapture(): () => void;
+}
+
+async function makeRig(devices: MediaDeviceInfo[] = [MIC, SPEAKER]): Promise<Rig> {
+  vi.stubGlobal('HTMLAudioElement', class {});
+  const streams: Stream[] = [];
+  let gate: Promise<void> | null = null;
+  const getUserMedia = vi.fn(async (): Promise<Stream> => {
+    const wait = gate;
+    gate = null;
+    const made = stream(`raw-${streams.length}`);
+    streams.push(made);
+    if (wait) {
+      await wait;
+    }
+    return made;
+  });
+  const media = {
+    enumerateDevices: vi.fn(async () => devices),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    getUserMedia,
+  };
+  const heldInputs: MediaStream[] = [];
+  const sink: AudioSink = {
+    useInput: async () => undefined,
+    useOutput: async () => undefined,
+    useInputStream: async (acquisition) => {
+      heldInputs.push(await acquisition);
+    },
+    clearInput: async () => undefined,
+    busy: () => false,
+    rerouteRemote: async () => undefined,
+  };
+  const helper = new AudioHelper(media as unknown as MediaDevices, sink);
+  await settled();
+  const holdNextCapture = (): (() => void) => {
+    const release = deferred<void>();
+    gate = release.promise;
+    return () => release.resolve();
+  };
+  return { helper, getUserMedia, streams, heldInputs, holdNextCapture };
+}
+
+interface Processor extends AudioProcessor {
+  createProcessedStream: Mock<(stream: MediaStream) => Promise<MediaStream>>;
+  destroyProcessedStream: Mock<(stream: MediaStream) => Promise<void>>;
+  made: Stream[];
+  /** Holds the next createProcessedStream until released. */
+  holdNext(): () => void;
+}
+
+function processor(name: string): Processor {
+  const made: Stream[] = [];
+  let gate: Promise<void> | null = null;
+  return {
+    made,
+    createProcessedStream: vi.fn(async () => {
+      const wait = gate;
+      gate = null;
+      const out = stream(`${name}-${made.length}`);
+      made.push(out);
+      if (wait) {
+        await wait;
+      }
+      return out as unknown as MediaStream;
+    }),
+    destroyProcessedStream: vi.fn(async () => undefined),
+    holdNext() {
+      const release = deferred<void>();
+      gate = release.promise;
+      return () => release.resolve();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('local processor creation is owned by its generation', () => {
+  it('removed while the microphone opens: the processor is never used and nothing is left', async () => {
+    const { helper, holdNextCapture, streams } = await makeRig();
+    const p = processor('p');
+    const release = holdNextCapture();
+    const added = helper.addProcessor(p);
+    await settled();
+
+    const removed = helper.removeProcessor(p);
+    release();
+    await added;
+    await removed;
+
+    expect(p.createProcessedStream).not.toHaveBeenCalled();
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).toBe(streams.at(-1));
+  });
+
+  it('removed while the processor creates: the late result is destroyed through it, not recorded', async () => {
+    const { helper } = await makeRig();
+    const p = processor('p');
+    const release = p.holdNext();
+    const added = helper.addProcessor(p);
+    await settled();
+    expect(p.createProcessedStream).toHaveBeenCalledOnce();
+
+    const removed = helper.removeProcessor(p);
+    release();
+    await added;
+    await removed;
+
+    const late = p.made[0]!;
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(late);
+    expect(live(late)).toBe(false);
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).not.toBe(late);
+  });
+
+  it('replaced while the processor creates: the newer processor\'s stream stays and the old one is destroyed', async () => {
+    const { helper } = await makeRig();
+    const first = processor('first');
+    const second = processor('second');
+    const release = first.holdNext();
+    const added = helper.addProcessor(first);
+    await settled();
+
+    const removed = helper.removeProcessor(first);
+    const replaced = helper.addProcessor(second);
+    release();
+    await Promise.all([added, removed, replaced]);
+
+    expect(first.destroyProcessedStream).toHaveBeenCalledWith(first.made[0]);
+    expect(live(first.made[0]!)).toBe(false);
+    expect(helper.localProcessedStream).toBe(second.made.at(-1));
+    expect(live(helper.localProcessedStream)).toBe(true);
+    // Both the removal and the addition reacquire in turn: every earlier
+    // stream of the newer processor was replaced through it, the last kept.
+    expect(second.destroyProcessedStream).not.toHaveBeenCalledWith(helper.localProcessedStream);
+    for (const earlier of second.made.slice(0, -1)) {
+      expect(second.destroyProcessedStream).toHaveBeenCalledWith(earlier);
+    }
+  });
+
+  it('removed and added back while the processor creates: only the newest creation is kept', async () => {
+    const { helper } = await makeRig();
+    const p = processor('p');
+    const release = p.holdNext();
+    const added = helper.addProcessor(p);
+    await settled();
+
+    const removed = helper.removeProcessor(p);
+    const again = helper.addProcessor(p);
+    release();
+    await Promise.all([added, removed, again]);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(helper.localProcessedStream).toBe(p.made.at(-1));
+    expect(p.made.at(-1)).not.toBe(p.made[0]);
+  });
+
+  it('destroyed while the processor creates: the late result is destroyed and so is the microphone', async () => {
+    const { helper, streams } = await makeRig();
+    const p = processor('p');
+    const release = p.holdNext();
+    const added = helper.addProcessor(p);
+    await settled();
+
+    helper.destroy();
+    release();
+    await expect(added).rejects.toThrow();
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(live(streams[0]!)).toBe(false);
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).toBeNull();
+  });
+
+  it('destroyed while the microphone opens: no processor is called and the microphone is closed', async () => {
+    const { helper, holdNextCapture, streams } = await makeRig();
+    const p = processor('p');
+    const release = holdNextCapture();
+    const added = helper.addProcessor(p);
+    await settled();
+
+    helper.destroy();
+    release();
+    await expect(added).rejects.toThrow();
+
+    expect(p.createProcessedStream).not.toHaveBeenCalled();
+    expect(live(streams[0]!)).toBe(false);
+    expect(helper.inputStream).toBeNull();
+  });
+
+  it('a processed stream from a removed processor is still destroyed by destroy()', async () => {
+    const { helper } = await makeRig();
+    const p = processor('p');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream;
+
+    helper.destroy();
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+    expect(live(processed)).toBe(false);
+  });
+
+  it('a sink that refuses the acquisition gets the processed stream destroyed through its processor', async () => {
+    const { helper } = await makeRig();
+    const sinkHelper = helper as unknown as { sink: AudioSink };
+    sinkHelper.sink.useInputStream = async (acquisition) => {
+      await acquisition;
+      throw new Error('refused');
+    };
+    const p = processor('p');
+
+    await expect(helper.addProcessor(p)).rejects.toThrow('refused');
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(helper.localProcessedStream).toBeNull();
+  });
+});
+
+describe('remote processor creation is owned by its generation', () => {
+  it('removed while the processor creates: the late result is destroyed and the raw stream played', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const release = p.holdNext();
+    const raw = stream('caller') as unknown as MediaStream;
+    const played = helper.processRemoteStream(raw);
+    await settled();
+
+    await helper.removeProcessor(p, true);
+    release();
+
+    expect(await played).toBe(raw);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(helper.remoteProcessedStream).toBeNull();
+  });
+
+  it('replaced while the processor creates: the old result does not overwrite the newer processor\'s', async () => {
+    const { helper } = await makeRig();
+    const first = processor('first');
+    const second = processor('second');
+    await helper.addProcessor(first, true);
+    const release = first.holdNext();
+    const raw = stream('caller') as unknown as MediaStream;
+    const stale = helper.processRemoteStream(raw);
+    await settled();
+
+    await helper.removeProcessor(first, true);
+    await helper.addProcessor(second, true);
+    const fresh = await helper.processRemoteStream(raw);
+    release();
+
+    expect(await stale).toBe(raw);
+    expect(first.destroyProcessedStream).toHaveBeenCalledWith(first.made[0]);
+    expect(helper.remoteProcessedStream).toBe(fresh);
+    expect(fresh).toBe(second.made[0]);
+    expect(live(fresh)).toBe(true);
+  });
+
+  it('destroyed while the processor creates: the late result is destroyed', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const release = p.holdNext();
+    const raw = stream('caller') as unknown as MediaStream;
+    const played = helper.processRemoteStream(raw);
+    await settled();
+
+    helper.destroy();
+    release();
+
+    expect(await played).toBe(raw);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(helper.remoteProcessedStream).toBeNull();
+  });
+});
