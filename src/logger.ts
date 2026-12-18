@@ -37,11 +37,13 @@ export function parseLogLevel(level: LogLevel | undefined, fallback: LogLevelNam
  * Takes the credentials out of a message. The access token is a password:
  * whoever reads it in a log can be the user until it expires, and a digest
  * response can be tried against guesses. Anything shaped like a token goes,
- * wherever it stands, and so does the whole of an Authorization header.
+ * wherever it stands, and so does the whole of an Authorization, bridge-token
+ * or reconnect header: a reconnect credential lets its holder take a call
+ * over.
  */
 export function redact(message: string): string {
   return redactPushToken(message)
-    .replace(/^((?:Proxy-)?Authorization:|X-VoiceML-Bridge-Token:).*$/gim, '$1 [redacted]')
+    .replace(/^((?:Proxy-)?Authorization:|X-VoiceML-(?:Bridge-Token|Reconnect):).*$/gim, '$1 [redacted]')
     .replace(/\b(token|response)="[^"]*"/gi, '$1="[redacted]"')
     .replace(/\beyJ[\w-]*(?:\.[\w-]*){4}/g, '[redacted]')
     .replace(/\beyJ[\w-]*\.[\w-]+(?:\.[\w-]*)?/g, '[redacted]');
