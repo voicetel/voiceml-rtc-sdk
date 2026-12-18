@@ -33,7 +33,7 @@ import type { Transport, TransportEvents, TransportUpdateOptions } from '../tran
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
-  mapSipResponseError,
+  mapRegisterResponseError,
   requireMembers,
   resolveTokenCredentials,
 } from './auth.js';
@@ -1061,7 +1061,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               clearRegistererAuthHeaders(reg);
               this.keepRegistration(reg);
               reject(
-                mapSipResponseError(
+                mapRegisterResponseError(
                   response.message.statusCode ?? 500,
                   response.message.reasonPhrase,
                   response.message.getHeader('X-Twilio-Error'),
@@ -2086,7 +2086,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 return;
               }
               const status = response.message.statusCode ?? 403;
-              let err = mapSipResponseError(
+              let err = mapRegisterResponseError(
                 status,
                 response.message.reasonPhrase,
                 response.message.getHeader('X-Twilio-Error'),

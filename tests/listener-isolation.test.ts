@@ -85,7 +85,7 @@ describe('a listener that throws', () => {
     device.on('registering', thrower('registering'));
     device.on('error', () => undefined);
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.TemporarilyUnavailable });
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
 
     expect(device.state).toBe('unregistered');
     expect(failures()).toEqual(['registering listener failed']);
@@ -192,7 +192,7 @@ describe('a listener that throws', () => {
     device.on('unregistered', thrower('unregistered'));
     device.on('error', (error) => codes.push(error.code));
 
-    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.TemporarilyUnavailable });
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError });
 
     expect(device.state).toBe('unregistered');
     expect(codes).toHaveLength(1);

@@ -47,8 +47,9 @@ export function freshModel(allowBusy: boolean): DeviceModel {
 }
 
 // The error codes the runner sets, by name, so a prediction can name them.
-export const REGISTER_CODE = 31480;
-export const UNREGISTER_CODE = 31480;
+// A refused registration is a signalling fault, not a call destination's.
+export const REGISTER_CODE = 53000;
+export const UNREGISTER_CODE = 53000;
 export const ACCEPT_CODE = 31402;
 export const CALL_CODE = 31000;
 // Not a token-fault code: those are the device's, and it re-raises them.
