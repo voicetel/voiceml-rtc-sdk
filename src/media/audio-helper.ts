@@ -119,14 +119,34 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The local processor, when one is set: the microphone's audio goes through it before it is sent. */
   private localProcessor: AudioProcessor | null = null;
 
-  /** The stream the local processor made of the held microphone, when there is one. */
-  private processedLocal: MediaStream | null = null;
+  /**
+   * The stream the local processor made of the held microphone, when there
+   * is one, with the processor that made it: its teardown goes through that
+   * processor even after it was removed or replaced.
+   */
+  private processedLocal: ProcessedStream | null = null;
+
+  /**
+   * The generation of the local processor: every add, remove and destroy
+   * ages it, so a creation that was in flight meanwhile is destroyed through
+   * the processor that made it instead of being recorded.
+   */
+  private localGeneration = 0;
 
   /** The remote processor, when one is set: a caller's audio goes through it before it is played. */
   private remoteProcessor: AudioProcessor | null = null;
 
-  /** The stream the remote processor last made, when there is one. */
-  private processedRemote: MediaStream | null = null;
+  /** The stream the remote processor last made, when there is one, with the processor that made it. */
+  private processedRemote: ProcessedStream | null = null;
+
+  /** The generation of the remote processor, as {@link AudioHelper.localGeneration}. */
+  private remoteGeneration = 0;
+
+  /** The readings of the devices in flight, each settled once its devices are in the maps. */
+  private readonly deviceReads = new Set<Promise<void>>();
+
+  /** A local processor is in force with no microphone known to acquire through yet. */
+  private awaitingProcessorInput = false;
   private last: Promise<unknown> = Promise.resolve();
   private destroyed = false;
   private readonly onDeviceChange = (): void => void this.refresh();
@@ -176,7 +196,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** The stream the chosen microphone holds, processed by the local processor when one is set. */
   get inputStream(): MediaStream | null {
-    return this.processedLocal ?? this.selectedStream;
+    return this.processedLocal?.stream ?? this.selectedStream;
   }
 
   /**
@@ -186,17 +206,17 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    */
   get processedStream(): MediaStream | null {
     this.warn('AudioHelper#processedStream is deprecated. Please use AudioHelper#localProcessedStream instead.');
-    return this.processedLocal;
+    return this.processedLocal?.stream ?? null;
   }
 
   /** The processed stream if a local {@link AudioProcessor} was previously added. */
   get localProcessedStream(): MediaStream | null {
-    return this.processedLocal;
+    return this.processedLocal?.stream ?? null;
   }
 
   /** The processed stream if a remote {@link AudioProcessor} was previously added. */
   get remoteProcessedStream(): MediaStream | null {
-    return this.processedRemote;
+    return this.processedRemote?.stream ?? null;
   }
 
   /** The first of the speakers in use, or null while the collection is empty. */
@@ -393,12 +413,14 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.validateProcessor(processor, isRemote);
     if (isRemote) {
       this.remoteProcessor = processor;
+      this.remoteGeneration += 1;
       // The calls play the processed stream once it is ready; the promise is
       // not part of the API, as 's observer events are not.
       void this.sink.rerouteRemote?.().catch(() => undefined);
       return Promise.resolve();
     }
     this.localProcessor = processor;
+    this.localGeneration += 1;
     return this.inTurn(() => this.restartInputStreams());
   }
 
@@ -438,11 +460,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     if (isRemote) {
       this.destroyRemoteProcessedStream();
       this.remoteProcessor = null;
+      this.remoteGeneration += 1;
       void this.sink.rerouteRemote?.().catch(() => undefined);
       return Promise.resolve();
     }
     this.destroyLocalProcessedStream();
     this.localProcessor = null;
+    this.localGeneration += 1;
     return this.inTurn(() => this.restartInputStreams());
   }
 
@@ -454,49 +478,94 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * is selected, so without it a processor added before `connect()` would
    * never apply. See difference 13 in docs/-differences.md.
    */
-  private restartInputStreams(): Promise<void> {
+  private async restartInputStreams(): Promise<void> {
     if (this.input && this.selectedStream) {
       return this.select(this.input.deviceId, true);
     }
-    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    // The first reading of the devices runs on its own from the
+    // constructor: a processor added before it lands waits for it rather
+    // than finding no microphone and leaving the calls on the raw one.
+    if (this.availableInputDevices.size === 0 && this.deviceReads.size > 0) {
+      await Promise.all([...this.deviceReads]);
+      this.assertNotDestroyed();
+      if (this.input && this.selectedStream) {
+        return this.select(this.input.deviceId, true);
+      }
+    }
+    const fallback = this.inputFallback();
     if (fallback) {
+      this.awaitingProcessorInput = false;
       return this.select(fallback.deviceId, true);
     }
-    return Promise.resolve();
+    // Still none — the browser lists microphones only once the page may
+    // use one: a later reading that finds one acquires through the
+    // processor then.
+    this.awaitingProcessorInput = this.localProcessor !== null;
+  }
+
+  /** The microphone a capture with nothing chosen takes: the default one, or the first there is. */
+  private inputFallback(): MediaDeviceInfo | undefined {
+    return this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+  }
+
+  /**
+   * A local processor found no microphone to acquire through: the first
+   * reading that lists one acquires it, in turn, unless a selection holds
+   * a stream by then or the processor was taken off.
+   */
+  private retryProcessorAcquisition(): void {
+    if (!this.awaitingProcessorInput || this.availableInputDevices.size === 0) {
+      return;
+    }
+    this.awaitingProcessorInput = false;
+    const generation = this.localGeneration;
+    void this.inTurn(async () => {
+      if (this.destroyed || generation !== this.localGeneration || !this.localProcessor || this.selectedStream) {
+        return;
+      }
+      await this.restartInputStreams();
+    }).catch((reason: unknown) => {
+      this.warn(`Unable to acquire the microphone through the audio processor. ${String(reason)}`);
+    });
   }
 
   /** Destroys the local processed stream, letting its processor tear its pipeline down, when there is one. */
   private destroyLocalProcessedStream(): void {
-    const processor = this.localProcessor;
     const processed = this.processedLocal;
-    if (processor && processed) {
-      this.processedLocal = null;
-      processed.getTracks().forEach((track) => track.stop());
-      void processor.destroyProcessedStream(processed).catch(() => undefined);
+    this.processedLocal = null;
+    if (processed) {
+      destroyProcessed(processed.processor, processed.stream);
     }
   }
 
   /** Destroys the remote processed stream, letting its processor tear its pipeline down, when there is one. */
   private destroyRemoteProcessedStream(): void {
-    const processor = this.remoteProcessor;
     const processed = this.processedRemote;
-    if (processor && processed) {
-      this.processedRemote = null;
-      processed.getTracks().forEach((track) => track.stop());
-      void processor.destroyProcessedStream(processed).catch(() => undefined);
+    this.processedRemote = null;
+    if (processed) {
+      destroyProcessed(processed.processor, processed.stream);
     }
   }
 
   /**
    * Runs a call's remote stream through the remote processor, when one is
    * set: what the call should play. Returns the stream as given without one.
+   * A processor removed or replaced, or a helper destroyed, while it ran
+   * gets its result back to tear down, and the call plays the stream as
+   * given: nothing is recorded that no later cleanup could reach.
    */
   processRemoteStream(stream: MediaStream): Promise<MediaStream> {
-    if (!this.remoteProcessor) {
+    const processor = this.remoteProcessor;
+    if (!processor || this.destroyed) {
       return Promise.resolve(stream);
     }
-    return this.remoteProcessor.createProcessedStream(stream).then((processed) => {
-      this.processedRemote = processed;
+    const generation = this.remoteGeneration;
+    return processor.createProcessedStream(stream).then((processed) => {
+      if (this.destroyed || generation !== this.remoteGeneration) {
+        destroyProcessed(processor, processed);
+        return stream;
+      }
+      this.processedRemote = { processor, stream: processed };
       return processed;
     });
   }
@@ -552,25 +621,15 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     // and the calls clone — resolves to the processed stream when a
     // processor is set; the raw stream stays the held one.
     this.destroyLocalProcessedStream();
-    const processor = this.localProcessor;
-    const acquisition = processor
-      ? raw.then((stream) =>
-          processor.createProcessedStream(stream).then((processed) => {
-            this.processedLocal = processed;
-            return processed;
-          }),
-        )
-      : raw;
+    const creation = this.processLocal(raw);
     // A sink that never looks at the acquisition must not turn its failure
     // into an unhandled rejection.
-    acquisition.catch(() => undefined);
+    creation.acquisition.catch(() => undefined);
     try {
-      await this.sink.useInputStream!(acquisition, constraints);
+      await this.sink.useInputStream!(creation.acquisition, constraints);
     } catch (error) {
-      const processed = await acquisition.catch(() => undefined);
-      if (processed) {
-        stop(processed);
-      }
+      await creation.acquisition.catch(() => undefined);
+      creation.discard();
       const source = await raw.catch(() => undefined);
       if (source) {
         stop(source);
@@ -579,10 +638,14 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
 
     const stream = await raw;
+    // Taken only while its processor is still the one in force: one that
+    // is gone has what it made destroyed, as no later cleanup could reach it.
+    const processed = creation.take();
     if (this.destroyed) {
       stop(stream);
     }
     this.assertNotDestroyed();
+    this.processedLocal = processed;
     const previous = this.selectedStream;
     this.selectedStream = stream;
     this.input = device;
@@ -590,6 +653,53 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     if (previous && previous !== stream && !sharesTrack(previous, stream)) {
       stop(previous);
     }
+  }
+
+  /**
+   * Runs the microphone's stream through the local processor in force, when
+   * one is: what the sink is handed. The processor is owned by its
+   * generation: one removed, replaced or destroyed while this runs neither
+   * processes the microphone nor has its result recorded — what it made is
+   * torn down through it, and the calls are handed the raw stream until the
+   * reacquisition the removal queued.
+   */
+  private processLocal(raw: Promise<MediaStream>): LocalCreation {
+    const processor = this.localProcessor;
+    if (!processor) {
+      return { acquisition: raw, take: () => null, discard: () => undefined };
+    }
+    const generation = this.localGeneration;
+    const current = (): boolean => !this.destroyed && generation === this.localGeneration;
+    let created: MediaStream | null = null;
+    const release = (): void => {
+      if (created) {
+        destroyProcessed(processor, created);
+        created = null;
+      }
+    };
+    const acquisition = raw.then(async (stream) => {
+      if (!current()) {
+        return stream;
+      }
+      const processed = await processor.createProcessedStream(stream);
+      if (!current()) {
+        destroyProcessed(processor, processed);
+        this.assertNotDestroyed();
+        return stream;
+      }
+      created = processed;
+      return processed;
+    });
+    return {
+      acquisition,
+      take: () => {
+        if (!current()) {
+          release();
+        }
+        return created ? { processor, stream: created } : null;
+      },
+      discard: release,
+    };
   }
 
   private assertNotDestroyed(): void {
@@ -600,19 +710,35 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** Reads the devices again. A browser names them only once the page may use the microphone. */
   async refresh(): Promise<void> {
+    // The reading is announced until the devices are in the maps: an
+    // acquisition through a local processor that finds none yet waits for
+    // it, instead of resolving with the processor bypassed.
+    let read!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    this.deviceReads.add(reading);
+    const finish = (): void => {
+      this.deviceReads.delete(reading);
+      read();
+    };
     let devices: MediaDeviceInfo[];
     try {
       devices = await this.media.enumerateDevices();
     } catch {
+      finish();
       return;
     }
 
     if (this.destroyed) {
+      finish();
       return;
     }
 
     const inputs = replace(this.availableInputDevices, devices, 'audioinput');
     const outputs = replace(this.availableOutputDevices, devices, 'audiooutput');
+    finish();
+    this.retryProcessorAcquisition();
 
     const lost: MediaDeviceInfo[] = [];
     if (this.input && !this.availableInputDevices.has(this.input.deviceId)) {
@@ -695,7 +821,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     if (this.input !== null) {
       return;
     }
-    const fallback = this.availableInputDevices.get('default') ?? [...this.availableInputDevices.values()][0];
+    const fallback = this.inputFallback();
     if (fallback) {
       //  kicks the fallback selection off without waiting for it: the
       // deviceChange event is raised while the new microphone is opening.
@@ -754,6 +880,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.stopPollingVolume();
     const held = this.selectedStream;
     this.selectedStream = null;
+    this.localGeneration += 1;
+    this.remoteGeneration += 1;
     this.destroyLocalProcessedStream();
     this.destroyRemoteProcessedStream();
     // The choice goes along with the stream it held: a destroyed helper
@@ -907,9 +1035,36 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 }
 
+/** A processed stream with the processor that made it, which tears it down. */
+interface ProcessedStream {
+  readonly processor: AudioProcessor;
+  readonly stream: MediaStream;
+}
+
+/** A local processor's work on one acquisition of the microphone. */
+interface LocalCreation {
+  /** What the sink is handed: the processed stream, or the raw one without a processor in force. */
+  readonly acquisition: Promise<MediaStream>;
+  /** The processed stream to record, when its processor is still in force; destroyed otherwise. */
+  take(): ProcessedStream | null;
+  /** Destroys the processed stream, as the acquisition failed. */
+  discard(): void;
+}
+
 // Closes every track of a stream.
 function stop(stream: MediaStream): void {
   stream.getTracks().forEach((track) => track.stop());
+}
+
+// Stops a processed stream and lets the processor that made it tear its
+// pipeline down. A teardown that throws or rejects is the processor's own.
+function destroyProcessed(processor: AudioProcessor, stream: MediaStream): void {
+  stop(stream);
+  try {
+    void Promise.resolve(processor.destroyProcessedStream(stream)).catch(() => undefined);
+  } catch {
+    // A synchronous throw is the processor's own, as a rejection is.
+  }
 }
 
 // Whether the two streams carry one and the same track: a reacquisition of
