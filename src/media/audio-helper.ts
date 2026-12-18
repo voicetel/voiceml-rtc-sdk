@@ -136,11 +136,18 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The remote processor, when one is set: a caller's audio goes through it before it is played. */
   private remoteProcessor: AudioProcessor | null = null;
 
-  /** The stream the remote processor last made, when there is one, with the processor that made it. */
-  private processedRemote: ProcessedStream | null = null;
+  /**
+   * What the remote processor made for each call, by the call's remote
+   * stream, with the processor that made it: each call's is released on
+   * its own, and an older call's end never reaches a newer call's.
+   */
+  private readonly processedRemote = new Map<MediaStream, RemoteProcessing>();
 
   /** The generation of the remote processor, as {@link AudioHelper.localGeneration}. */
   private remoteGeneration = 0;
+
+  /** Orders the remote processings: the latest of a call's is the one kept. */
+  private remoteToken = 0;
 
   /** The readings of the devices in flight, each settled once its devices are in the maps. */
   private readonly deviceReads = new Set<Promise<void>>();
@@ -216,7 +223,14 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** The processed stream if a remote {@link AudioProcessor} was previously added. */
   get remoteProcessedStream(): MediaStream | null {
-    return this.processedRemote?.stream ?? null;
+    // The one made last, of the calls still holding one.
+    let latest: OrderedProcessedStream | null = null;
+    for (const owned of this.processedRemote.values()) {
+      if (owned.processed && (!latest || owned.processed.order > latest.order)) {
+        latest = owned.processed;
+      }
+    }
+    return latest?.stream ?? null;
   }
 
   /** The first of the speakers in use, or null while the collection is empty. */
@@ -538,21 +552,26 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
   }
 
-  /** Destroys the remote processed stream, letting its processor tear its pipeline down, when there is one. */
+  /** Destroys every call's remote processed stream, letting its processor tear its pipeline down. */
   private destroyRemoteProcessedStream(): void {
-    const processed = this.processedRemote;
-    this.processedRemote = null;
-    if (processed) {
-      destroyProcessed(processed.processor, processed.stream);
+    const owned = [...this.processedRemote.values()];
+    this.processedRemote.clear();
+    for (const each of owned) {
+      if (each.processed) {
+        destroyProcessed(each.processed.processor, each.processed.stream);
+      }
     }
   }
 
   /**
    * Runs a call's remote stream through the remote processor, when one is
    * set: what the call should play. Returns the stream as given without one.
-   * A processor removed or replaced, or a helper destroyed, while it ran
-   * gets its result back to tear down, and the call plays the stream as
-   * given: nothing is recorded that no later cleanup could reach.
+   * What it makes is owned per call, by the call's remote stream: a newer
+   * result for the same call replaces and destroys the older one, and only
+   * {@link AudioHelper.retainRemoteStreams} or the processor's removal lets
+   * it go. A processor removed or replaced, a call released, or a helper
+   * destroyed while it ran gets its result back to tear down: nothing is
+   * recorded that no later cleanup could reach.
    */
   processRemoteStream(stream: MediaStream): Promise<MediaStream> {
     const processor = this.remoteProcessor;
@@ -560,14 +579,49 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       return Promise.resolve(stream);
     }
     const generation = this.remoteGeneration;
+    const token = (this.remoteToken += 1);
+    const owned = this.processedRemote.get(stream) ?? { token, processed: null };
+    owned.token = token;
+    this.processedRemote.set(stream, owned);
     return processor.createProcessedStream(stream).then((processed) => {
       if (this.destroyed || generation !== this.remoteGeneration) {
         destroyProcessed(processor, processed);
         return stream;
       }
-      this.processedRemote = { processor, stream: processed };
+      const current = this.processedRemote.get(stream);
+      if (current !== owned || owned.token !== token) {
+        // Released meanwhile, or overtaken by a newer processing of the
+        // same call: that one's result, if any, is what is played.
+        destroyProcessed(processor, processed);
+        return current?.processed?.stream ?? stream;
+      }
+      const previous = owned.processed;
+      owned.processed = { processor, stream: processed, order: token };
+      if (previous && previous.stream !== processed) {
+        destroyProcessed(previous.processor, previous.stream);
+      }
       return processed;
     });
+  }
+
+  /**
+   * Keeps the remote processed streams of these remote streams — the calls
+   * still in progress — and destroys every other one: a call that ended
+   * takes its processed stream with it, as 's peer-connection close
+   * does, without touching a newer call's. The Device calls it whenever a
+   * call ends.
+   */
+  retainRemoteStreams(live: Iterable<MediaStream | null | undefined>): void {
+    const keep = new Set(live);
+    for (const [stream, owned] of [...this.processedRemote]) {
+      if (keep.has(stream)) {
+        continue;
+      }
+      this.processedRemote.delete(stream);
+      if (owned.processed) {
+        destroyProcessed(owned.processed.processor, owned.processed.stream);
+      }
+    }
   }
 
   /**
@@ -1047,6 +1101,17 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 interface ProcessedStream {
   readonly processor: AudioProcessor;
   readonly stream: MediaStream;
+}
+
+/** A remote processed stream, with the order in which it was made. */
+interface OrderedProcessedStream extends ProcessedStream {
+  readonly order: number;
+}
+
+/** A call's remote processing: the latest one asked for, and what it made. */
+interface RemoteProcessing {
+  token: number;
+  processed: OrderedProcessedStream | null;
 }
 
 /** A local processor's work on one acquisition of the microphone. */
