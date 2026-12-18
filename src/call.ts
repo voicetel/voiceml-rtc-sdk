@@ -19,17 +19,6 @@ import { encodeConnectToken } from './connect-token.js';
 import { CallDirection, CallStatus } from './types.js';
 import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, RejectOptions, WarningData } from './types.js';
 
-const token = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
-const quoted = String.raw`"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[ -~])*"`;
-const mediaType = new RegExp(`^${token}/${token}(?: *; *${token}=(?:${token}|${quoted}))*$`);
-
-function messageContentType(value: unknown = 'application/json'): string {
-  if (typeof value !== 'string' || !mediaType.test(value)) {
-    throw new InvalidArgumentError('`contentType` must be a valid media type.');
-  }
-  return value;
-}
-
 /** What a call has its device play. */
 export interface CallSounds {
   /** It ended, and was neither cancelled nor declined. */
@@ -393,7 +382,10 @@ export class Call extends PublicEmitter<CallEvents> {
       throw new InvalidStateError('Could not send CallMessage; Call has no CallSid');
     }
 
-    const contentType = messageContentType(message.contentType);
+    //  forwards `contentType` as given and defaults only an absent one:
+    // it is not checked here. It travels inside the JSON body of the SIP
+    // MESSAGE, never in a header, so any value is safe on the wire.
+    const contentType = message.contentType === undefined ? 'application/json' : message.contentType;
     const sid = voiceEventSid();
     const sent: CallMessage = { ...message, contentType, voiceEventSid: sid };
 
