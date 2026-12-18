@@ -7,6 +7,17 @@ against a network-free transport (`tests/device.test.ts`, `tests/call.test.ts`),
 and every row a wire can carry is driven the same way through the real SIP
 transport against the fake registrar (`tests/sip-state-machine.test.ts`).
 
+Beyond the row-by-row cases, the machines are tested as models
+(`tests/model/`). An executable encoding of these tables is driven with
+seeded, randomized action sequences against the SDK — through the
+network-free transport (`device-model.test.ts`) and through the fake
+registrar (`sip-model.test.ts`) — and every observable must match the model
+at every step: the device and call states, the exact event streams, the
+promise outcomes and thrown errors, and the transport's side effects. The
+runs are deterministic (seeded), entirely offline, and part of the ordinary
+test suite, so an interleaving the hand-written cases never reach is covered
+on every CI run.
+
 ## Events and exceptions
 
 `Device`, `Call` and `device.audio` raise events as Node's `EventEmitter` does,
