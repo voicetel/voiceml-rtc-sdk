@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
+import { encodeConnectToken } from '../src/connect-token.js';
 import { Device } from '../src/device.js';
 import type { DeviceOptions } from '../src/device.js';
 import { Logger, redact } from '../src/logger.js';
@@ -131,6 +132,10 @@ describe('redact()', () => {
       'X-VoiceML-Bridge-Token: eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXY.Y2lwaGVy.dGFn\r\nCSeq: 1',
       'X-VoiceML-Bridge-Token: [redacted]\r\nCSeq: 1',
     ],
+    [
+      'X-VoiceML-Reconnect: CA' + 'a'.repeat(32) + ':takeover-secret\r\nCSeq: 1',
+      'X-VoiceML-Reconnect: [redacted]\r\nCSeq: 1',
+    ],
     ['refused eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aXY.Y2lwaGVy.dGFn.', 'refused [redacted].'],
     [
       'Contact: <sip:alice@host;transport=ws;pn-provider=fcm;pn-prid=secret_push_token;pn-param=project>',
@@ -242,5 +247,36 @@ describe('what a device logs', () => {
     expect(everything).not.toContain(TOKEN);
     expect(everything).not.toMatch(/eyJ/);
     expect(everything).not.toMatch(/response="[0-9a-f]/);
+  });
+
+  it('at trace, hides a reconnect credential that rides a request or a response header', async () => {
+    const { device, registrar } = makeRig('trace');
+    await device.register();
+    const callSid = 'CA' + 'b'.repeat(32);
+    registrar.script.inviteBehavior = {
+      mode: 'answer',
+      callSid,
+      ringReconnect: 'ringing-secret',
+      answerReconnect: 'answered-secret',
+    };
+    const connectToken = encodeConnectToken({
+      parameters: { CallSid: callSid },
+      customParameters: new Map(),
+      reconnectToken: 'takeover-secret',
+    }) as string;
+    const call = await device.connect({ connectToken });
+    await settled();
+    await settled();
+    expect(call.status()).toBe('open');
+    call.disconnect();
+    await settled();
+
+    // The INVITE carried the takeover credential, and the ring and answer
+    // each delivered one. Whatever a traced line says, none of the three
+    // may appear in it.
+    const everything = lines.join('\n');
+    expect(everything).not.toContain('takeover-secret');
+    expect(everything).not.toContain('ringing-secret');
+    expect(everything).not.toContain('answered-secret');
   });
 });
