@@ -139,7 +139,10 @@ describe('a token replaced while its REGISTER is unanswered', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(held).toBeDefined();
 
-    device.updateToken(tokenOf(3));
+    // Ten minutes, not hours: fake timers fire every keepalive and
+    // re-registration on the way to the notice, and hours of them took this
+    // test past the 5 s timeout under the coverage run .
+    device.updateToken(tokenExpiringAt(NOW + 600, 'alice'));
     spy.mockRestore();
     registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode };
     deliver(held!);
@@ -148,7 +151,7 @@ describe('a token replaced while its REGISTER is unanswered', () => {
 
     expect(errors).toEqual([]);
     expect(device.state).toBe('registered');
-    await vi.advanceTimersByTimeAsync(3 * 3600 * 1000 - 60_000);
+    await vi.advanceTimersByTimeAsync(600_000 - 60_000);
     expect(notices).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(55_000);
     expect(notices).toHaveBeenCalledTimes(1);
