@@ -393,7 +393,7 @@ export interface RegistrarScript {
   registerReject?: { status: number; reason: string; errorCode?: number } | undefined;
   /** Outgoing INVITE behaviour after auth succeeds. */
   inviteBehavior:
-    | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string }
+    | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string; endpointEvents?: string }
     | { mode: 'ring-only'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string }
     | { mode: 'reject'; status: number; reason: string; errorCode?: number };
   /** Whether in-dialog INFO DTMF is accepted (default 200). */
@@ -872,6 +872,9 @@ export class FakeRegistrar {
       }
       if (behavior.answerReconnect) {
         okHeaders.push(`X-VoiceML-Reconnect: ${behavior.answerReconnect}`);
+      }
+      if (behavior.endpointEvents) {
+        okHeaders.push(`X-VoiceML-Endpoint-Events: ${behavior.endpointEvents}`);
       }
       this.reply(msg, 200, 'OK', okHeaders, SAMPLE_ANSWER_SDP, toTag);
     }
