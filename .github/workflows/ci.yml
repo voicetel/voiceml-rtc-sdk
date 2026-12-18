@@ -114,6 +114,18 @@ jobs:
       # High and critical findings fail. Lower ones are listed: see CONTRIBUTING.md.
       - name: Audit the dependencies
         run: npm audit --audit-level=high
+      # Every nested project (the Capacitor and Electron harnesses, and any
+      # added later) has its own lockfile, which the root audit does not read.
+      - name: Audit the nested lockfiles
+        run: |
+          status=0
+          for lock in $(git ls-files '*/package-lock.json'); do
+            dir=$(dirname "$lock")
+            echo "::group::npm audit in $dir"
+            (cd "$dir" && npm audit --audit-level=high) || status=1
+            echo "::endgroup::"
+          done
+          exit $status
       - name: Scan the history for secrets
         env:
           VERSION: 8.30.1
