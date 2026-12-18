@@ -67,11 +67,12 @@ function feedbackEntry(
   now: number,
   generation: number,
   publisherMetadata: Readonly<Record<string, string>>,
+  dscp: boolean,
 ): Entry {
   const payload: Record<string, unknown> = {
     aggressive_nomination: false,
     browser_extension: isBrowserExtension(),
-    dscp: false,
+    dscp,
     ice_restart_enabled: true,
     platform: 'WebRTC',
     sdk_version: VERSION,
@@ -128,16 +129,23 @@ export class EndpointEvents {
   private generation = 0;
   private destroyed = false;
   private readonly publisherMetadata: Record<string, string> = {};
+  private dscpOf: () => boolean = () => false;
 
   constructor(
     private token: () => string,
     private log: Logger,
     private readonly now: () => number = Date.now,
     configuredEndpoint?: string,
-    metadata: { appName?: string | undefined; appVersion?: string | undefined } = {},
+    metadata: {
+      appName?: string | undefined;
+      appVersion?: string | undefined;
+      /** The `dscp` setting in force, as the feedback payload reports it. */
+      dscp?: () => boolean;
+    } = {},
   ) {
     if (metadata.appName !== undefined) this.publisherMetadata.app_name = metadata.appName;
     if (metadata.appVersion !== undefined) this.publisherMetadata.app_version = metadata.appVersion;
+    if (metadata.dscp !== undefined) this.dscpOf = metadata.dscp;
     if (configuredEndpoint !== undefined) {
       const endpoint = validEndpoint(configuredEndpoint, false);
       if (!endpoint) throw new InvalidArgumentError('SipTransport endpointEventsUrl must be an HTTPS /v4/EndpointEvents URL.');
@@ -205,7 +213,7 @@ export class EndpointEvents {
     // publisher does. Never publish an uncorrelated event just because an
     // endpoint happened to be discovered through REGISTER first.
     if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
-    this.entries.push(feedbackEntry(score, issue, direction, call, this.now(), this.generation, metadata));
+    this.entries.push(feedbackEntry(score, issue, direction, call, this.now(), this.generation, metadata, this.dscpOf()));
     this.enforceBounds();
 
     // A direct send resolves after its first attempt. Anything behind another

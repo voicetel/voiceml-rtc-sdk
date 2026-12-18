@@ -159,6 +159,12 @@ export interface SipTransportOptions {
    */
   maxAverageBitrate?: number | undefined;
 
+  /**
+   * Marks the audio of calls as high priority on the network, 's
+   * `dscp` option. Defaults to `true`, as 's does.
+   */
+  dscp?: boolean | undefined;
+
   /** SIP REGISTER expiration interval in seconds. Defaults to 600. */
   registerExpires?: number | undefined;
 
@@ -402,6 +408,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly codecs: readonly string[] | undefined;
   private codecModifier: SessionDescriptionHandlerModifier;
   private maxAverageBitrate: number | undefined;
+  /** Whether the audio of calls from now on is marked high priority. */
+  private dscp: boolean;
   /** The microphone constraints and the speaker of calls from now on. */
   private inputConstraints: MediaTrackConstraints = {};
   /** The stream an application selection holds; calls are given clones of it. */
@@ -517,6 +525,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.codecs = options.codecs;
     this.codecModifier = createCodecModifier(options.codecPreferences ?? DEFAULT_CODEC_PREFERENCES, options.codecs);
     this.maxAverageBitrate = options.maxAverageBitrate;
+    this.dscp = options.dscp ?? true;
     this.registerExpires = duration(options, 'registerExpires', DEFAULT_REGISTER_EXPIRES);
     this.reconnectMinMs = duration(options, 'reconnectMinMs', DEFAULT_RECONNECT_MIN_MS);
     this.reconnectMaxMs = duration(options, 'reconnectMaxMs', DEFAULT_RECONNECT_MAX_MS);
@@ -539,7 +548,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.log.named('EndpointEvents'),
       Date.now,
       options.endpointEventsUrl,
-      { appName: options.appName, appVersion: options.appVersion },
+      { appName: options.appName, appVersion: options.appVersion, dscp: () => this.dscp },
     );
     if (options.push) {
       this.ensurePushController(options.push);
@@ -708,6 +717,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
     if (options.maxAverageBitrate !== undefined) {
       this.maxAverageBitrate = options.maxAverageBitrate;
+    }
+    if (options.dscp !== undefined) {
+      this.dscp = options.dscp;
     }
     if (options.maxCallSignalingTimeoutMs !== undefined) {
       this.maxCallSignalingTimeoutMs = durationOrZero(
@@ -1146,6 +1158,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         if (generation === this.events.currentGeneration) this.events.setEndpoint(url);
       },
       postFeedback: (score, issue, direction, call) => this.events.postFeedback(score, issue, direction, call, metadata),
+      dscp: () => this.dscp,
     };
   }
 

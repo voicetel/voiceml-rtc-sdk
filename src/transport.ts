@@ -52,6 +52,7 @@ export interface TransportUpdateOptions {
   appName?: string | undefined;
   appVersion?: string | undefined;
   codecPreferences?: readonly string[] | undefined;
+  dscp?: boolean | undefined;
   maxAverageBitrate?: number | undefined;
   maxCallSignalingTimeoutMs?: number | undefined;
 }

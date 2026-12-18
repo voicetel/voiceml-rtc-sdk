@@ -121,6 +121,14 @@ export interface DeviceOptions {
   maxAverageBitrate?: number;
 
   /**
+   * Marks the audio of calls as high priority on the network, as 's
+   * Device option: the DSCP marking of the media packets, in the browsers
+   * that do it. Defaults to `true`, as 's does. The same as
+   * `sip.dscp`, and overridden by it. A custom `transport` ignores it.
+   */
+  dscp?: boolean;
+
+  /**
    * A stream to use as the audio input of every call in place of the
    * microphone, as 's Device option is: no permission is asked for and
    * no microphone is opened. Each call takes a clone of it, so closing the
@@ -224,7 +232,7 @@ function refreshLead(given: number | undefined): number {
 }
 
 /** The options of 's Device that are the transport's here. */
-const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
+const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'dscp', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
 
 /** The transport that was given, or the built-in one. */
 function transportOf(token: string, options: DeviceOptions | undefined): Transport {
@@ -766,14 +774,14 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /** The options of later calls that are the transport's to change. */
   private forwardTransportOptions(options: UpdateDeviceOptions): void {
-    const { appName, appVersion, codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
+    const { appName, appVersion, codecPreferences, dscp, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
     const hasAppName = Object.prototype.hasOwnProperty.call(options, 'appName');
     const hasAppVersion = Object.prototype.hasOwnProperty.call(options, 'appVersion');
-    if (hasAppName || hasAppVersion || codecPreferences !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
+    if (hasAppName || hasAppVersion || codecPreferences !== undefined || dscp !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
       this.transport.updateOptions?.({
         ...(hasAppName ? { appName } : {}),
         ...(hasAppVersion ? { appVersion } : {}),
-        codecPreferences, maxAverageBitrate, maxCallSignalingTimeoutMs,
+        codecPreferences, dscp, maxAverageBitrate, maxCallSignalingTimeoutMs,
       });
     }
   }
