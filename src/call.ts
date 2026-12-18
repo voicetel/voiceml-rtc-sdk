@@ -352,7 +352,8 @@ export class Call extends PublicEmitter<CallEvents> {
 
   /**
    * Sends a message to the application and returns its voiceEventSid at once.
-   * `messageSent` is raised once the platform took it, with the full message;
+   * `messageSent` is raised once the platform took it, with the message as
+   * given (content, contentType, messageType) and its voiceEventSid;
    * `error` is raised if it could not be sent.
    *
    * Throws if the message has no content or no message type, if the call
@@ -382,15 +383,20 @@ export class Call extends PublicEmitter<CallEvents> {
       throw new InvalidStateError('Could not send CallMessage; Call has no CallSid');
     }
 
-    //  forwards `contentType` as given and defaults only an absent one:
-    // it is not checked here. It travels inside the JSON body of the SIP
-    // MESSAGE, never in a header, so any value is safe on the wire.
-    const contentType = message.contentType === undefined ? 'application/json' : message.contentType;
+    // As 's does, messageSent repeats exactly these four fields as the
+    // application gave them: an absent `contentType` stays undefined there.
+    // Only the wire defaults it, as 's signalling does. It is not
+    // checked: it travels inside the JSON body of the SIP MESSAGE, never in a
+    // header, so any value is safe on the wire.
     const sid = voiceEventSid();
-    const sent: CallMessage = { ...message, contentType, voiceEventSid: sid };
+    const sent: CallMessage = { content, contentType: message.contentType, messageType, voiceEventSid: sid };
+    const wire: CallMessage = {
+      ...sent,
+      contentType: sent.contentType === undefined ? 'application/json' : sent.contentType,
+    };
 
     void this.send(
-      (media) => media.sendMessage(sent),
+      (media) => media.sendMessage(wire),
       () => this.emit('messageSent', sent),
     );
 
