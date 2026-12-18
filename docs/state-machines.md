@@ -98,7 +98,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### The expiry notice
 
-`tokenWillExpire` is counted as in `the reference SDK` 2.19.1
+`tokenWillExpire` is counted as in `the reference SDK` 2.19.2
 (`tests/token-lifecycle.test.ts` runs both side by side):
 
 - From the first connection to the platform, which `register()` or `connect()`
@@ -118,7 +118,7 @@ one. Here only the token in use has a notice.
 
 ### Placing and answering
 
-As in `the reference SDK` 2.19.1 (`Device.connect`, `isBusy`, `beforeAccept`),
+As in `the reference SDK` 2.19.2 (`Device.connect`, `isBusy`, `beforeAccept`),
 pending invitations can coexist and do not make the device busy. Placing a
 call silently ignores pending invitations. Accepting an invitation makes the
 device busy before media opens and disconnects any previous active call.

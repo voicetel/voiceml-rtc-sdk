@@ -317,7 +317,7 @@ const call = await device.connect({ params: { To: '+12025550123' } });
 call.on('error', (error) => console.error(error));
 ```
 
-The comparison below is with the type declarations of `the reference SDK` 2.19.1.
+The comparison below is with the type declarations of `the reference SDK` 2.19.2.
 
 ### What matches
 
@@ -376,7 +376,7 @@ The ringtone is played on `device.audio.ringtoneDevices` and the others on `spea
 
 ### Codecs
 
-VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.1 does, set
+VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.2 does, set
 `codecPreferences`:
 
 ```ts
