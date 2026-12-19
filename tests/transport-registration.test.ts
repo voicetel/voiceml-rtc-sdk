@@ -75,6 +75,37 @@ describe('a refused unregister()', () => {
     expect(registers()).toBe(before);
     expect(device.state).toBe('unregistered');
   });
+
+  it('refreshes before a shorter registrar-granted binding expires', async () => {
+    // The registrar grants 60 s where the REGISTER asks for 600.
+    const registrar = new FakeRegistrar(DOMAIN);
+    registrar.script.registerExpires = '60';
+    const device = new Device(tokenFor('alice'), {
+      logLevel: 'silent',
+      sip: {
+        domain: DOMAIN,
+        reconnectMinMs: 1_000,
+        reconnectJitter: false,
+        transportConstructor: registrar.transportConstructor(),
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    devices.push(device);
+    await device.register();
+    const registers = () => registrar.received.filter((message) =>
+      !message.isResponse && message.method === 'REGISTER' && headerOf(message, 'authorization') !== undefined).length;
+
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable' };
+    await expect(device.unregister()).rejects.toMatchObject({ code: expect.any(Number) });
+    registrar.script.registerReject = undefined;
+    expect(device.state).toBe('registered');
+
+    // Half of the granted 60 s: the refresh must already have gone out.
+    const before = registers();
+    await tick(40_000);
+    expect(registers()).toBeGreaterThan(before);
+    expect(device.state).toBe('registered');
+  });
 });
 
 describe('an unregister() whose socket is lost', () => {
