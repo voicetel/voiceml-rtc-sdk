@@ -15,7 +15,7 @@ import { Call } from './call.js';
 import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
-import { AudioHelper } from './media/audio-helper.js';
+import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
@@ -136,8 +136,11 @@ export interface DeviceOptions {
    * call leaves the stream to the application. A selection made afterwards
    * with `device.audio.setInputDevice` replaces it, and `device.audio` is not
    * told of the stream: its `inputDevice` and `inputStream` stay what was
-   * selected there, as in 's SDK. A custom `transport` decides what it
-   * does with it.
+   * selected there, as in 's SDK. A local processor of
+   * `device.audio.addProcessor` does not apply to it, as 's does not:
+   * the stream is the call's input as it is. The constraints of
+   * `setAudioConstraints` stay in force for a microphone opened later. A
+   * custom `transport` decides what it does with it.
    *
    * `updateOptions({ fileInputStream })` replaces the input of the calls in
    * progress, all of them or none, as well as of later calls. It throws
@@ -447,7 +450,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (options.fileInputStream) {
       // No microphone is opened for a call of this device: each takes a clone
       // of the stream, as it does of a microphone chosen with setInputDevice.
-      void this.transport.useInputStream?.(Promise.resolve(options.fileInputStream), {}).catch(() => undefined);
+      void this.transport.useInputStream?.(Promise.resolve(options.fileInputStream)).catch(() => undefined);
     }
     this.tokenValue = token;
     this.options = {
@@ -663,6 +666,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
     let media: TransportCall;
     try {
       media = await this.transport.connect(params, options);
+    } catch (error) {
+      // No Call was made, so none will end: the microphone it opened goes
+      // now. The release asks whether the device is idle in its own turn,
+      // after makingCall is cleared below.
+      this.releaseCallInput();
+      throw error;
     } finally {
       this.makingCall = false;
     }
@@ -852,7 +861,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * `error`, since updateOptions has returned by then.
    */
   private useFileInputStream(stream: MediaStream): void {
-    this.transport.useInputStream!(Promise.resolve(stream), {}).catch((error: unknown) => {
+    // In turn with device.audio's own input changes: a setInputDevice asked
+    // for before lands before it.
+    const change = (): Promise<void> => this.transport.useInputStream!(Promise.resolve(stream));
+    (this.audio ? inInputTurn(this.audio, change) : change()).catch((error: unknown) => {
       if (this.inState('destroyed')) {
         return;
       }
@@ -890,6 +902,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     // The calls learn the helper's remote processing through the transport.
     if (transport instanceof SipTransport) {
       transport.remoteStreamProcessor = (stream) => helper.processRemoteStream(stream);
+      transport.localInputOpener = () => helper.openCallInput();
     }
     return helper;
   }
@@ -924,6 +937,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
   // direct comparison would be judged against what it was before.
   private inState(...states: DeviceStateName[]): boolean {
     return states.includes(this.stateValue);
+  }
+
+  /** Lets the audio helper release the microphone the calls opened, once the device has no call. */
+  private releaseCallInput(): void {
+    this.audio?.releaseCallInput(() => !this.isBusy && !this.makingCall);
   }
 
   private activeCall(): Call | undefined {
@@ -1028,6 +1046,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
     // The processed remote stream of the ended call belongs to it alone:
     // what the calls that remain do not play is released.
     this.audio?.retainRemoteStreams(this.calls.map((call) => call.getRemoteStream()));
+    // The microphone the calls opened through the local processor goes
+    // once no call is left, as 's goes with its call.
+    this.releaseCallInput();
     if (this.arriving.delete(ended) && this.arriving.size === 0) {
       this.sounds.stop('incoming');
     }
