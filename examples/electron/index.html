@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Scripts from this app only; signalling to the platform over wss:. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; connect-src wss: https:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+    />
+    <title>VoiceML RTC in Electron</title>
+  </head>
+  <body style="font-family: system-ui, sans-serif; margin: 2rem">
+    <h1>VoiceML RTC in Electron</h1>
+    <p>Device: <strong id="state">not started</strong></p>
+    <p>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+    </p>
+    <p>
+      <label>To <input id="to" placeholder="+12025550123 or client:bob" /></label>
+      <button id="call" disabled>Call</button>
+      <button id="answer" disabled>Answer</button>
+      <button id="hangup" disabled>Hang up</button>
+    </p>
+    <script type="module" src="./src/renderer.ts"></script>
+  </body>
+</html>

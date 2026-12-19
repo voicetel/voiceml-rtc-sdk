@@ -1,0 +1,64 @@
+# 🔑 Token server (Node)
+
+A dependency-free Node server that mints short-lived VoiceML access tokens. Every browser example in this folder fetches its token from it.
+
+The browser never holds a SIP password or a key secret. Your backend signs a token with a **signing key** and hands only the token to the client, which passes it to `new Device(token)`.
+
+## What it does
+
+`GET /api/voiceml/token?identity=alice` answers:
+
+```json
+{ "identity": "alice", "token": "eyJhbGciOiJIUzI1NiIs…", "expiresAt": "2026-12-19T13:00:00.000Z" }
+```
+
+[`token.mjs`](token.mjs) builds the token in the platform's format, a JWT in the shape of a  Voice access token:
+
+| Part | Value |
+| --- | --- |
+| Header | `{ "alg": "HS256", "typ": "JWT", "cty": "twilio-fpa;v=1" }` |
+| `iss` | The signing key SID (`SK…`) |
+| `sub` | The account SID (`AC…`) |
+| `iat`, `exp` | Issued and expiry times in seconds; at most 24 hours apart |
+| `jti` | `SK…-<random>`, unique per token |
+| `grants.identity` | Who the device registers as: 1 to 121 ASCII letters, digits or underscores. Calls to `client:alice` ring it |
+| `grants.voice.incoming.allow` | `true`: the device may receive calls |
+| `grants.voice.outgoing.application_sid` | Optional. The TwiML application (`AP…`) whose Voice URL answers the device's outgoing calls. The `params` of `device.connect({ params })` reach it as request parameters |
+
+The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints  Voice access tokens produces the same shape, if you already have one.
+
+## Setup
+
+1. **Get the account SID** from your VoiceML account.
+2. **Create a signing key.** It is an API key resource of the account, separate from the account API key you use for REST calls. Create one with the REST API, and store the `secret` it returns: it is shown only once.
+
+   ```bash
+   curl -X POST "https://voiceml.voicetel.com/2010-04-01/Accounts/$VOICEML_ACCOUNT_SID/Keys.json" \
+     -u "$VOICEML_ACCOUNT_SID:$VOICEML_API_KEY" \
+     --data-urlencode "FriendlyName=browser tokens"
+   ```
+
+   The answer's `sid` (`SK…`) is `VOICEML_SIGNING_KEY_SID`, and its `secret` is `VOICEML_SIGNING_KEY_SECRET`.
+3. **Optional: for outgoing calls**, create a TwiML application whose Voice URL returns the TwiML for the call (for example a `<Dial>` to the `To` parameter), and set its SID as `VOICEML_TWIML_APP_SID`. Without it, devices can register and receive calls but not place them.
+4. **Configure and run:**
+
+   ```bash
+   cp .env.example .env    # then fill it in
+   npm start
+   ```
+
+   `npm start` runs `node --env-file=.env server.mjs`, so Node 20.19 or later is all it needs.
+
+## Test
+
+```bash
+npm test
+```
+
+The tests use made-up credentials. They check the header, claims and signature, and that the SDK's own `decodeToken` reads the identity and expiry.
+
+## Before production
+
+- **Authenticate first.** This server gives a token to anyone, for any identity they ask for. A real endpoint checks who the user is (session, login) and sets the identity itself.
+- **Keep the secret on the server.** Load it from your secret store, never ship it to a client, and rotate the key if it leaks.
+- **Keep tokens short-lived.** The SDK raises `tokenWillExpire` before `exp`; answer it with `device.updateToken(await fetchToken())`, as the browser examples do.

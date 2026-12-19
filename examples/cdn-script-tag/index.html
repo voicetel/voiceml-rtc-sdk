@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VoiceML RTC from a CDN</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+      input { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      #log { background: #f4f4f4; height: 14rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; }
+    </style>
+  </head>
+  <body>
+    <h1>VoiceML RTC from a CDN</h1>
+
+    <p>
+      <label>Token server <input id="server" value="http://localhost:3000" /></label>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+    </p>
+    <p>
+      <label>To <input id="to" placeholder="+12025550123 or client:bob" /></label>
+      <button id="call" disabled>Call</button>
+      <button id="accept" disabled>Accept</button>
+      <button id="mute" disabled>Mute</button>
+      <button id="hangup" disabled>Hang up</button>
+    </p>
+    <p>
+      <label>DTMF <input id="digits" size="8" placeholder="123#" /></label>
+      <button id="send-digits" disabled>Send</button>
+    </p>
+
+    <pre id="log"></pre>
+
+    <!--
+      The bundle includes sip.js and defines one global, VoiceML. Pin an
+      exact version so the page cannot change under you, and consider adding
+      the integrity hash jsDelivr shows for the file.
+    -->
+    <script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

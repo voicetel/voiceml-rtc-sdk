@@ -15,6 +15,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 - [Features](#-features)
 - [Installation](#-installation)
 - [Quickstart](#-quickstart)
+- [Examples](#-examples)
 - [Authentication](#-authentication)
 - [API Overview](#-api-overview)
 - [Error Handling](#-error-handling)
@@ -139,6 +140,19 @@ outgoing.on('accept', () => {
 });
 outgoing.on('disconnect', () => console.log('Outgoing call closed'));
 ```
+
+## 🧪 Examples
+
+Runnable examples, each with its own README, are in [`examples/`](examples). CI builds them against the current source.
+
+| Example | What it shows |
+| --- | --- |
+| [`token-server`](examples/token-server) | Minting short-lived access tokens in Node, with no dependencies |
+| [`browser-quickstart`](examples/browser-quickstart) | Register, call, answer, mute, DTMF and hang up from a plain HTML page |
+| [`cdn-script-tag`](examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
+| [`react`](examples/react) | A `useDevice` hook and a dialer component |
+| [`-migration`](examples/-migration) | The same code on `the reference SDK` and on this SDK, side by side |
+| [`electron`](examples/electron) and [`capacitor`](examples/capacitor) | Minimal desktop and mobile shells |
 
 ## 🔑 Authentication
 

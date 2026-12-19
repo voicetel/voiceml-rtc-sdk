@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>VoiceML RTC</title>
+  </head>
+  <body style="font-family: system-ui, sans-serif; margin: 1.5rem">
+    <h1>VoiceML RTC</h1>
+    <p>Device: <strong id="state">not started</strong></p>
+    <p>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+    </p>
+    <p>
+      <label>To <input id="to" placeholder="+12025550123" inputmode="tel" /></label>
+    </p>
+    <p>
+      <button id="call" disabled>Call</button>
+      <button id="answer" disabled>Answer</button>
+      <button id="mute" disabled>Mute</button>
+      <button id="hangup" disabled>Hang up</button>
+    </p>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

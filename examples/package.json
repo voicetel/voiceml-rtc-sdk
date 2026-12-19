@@ -1,0 +1,17 @@
+{
+  "name": "voiceml-rtc-examples",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runnable examples for the VoiceML RTC SDK, built in CI against this checkout",
+  "workspaces": [
+    "token-server",
+    "browser-quickstart",
+    "react",
+    "-migration",
+    "electron",
+    "capacitor"
+  ],
+  "scripts": {
+    "check": "npm run test --workspace token-server && npm run build --workspaces --if-present"
+  }
+}
