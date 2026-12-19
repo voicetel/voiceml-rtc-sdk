@@ -7,7 +7,8 @@
     "rootDir": "./src",
     "inlineSources": true,
     "declaration": true,
-    "declarationMap": false
+    "declarationMap": false,
+    "stripInternal": true
   },
   "include": ["src/**/*"]
 }
