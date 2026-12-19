@@ -72,12 +72,13 @@ export interface ConnectOptions extends AcceptOptions {
 
   /**
    * The {@link Call.connectToken} of a call this device takes over: the
-   * manual reconnect of 's Voice SDK (the #100 contract). The token is
+   * manual reconnect of 's Voice SDK (the token contract the platform
+   * matches). The token is
    * parsed before the call is placed - a malformed one throws at once with
    * 's 'Cannot parse connectToken', one without a CallSid or credential
    * with 'Invalid connectToken' - and the call the token names must be one
    * this same account, identity and registration domain can take: the
-   * platform checks it and refuses otherwise . `params` is ignored then,
+   * platform checks it and refuses otherwise. `params` is ignored then,
    * as by 's: the custom parameters of that call are sent again.
    */
   connectToken?: string;
@@ -301,7 +302,7 @@ async function playOn(transport: Transport, deviceIds: readonly string[]): Promi
 
 // The parameters of a call, checked. A connectToken takes a call over: the
 // custom parameters it captured are sent, and not `params`, and the token itself
-// reaches the INVITE's reconnect header (the platform's redemption, #568).
+// reaches the INVITE's reconnect header (the platform's redemption).
 // A malformed token throws at once, 's text, before anything is sent.
 function paramsOf(options: ConnectOptions): Record<string, string> {
   const params = { ...(connectTokenParams(options) ?? options.params) };
