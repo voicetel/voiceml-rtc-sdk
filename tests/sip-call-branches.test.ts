@@ -202,7 +202,7 @@ describe('SipTransportCall uncovered branches', () => {
   // not retain the early dialog of a plain 180, so neither send can reach the
   // wire while ringing without working around sip.js internals. The refusal is
   // recorded in docs/-differences.md.
-  it('reports SignalingConnectionError when sendDigits or sendMessage runs before the dialog is established', async () => {
+  it('keeps digits and messages given while the call rings for the answer', async () => {
     const { device, registrar } = makeRig();
     registrar.script.inviteBehavior = {
       mode: 'ring-only',
@@ -216,7 +216,9 @@ describe('SipTransportCall uncovered branches', () => {
     expect(call.parameters.CallSid).toBe('CA66666666666666666666666666666666');
 
     const errors: VoiceMLError[] = [];
+    const sent: unknown[] = [];
     call.on('error', (err) => errors.push(err));
+    call.on('messageSent', (m) => sent.push(m));
 
     call.sendDigits('1');
     const sid = call.sendMessage({
@@ -226,12 +228,21 @@ describe('SipTransportCall uncovered branches', () => {
     });
 
     expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
-    await vi.waitFor(() => expect(errors).toHaveLength(2));
-    expect(errors[0].code).toBe(ErrorCode.SignalingConnectionError);
-    expect(errors[1].code).toBe(ErrorCode.SignalingConnectionError);
+    await flushMicrotasks();
+    // 's contract: void return, a SID at once, and no error while the
+    // call rings — the traffic waits for the answer, nothing is on the wire.
+    expect(errors).toHaveLength(0);
+    expect(sent).toHaveLength(0);
     expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(
       false,
     );
+
+    registrar.answerRingingCall();
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'MESSAGE')).toBe(true);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(errors).toHaveLength(0);
   });
 
   it.each([false, true])('reports blocked playback and retries only while connected (ended: %s)', async (ended) => {
