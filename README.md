@@ -121,8 +121,11 @@ device.on('error', (err: VoiceMLError) => {
 await device.register();
 
 // Await initial input, connection and INVITE setup (up to 800 UTF-8 bytes of
-// parameters). An early failure rejects here, before any Call is exposed. With
-// no network, this waits until there is one, as 's does.
+// parameters). An early failure rejects here, before any Call is exposed —
+// except a microphone the browser refused, which is the call's own failure:
+// connect() still resolves, and the call ends with `disconnect`, then
+// `error` 31401. With no network, this waits until there is one, as
+// 's does.
 const outgoing = await device.connect({
   params: { To: '+12025550123', accountRef: 'order-42' },
 });
@@ -155,7 +158,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | --- | --- | --- |
 | `new Device(token, options)` | constructor | Creates a device in `unregistered` state without opening a socket |
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
-| `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
+| `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists, except a microphone the browser refused, which ends the call with `disconnect`, then `error` 31401 or 31402. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |

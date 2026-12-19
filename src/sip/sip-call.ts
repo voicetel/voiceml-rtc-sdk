@@ -1481,6 +1481,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.emitClosed(this.pendingEnd);
   }
 
+  /**
+   * Ends the call whose initial microphone acquisition failed, as 's
+   * 2.19.2 ends one: the call closes with `disconnect`, then the error. The
+   * transport resolves connect() with the call and invokes this in its own
+   * turn, once the Device has exposed the call.
+   */
+  failInitialInput(error: VoiceMLError): void {
+    this.fail(error);
+  }
+
   reject(options?: RejectOptions): void {
     // What was queued while the call rang is never sent: the refusal ends
     // the call without emitClosed, so its waiters settle here instead.

@@ -20,7 +20,7 @@ import type {
   UserAgentOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ErrorCode, InvalidArgumentError, asVoiceMLError, isVoiceMLError, voiceMLError } from '../errors.js';
+import { ErrorCode, InvalidArgumentError, asVoiceMLError, isMicrophoneError, isVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
 import { buildPushContactParams } from '../push/contact-params.js';
@@ -1192,6 +1192,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
       return call;
     } catch (error) {
+      const failure = asVoiceMLError(error);
+      if (isMicrophoneError(failure)) {
+        // 's 2.19.2 resolves connect() with the Call whose microphone
+        // was refused: the call ends — disconnect, then the error — once the
+        // Device has exposed it. The next turn, so the Device's own
+        // continuation attaches the public Call first.
+        setTimeout(() => call.failInitialInput(failure), 0);
+        return call;
+      }
       // The Device has no Call to report yet. End the transport call silently
       // and give the promise the same failure instead of scheduling events.
       this.calls.delete(call);
@@ -1200,7 +1209,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.useWaitingToken();
         this.onPushRegistrationChange();
       });
-      throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
+      throw failure;
     }
   }
 
