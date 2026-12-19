@@ -79,7 +79,10 @@ releases in the supported range lack). In those runtimes
 
 The gate fails when any feature needs a newer engine than the table above, or
 when that table, or the one in the README, no longer states the minimums the
-script declares. It runs in CI with the script tests (`npm run test:scripts`),
+script declares. Dotted member calls and string-literal computed calls such as
+`items['findLast']()` are both scanned. Regular-expression literals and
+string-literal `RegExp` constructors are checked for the syntax features in the
+table. It runs in CI with the script tests (`npm run test:scripts`),
 after `npm ci` has built the package. To run it on its own after a build:
 
 ```sh
@@ -92,5 +95,20 @@ The gate is static, plus a load in Node. It does not run the SDK in the oldest
 browsers or devices. The live browser checks run on current Chromium, Firefox
 and Safari ([live checks](live-checks.md)). Real-device runs on the oldest
 supported Android WebView, iOS WKWebView and Electron are tracked separately.
+
+A dynamic property name, as in `items[name]()`, cannot be resolved by this
+static scan and is not inspected. Likewise, a dynamic regular-expression
+pattern or flags value, as in `new RegExp(pattern, flags)`, is not parsed:
+only regular-expression literals and constructors whose pattern and flags are
+both string literals are checked. Keep those cases conservative and review
+them when changing the support floor.
+
+The API table is not a model of every browser web API. Output-device selection
+through `HTMLMediaElement.setSinkId()`, WebRTC methods such as
+`RTCRtpSender.setParameters()`, and Web Audio need source review and runtime
+testing too. Their feature detection and fallback behavior are not proved by
+this gate. The Node smoke load checks module initialization; browser media,
+permission, autoplay and recovery paths are not executed by it.
+
 Before you deploy to an older runtime, test playback, microphone permission
 and wake behaviour on it.
