@@ -32,6 +32,10 @@ The type declarations are compatible with 0.3.0, but five behaviours an applicat
   - Adding a local processor before the devices are known waits at most five seconds for a reading still running. A reading that never settled, seen on some embedded WebViews, held `addProcessor()` and every later `setInputDevice()` and `setAudioConstraints()` for good.
 - A codec restriction (`sip.codecs`) whose codecs the browser does not offer leaves the offer as the browser made it. Before, the audio line was left with comfort noise and `telephone-event` alone, an offer no peer can play.
 - The reconnect credential in the `X-VoiceML-Reconnect` header of a takeover INVITE, and of the replies that carry a new one, is taken out of every logged line, as `Authorization` is. At `trace` it was logged verbatim.
+- The registration lifetime the registrar granted is read from this device's own `Contact`, matched as sip.js matches it, and no longer from the first one listed, which can belong to another device of the same user. A `Contact` granted `expires=0` is no grant, `x-expires=` no longer counts, and a kept registration waits at least a second before refreshing.
+- Input changes are made in the order they were asked for: `device.audio.setInputDevice()` and `updateOptions({ fileInputStream })` overlapping no longer leave the calls on whichever finished last, and a failed change goes back to the input the change before it left, no longer to a microphone nobody chose. A `fileInputStream` keeps the constraints of `setAudioConstraints()` for a microphone opened later.
+- A codec restriction that names `cn` or `telephone-event` along with codecs the browser does not offer also leaves the offer as the browser made it.
+- `Authorization`, `Proxy-Authorization`, `X-VoiceML-Bridge-Token` and `X-VoiceML-Reconnect` headers written with whitespace before the colon, or with a value folded onto the following lines, are taken out of the log too.
 
 ### Added
 
