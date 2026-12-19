@@ -26,9 +26,8 @@ run (`gh run rerun <run-id> --failed`) finishes a release that stopped half
 way, and a duplicate run does nothing.
 
 The live acceptance (the live call gate, the platform matrix, and the Safari,
-push and PSTN lanes) is **not** required by default: the owner deferred live
-device testing for the public launch. It stays available as an explicit gate:
-see [Requiring the live acceptance](#requiring-the-live-acceptance).
+push and PSTN lanes) is **not** required by default. It stays available as an
+explicit gate: see [Requiring the live acceptance](#requiring-the-live-acceptance).
 
 ## 0. One-time setting (repository owner)
 
@@ -63,8 +62,7 @@ organization) that publishes the Node SDK, `@voicetel.com/voiceml`.
 
 Nothing else is needed for npm. The package's `repository` field already
 names this repository, which provenance checks. **Provenance needs a public
-repository**: npm refuses a provenance statement from a private one, so tag
-the first release after the repository is made public.
+repository**: npm refuses a provenance statement from a private one.
 
 ### GitHub Packages and the GitHub Release
 
@@ -254,7 +252,7 @@ export checks. A publish of a commit that fails either gate is refused.
 
 ## 4. Record the evidence
 
-Post on the release task: the tag and its commit SHA, the Publish run ID and
-its summary, the npm and GitHub Packages versions, the release URL, and,
-when the live gate was required, the run ID of `live-release.yml` and of each
-lane with its `headSha`. Only then is the release complete.
+Record the tag and its commit SHA, the Publish run ID and its summary, the
+npm and GitHub Packages versions, the release URL, and, when the live gate
+was required, the run ID of `live-release.yml` and of each lane with its
+`headSha`. Only then is the release complete.
