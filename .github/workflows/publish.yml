@@ -108,9 +108,11 @@ jobs:
       - name: Pack
         run: |
           mkdir -p "$RUNNER_TEMP/release"
-          npm pack --pack-destination "$RUNNER_TEMP/release" --json > "$RUNNER_TEMP/pack.json"
-          tarball="$RUNNER_TEMP/release/$(node -p "require(process.env.RUNNER_TEMP + '/pack.json')[0].filename")"
-          test -s "$tarball"
+          npm pack --pack-destination "$RUNNER_TEMP/release"
+          # The directory holds that one tarball.
+          tarballs=("$RUNNER_TEMP"/release/*.tgz)
+          test "${#tarballs[@]}" -eq 1 && test -s "${tarballs[0]}"
+          tarball=${tarballs[0]}
           # The pack rebuilt dist/, which Git ignores: the tree is still the tag's.
           test -z "$(git status --porcelain --untracked-files=all)"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
