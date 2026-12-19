@@ -127,6 +127,20 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    */
   private callInput: MediaStream | null = null;
 
+  /** Whether the calls' default microphone is being opened, out of the helper's turns. */
+  private openingCallInput = false;
+
+  /** Settles once the calls' default microphone being opened has landed or failed. */
+  private callInputOpening: Promise<void> = Promise.resolve();
+
+  /**
+   * The acquisitions handed to the sink that it has not taken yet. A call
+   * that starts while one is pending waits for it, as 's `connect()`
+   * waits for a selection in flight, rather than opening one of its own
+   * that the sink would put in force after it.
+   */
+  private handovers = 0;
+
   /**
    * The stream the local processor made of the held microphone, when there
    * is one, with the processor that made it: its teardown goes through that
@@ -695,37 +709,41 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private async acquireHeld(device: MediaDeviceInfo): Promise<void> {
     this.assertNotDestroyed();
     const constraints = this.constraintsFor(device, this.constraints);
-    const { stream, processed } = await this.acquireProcessed(constraints, (acquisition) =>
-      this.sink.useInputStream!(acquisition, constraints),
+    await this.acquireProcessed(
+      constraints,
+      (acquisition) => this.sink.useInputStream!(acquisition, constraints),
+      (stream, processed) => {
+        this.replaceLocalProcessedStream(processed);
+        const previous = this.selectedStream;
+        this.selectedStream = stream;
+        this.input = device;
+        // A selection takes over from the microphone the calls opened.
+        const opened = this.callInput;
+        this.callInput = null;
+        this.maybeStartPollingVolume();
+        if (previous && previous !== stream && !sharesTrack(previous, stream)) {
+          stop(previous);
+        }
+        if (opened && opened !== stream && !sharesTrack(opened, stream)) {
+          stop(opened);
+        }
+      },
     );
-    this.replaceLocalProcessedStream(processed);
-    const previous = this.selectedStream;
-    this.selectedStream = stream;
-    this.input = device;
-    // A selection takes over from the microphone the calls opened.
-    const opened = this.callInput;
-    this.callInput = null;
-    this.maybeStartPollingVolume();
-    if (previous && previous !== stream && !sharesTrack(previous, stream)) {
-      stop(previous);
-    }
-    if (opened && opened !== stream && !sharesTrack(opened, stream)) {
-      stop(opened);
-    }
   }
 
   /**
    * Opens a microphone with these constraints and hands the sink the
-   * acquisition, run through the local processor in force: the raw stream
-   * and what the processor made of it, once the sink has taken it. The
-   * previous processed stream stays up until the caller commits: the calls
-   * in progress send clones of it, and a capture that fails or a sink that
+   * acquisition, run through the local processor in force, and commits the
+   * raw stream and what the processor made of it once the sink has taken
+   * it. The previous processed stream stays up until then: the calls in
+   * progress send clones of it, and a capture that fails or a sink that
    * refuses must leave them sending.
    */
   private async acquireProcessed(
     constraints: MediaTrackConstraints,
     handOver: (acquisition: Promise<MediaStream>) => Promise<void>,
-  ): Promise<{ stream: MediaStream; processed: ProcessedStream | null }> {
+    commit: (stream: MediaStream, processed: ProcessedStream | null) => void,
+  ): Promise<void> {
     // The acquisition itself is handed to the sink, not its result: a call
     // that starts while it runs waits for it instead of opening a
     // microphone of its own that is stale the moment this one lands. Its
@@ -748,27 +766,34 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     // A sink that never looks at the acquisition must not turn its failure
     // into an unhandled rejection.
     creation.acquisition.catch(() => undefined);
+    // Counted until it is committed or has failed, not only until the sink
+    // took it: a call that starts in between must still wait for it.
+    this.handovers += 1;
     try {
-      await handOver(creation.acquisition);
-    } catch (error) {
-      await creation.acquisition.catch(() => undefined);
-      creation.discard();
-      const source = await raw.catch(() => undefined);
-      if (source) {
-        stop(source);
+      try {
+        await handOver(creation.acquisition);
+      } catch (error) {
+        await creation.acquisition.catch(() => undefined);
+        creation.discard();
+        const source = await raw.catch(() => undefined);
+        if (source) {
+          stop(source);
+        }
+        throw error;
       }
-      throw error;
-    }
 
-    const stream = await raw;
-    // Taken only while its processor is still the one in force: one that
-    // is gone has what it made destroyed, as no later cleanup could reach it.
-    const processed = creation.take();
-    if (this.destroyed) {
-      stop(stream);
+      const stream = await raw;
+      // Taken only while its processor is still the one in force: one that
+      // is gone has what it made destroyed, as no later cleanup could reach it.
+      const processed = creation.take();
+      if (this.destroyed) {
+        stop(stream);
+      }
+      this.assertNotDestroyed();
+      commit(stream, processed);
+    } finally {
+      this.handovers -= 1;
     }
-    this.assertNotDestroyed();
-    return { stream, processed };
   }
 
   /**
@@ -779,70 +804,70 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * waits for it instead of capturing the raw microphone on its own. The
    * microphone is the calls', not a selection — `inputDevice` stays null —
    * and {@link AudioHelper.releaseCallInput} lets it go once no call is
-   * left. Calls that start while it is held take clones of it. The SIP
-   * transport calls this; an application does not.
+   * left. Calls that start while it is held, or opening, take clones of it.
+   * The SIP transport calls this; an application does not.
    */
   openCallInput(): void {
     if (!this.wantsCallInput() || typeof this.sink.useInputStream !== 'function') {
       return;
     }
-    let handOver!: (acquisition: Promise<MediaStream>) => void;
-    let handed = false;
-    const acquisition = new Promise<MediaStream>((resolve) => {
-      handOver = (next): void => {
-        handed = true;
-        resolve(next);
-      };
-    });
-    // Handed over now, in the call's own turn: the change it starts is what
-    // the call's capture waits for.
-    const using = this.sink.useInputStream(acquisition, this.constraintsFor(null, this.constraints));
-    using.catch(() => undefined);
-    void this.inTurn(async () => {
-      // A selection, or another call's acquisition, that committed first
-      // supplies the call already.
-      if (!this.wantsCallInput()) {
-        throw new InvalidStateError('The microphone is supplied already.');
-      }
-      await this.acquireCallInput((next) => {
-        handOver(next);
-        return using;
-      });
-    }).catch((reason: unknown) => {
-      // Never left pending: the call's capture waits for it.
-      if (!handed) {
-        handOver(Promise.reject(reason));
-      }
-      if (!(reason instanceof InvalidStateError)) {
+    // Out of this helper's turns: the sink makes its changes one after
+    // another, and one a turn of this helper is waiting for may come after
+    // this one there. A selection that commits meanwhile takes over.
+    this.openingCallInput = true;
+    const opening = this.acquireCallInput((acquisition, constraints) => this.sink.useInputStream!(acquisition, constraints));
+    this.callInputOpening = opening
+      .catch((reason: unknown) => {
         this.warn(`Unable to acquire the microphone through the audio processor. ${String(reason)}`);
-      }
-    });
+      })
+      .finally(() => {
+        this.openingCallInput = false;
+      });
   }
 
   /** Whether a call that starts now needs the default microphone opened through the processor. */
   private wantsCallInput(): boolean {
-    return !this.destroyed && this.localProcessor !== null && this.input === null && !this.selectedStream && !this.callInput;
+    return (
+      !this.destroyed &&
+      this.localProcessor !== null &&
+      this.input === null &&
+      !this.selectedStream &&
+      !this.callInput &&
+      !this.openingCallInput &&
+      this.handovers === 0
+    );
   }
 
   /**
    * Opens the default microphone through the local processor for the calls,
-   * replacing what they had once the sink has taken it.
+   * replacing what they had once the sink has taken it. A selection that
+   * committed meanwhile supplies the calls instead: what this opened goes.
    */
   private async acquireCallInput(
     handOver: (acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints) => Promise<void>,
   ): Promise<void> {
     this.assertNotDestroyed();
     const constraints = this.constraintsFor(null, this.constraints);
-    const { stream, processed } = await this.acquireProcessed(constraints, (acquisition) =>
-      handOver(acquisition, constraints),
+    await this.acquireProcessed(
+      constraints,
+      (acquisition) => handOver(acquisition, constraints),
+      (stream, processed) => {
+        if (this.input !== null || this.selectedStream) {
+          if (processed) {
+            destroyProcessed(processed.processor, processed.stream, processed.source);
+          }
+          stop(stream);
+          return;
+        }
+        this.replaceLocalProcessedStream(processed);
+        const previous = this.callInput;
+        this.callInput = stream;
+        this.maybeStartPollingVolume();
+        if (previous && previous !== stream && !sharesTrack(previous, stream)) {
+          stop(previous);
+        }
+      },
     );
-    this.replaceLocalProcessedStream(processed);
-    const previous = this.callInput;
-    this.callInput = stream;
-    this.maybeStartPollingVolume();
-    if (previous && previous !== stream && !sharesTrack(previous, stream)) {
-      stop(previous);
-    }
   }
 
   /**
@@ -858,6 +883,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       return;
     }
     void this.inTurn(async () => {
+      // One still opening is released too, once it has landed.
+      await this.callInputOpening;
       const opened = this.callInput;
       if (!opened || this.destroyed || this.input !== null || !idle()) {
         return;
