@@ -529,7 +529,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw new InvalidStateError(`Attempt to register when device is in state "${this.stateValue}". Must be "unregistered".`);
     }
 
-    this.registrationGeneration += 1;
+    // A later register() or unregister() makes this operation stale: its
+    // completion then leaves the state and the error to the newer one.
+    const generation = ++this.registrationGeneration;
     // What a listener throws here is the caller's, once the registration it
     // asked for is through.
     const thrown: unknown[] = [];
@@ -551,27 +553,38 @@ export class Device extends PublicEmitter<DeviceEvents> {
         return;
       }
 
-      if (this.inState('registering')) {
-        detached(() => this.setState('unregistered'));
-      }
-
-      const failure = asVoiceMLError(error);
-      // A page put in the cache gave the request up: that is no fault.
-      if (!this.suspended) {
-        detached(() => this.emit('error', failure));
-      }
-      throw failure;
+      throw this.registrationFailed(error, generation);
     }
 
     // A transport that resolves without having reported the registration
     // has still registered: its promise is the contract. One that reported it
     // may have lost it again by now.
-    if (this.inState('registering')) {
+    if (generation === this.registrationGeneration && this.inState('registering')) {
       detached(() => this.onRegistered());
     }
     if (thrown.length > 0) {
       throw thrown[0];
     }
+  }
+
+  /** Settles a failed register(): the error its promise rejects with. */
+  private registrationFailed(error: unknown, generation: number): VoiceMLError {
+    const failure = asVoiceMLError(error);
+    // A newer registration cycle owns the state and the error event now;
+    // only this call's own promise hears of the failure.
+    if (generation !== this.registrationGeneration) {
+      return failure;
+    }
+
+    if (this.inState('registering')) {
+      detached(() => this.setState('unregistered'));
+    }
+
+    // A page put in the cache gave the request up: that is no fault.
+    if (!this.suspended) {
+      detached(() => this.emit('error', failure));
+    }
+    return failure;
   }
 
   /**
