@@ -498,9 +498,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
     // The first reading of the devices runs on its own from the
     // constructor: a processor added before it lands waits for it rather
-    // than finding no microphone and leaving the calls on the raw one.
+    // than finding no microphone and leaving the calls on the raw one. The
+    // wait is bounded: a reading that never settles, as on some embedded
+    // WebViews, must not hold the turn queue — and every later selection —
+    // for good. A reading that lands after it still acquires through the
+    // processor, as one that lists a microphone only later does.
     if (this.availableInputDevices.size === 0 && this.deviceReads.size > 0) {
-      await Promise.all([...this.deviceReads]);
+      await settledWithin(Promise.all([...this.deviceReads]), DEVICE_READ_WAIT_MS);
       this.assertNotDestroyed();
       if (this.input && this.selectedStream) {
         return this.select(this.input.deviceId, true);
@@ -548,7 +552,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const processed = this.processedLocal;
     this.processedLocal = null;
     if (processed) {
-      destroyProcessed(processed.processor, processed.stream);
+      destroyProcessed(processed.processor, processed.stream, processed.source);
     }
   }
 
@@ -560,7 +564,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const replaced = this.processedLocal;
     this.processedLocal = processed;
     if (replaced && replaced.stream !== processed?.stream) {
-      destroyProcessed(replaced.processor, replaced.stream);
+      destroyProcessed(replaced.processor, replaced.stream, replaced.source);
     }
   }
 
@@ -570,7 +574,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.processedRemote.clear();
     for (const each of owned) {
       if (each.processed) {
-        destroyProcessed(each.processed.processor, each.processed.stream);
+        destroyProcessed(each.processed.processor, each.processed.stream, each.processed.source);
       }
     }
   }
@@ -597,20 +601,20 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.processedRemote.set(stream, owned);
     return processor.createProcessedStream(stream).then((processed) => {
       if (this.destroyed || generation !== this.remoteGeneration) {
-        destroyProcessed(processor, processed);
+        destroyProcessed(processor, processed, stream);
         return stream;
       }
       const current = this.processedRemote.get(stream);
       if (current !== owned || owned.token !== token) {
         // Released meanwhile, or overtaken by a newer processing of the
         // same call: that one's result, if any, is what is played.
-        destroyProcessed(processor, processed);
+        destroyProcessed(processor, processed, stream);
         return current?.processed?.stream ?? stream;
       }
       const previous = owned.processed;
-      owned.processed = { processor, stream: processed, order: token };
+      owned.processed = { processor, stream: processed, source: stream, order: token };
       if (previous && previous.stream !== processed) {
-        destroyProcessed(previous.processor, previous.stream);
+        destroyProcessed(previous.processor, previous.stream, previous.source);
       }
       return processed;
     });
@@ -631,7 +635,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       this.processedRemote.delete(stream);
       if (owned.processed) {
-        destroyProcessed(owned.processed.processor, owned.processed.stream);
+        destroyProcessed(owned.processed.processor, owned.processed.stream, owned.processed.source);
       }
     }
   }
@@ -738,14 +742,14 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
     const generation = this.localGeneration;
     const current = (): boolean => !this.destroyed && generation === this.localGeneration;
-    let created: MediaStream | null = null;
+    let created: ProcessedStream | null = null;
     // Whether take() or discard() already ran: once either has, a creation
     // that lands later belongs to nobody and is destroyed instead of being
     // recorded where no cleanup could reach it.
     let settled = false;
     const release = (): void => {
       if (created) {
-        destroyProcessed(processor, created);
+        destroyProcessed(processor, created.stream, created.source);
         created = null;
       }
     };
@@ -755,11 +759,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       const processed = await processor.createProcessedStream(stream);
       if (!current() || settled) {
-        destroyProcessed(processor, processed);
+        destroyProcessed(processor, processed, stream);
         this.assertNotDestroyed();
         return stream;
       }
-      created = processed;
+      created = { processor, stream: processed, source: stream };
       return processed;
     });
     return {
@@ -769,7 +773,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         if (!current()) {
           release();
         }
-        return created ? { processor, stream: created } : null;
+        return created;
       },
       discard: () => {
         settled = true;
@@ -1123,6 +1127,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 interface ProcessedStream {
   readonly processor: AudioProcessor;
   readonly stream: MediaStream;
+  /** What the processor was given: a processor that hands it back as its result does not have it stopped. */
+  readonly source: MediaStream;
 }
 
 /** A remote processed stream, with the order in which it was made. */
@@ -1146,6 +1152,21 @@ interface LocalCreation {
   discard(): void;
 }
 
+/**
+ * How long an acquisition through a local processor waits for a reading of
+ * the devices still running before going on without it.
+ */
+const DEVICE_READ_WAIT_MS = 5000;
+
+// Resolves when the promise settles, or after the timeout, whichever is first.
+function settledWithin(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  return Promise.race([promise.then(() => undefined), timeout]).finally(() => clearTimeout(timer));
+}
+
 // Closes every track of a stream.
 function stop(stream: MediaStream): void {
   stream.getTracks().forEach((track) => track.stop());
@@ -1153,8 +1174,12 @@ function stop(stream: MediaStream): void {
 
 // Stops a processed stream and lets the processor that made it tear its
 // pipeline down. A teardown that throws or rejects is the processor's own.
-function destroyProcessed(processor: AudioProcessor, stream: MediaStream): void {
-  stop(stream);
+// A pass-through processor's result is its source — the held microphone or
+// a call's remote stream — whose tracks are not this teardown's to stop.
+function destroyProcessed(processor: AudioProcessor, stream: MediaStream, source: MediaStream): void {
+  if (stream !== source) {
+    stop(stream);
+  }
   try {
     void Promise.resolve(processor.destroyProcessedStream(stream)).catch(() => undefined);
   } catch {
