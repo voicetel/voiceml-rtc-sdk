@@ -4,7 +4,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-The type declarations are compatible with 0.3.0, but five behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
+The type declarations are compatible with 0.3.0, but seven behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
 
 ### Changed
 
@@ -13,6 +13,8 @@ The type declarations are compatible with 0.3.0, but five behaviours an applicat
 - **A `PreflightTest` listener that throws stops the listeners after it, and its exception propagates**, as 's does: out of `stop()` when `stop()` ended the test, and as an uncaught exception where the network or a timer ended it. Before, the other listeners still ran and the exception was reported apart. The test's status, timers and fake microphone are settled before the event, and the echo timer is armed before `connected`.
 - **`device.updateOptions({ fileInputStream })` takes effect.** It was accepted and ignored. The calls in progress change over to clones of the new stream, all of them or none, and later calls start from it; `device.audio` is not told of it, as in 's SDK. **It throws `NotSupportedError` for a transport without `useInputStream`, and `InvalidArgumentError` for a value that is not a stream** (a `MediaStream`, or an object with `getAudioTracks()` and `clone()`; a plain `{}` is refused), both before any option changes. A call that cannot change over leaves the input as it was, and the device raises `error` — 53405 `MediaConnectionFailed` unless the failure has a code of its own.
 - **A local audio processor opens the microphone when 's does.** `device.audio.addProcessor()` with nothing chosen and no call acquires nothing, and `unsetInputDevice()` releases the chosen microphone without opening the default one again, with a processor set or not. The next call opens the default microphone through the processor, so a processor added before `connect()` or `accept()` still processes the call, and that microphone is released, and its processed stream destroyed, once the device has no call left. Added during a call with nothing chosen, a processor acquires the default microphone, which becomes the selection, as before and as in 's SDK. The microphone permission prompt now comes with the first call instead of with `addProcessor()`. The difference `docs/-differences.md` kept as number 12 ("A local processor acquires the default microphone") is removed, and the one after it is now 12.
+- **The default codec order is 's: PCMU first, then Opus.** `codecPreferences` defaults to `['pcmu', 'opus']`, and the browser's remaining codecs follow in its own order, where the default was Opus, PCMU, PCMA and G.729 first. Opus-first stays available as `codecPreferences: ['opus', 'pcmu']`, with its in-band error correction. The difference `docs/-differences.md` kept as number 1 ("Opus comes first") is removed, and the list is renumbered.
+- **`sendDigits()` and `sendMessage()` work while a call rings, as in 's SDK.** Both used to raise 53000 `SignalingConnectionError` until the call was answered. Now `sendDigits()` returns void and `sendMessage()` returns its voice event SID at once; the digits and the message are kept and sent — the message with its `messageSent` — once the call opens, and a call that never opens drops them without an error. The difference `docs/-differences.md` kept as number 4 ("Digits and messages wait for the answer") is removed, and the list is renumbered.
 - The  reference for the parity suites is `the reference SDK` 2.19.2. Its token-expiry timer fix resolves the difference the list in `docs/-differences.md` kept as number 10 ("Only the token in use gives `tokenWillExpire`"): both SDKs now raise the notice for the token in use alone, so the difference was removed from the list.
 
 ### Fixed
@@ -54,6 +56,8 @@ The type declarations are compatible with 0.3.0, but five behaviours an applicat
 - A `PreflightTest` listener should not throw: an exception now stops the listeners after it and comes out of `stop()`, or is uncaught.
 - Code that passed `fileInputStream` to `updateOptions()` and expected nothing to happen now changes the input of the calls in progress. With a custom `Transport` that has no `useInputStream`, the call throws `NotSupportedError`.
 - Code that added a local processor to prompt for the microphone, or to keep it open between calls, has to call `setInputDevice()` for that: `addProcessor()` and `unsetInputDevice()` no longer open it.
+- Code that assumed the first codec is Opus has to re-read what it negotiated: the default offer is PCMU first, as 's is, and `call.codec` says what the call actually uses. Pass `codecPreferences: ['opus', 'pcmu']` for the old order.
+- Code that sent digits or messages before `accept` and handled the 53000 error no longer gets one: they are kept and sent once the call opens. Code that relied on them being dropped should wait for `accept` instead.
 
 ## [0.3.0] - 2026-12-18
 
