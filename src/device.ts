@@ -141,9 +141,11 @@ export interface DeviceOptions {
    *
    * `updateOptions({ fileInputStream })` replaces the input of the calls in
    * progress, all of them or none, as well as of later calls. It throws
-   * `NotSupportedError` for a transport without `useInputStream`. If a call
-   * in progress cannot change over, nothing changes and the failure is
-   * raised as the device's `error`.
+   * `InvalidArgumentError` for a value that is not a MediaStream and
+   * `NotSupportedError` for a transport without `useInputStream`, in both
+   * cases before any option is applied. If a call in progress cannot change
+   * over, the input stays as it was and the failure is raised as the
+   * device's `error`; the other options given with it are applied.
    */
   fileInputStream?: MediaStream;
 
@@ -236,6 +238,24 @@ const TOKEN_FAULTS: ReadonlySet<number> = new Set([
 const REPEATED_NOTICE_MS = 1_000;
 
 /** The lead of the expiry notice: what was given, when it makes sense. */
+/**
+ * A MediaStream, or an object that can stand in for one: a call takes its
+ * audio tracks from a clone of it. A plain object is refused here rather
+ * than failing every later call.
+ */
+function isMediaStream(value: unknown): value is MediaStream {
+  if (typeof MediaStream === 'function' && value instanceof MediaStream) {
+    return true;
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+
+  const stream = value as Partial<Record<'getAudioTracks' | 'clone', unknown>>;
+  return typeof stream.getAudioTracks === 'function' && typeof stream.clone === 'function';
+}
+
 function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
 }
@@ -816,7 +836,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return;
     }
 
-    if (stream === null || typeof stream !== 'object') {
+    if (!isMediaStream(stream)) {
       throw new InvalidArgumentError('fileInputStream must be a MediaStream.');
     }
 
