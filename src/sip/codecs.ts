@@ -1,8 +1,8 @@
 // The audio codecs of WebRTC SDP offers and answers.
 //
-// The preferred ones come first: PCMU (G.711 u-law) and Opus, 's own
-// default order, with Opus in-band error correction requested. The others the
-// browser has follow in its own order, as with 's SDK, unless an
+// The preferred ones come first: PCMU (G.711 u-law) and Opus, the default
+// order, with Opus in-band error correction requested. The others the
+// browser has follow in its own order, unless an
 // application names the only codecs it wants — `['opus', 'pcmu']` puts Opus
 // first. CN (comfort noise) and telephone-event (RFC 4733 DTMF) are no choice
 // of codec and stay in any case. Codecs the browser did not offer are never
@@ -83,7 +83,7 @@ export function createCodecModifier(
 /**
  * Has a media handler ask for Opus at this average bitrate at most, in bits a
  * second, in every offer and answer it makes, and returns the handler. A value
- * that is no bitrate for Opus changes nothing, as with 's SDK. What the
+ * that is no bitrate for Opus changes nothing. What the
  * far side asks for is left as it is.
  */
 export function limitAverageBitrate(handler: SessionDescriptionHandler, bitrate: unknown): SessionDescriptionHandler {

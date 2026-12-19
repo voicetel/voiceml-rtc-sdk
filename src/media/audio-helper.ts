@@ -1,6 +1,6 @@
 // The audio devices of the machine: which there are, and which ones a call
 // uses, and the audio processors a call's audio runs through. It is what
-// 's `device.audio` is. It also says which of the SDK's sounds are
+// `device.audio` is. It also says which of the SDK's sounds are
 // played, and where.
 
 import { PublicEmitter, detached } from '../emitter.js';
@@ -47,7 +47,7 @@ export interface AudioSink {
    * Re-routes the remote audio of every call through the remote processor
    * now in force, or back to the raw stream when none is. The helper calls
    * it when a remote processor is added or removed; its promise is not part
-   * of the helper's API, as 's observer events are not.
+   * of the helper's API.
    */
   rerouteRemote?: (() => Promise<void>) | undefined;
 }
@@ -55,7 +55,7 @@ export interface AudioSink {
 /**
  * A pipeline the SDK runs a call's audio through: a local one processes the
  * microphone's audio before it is sent, a remote one the caller's audio
- * before it is played. As 's `AudioProcessor`.
+ * before it is played. As the documented `AudioProcessor` contract.
  */
 export interface AudioProcessor {
   /**
@@ -115,7 +115,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private constraints: MediaTrackConstraints | null = null;
   /**
    * The stream the selected microphone holds, acquired at the selection and
-   * retained across calls, as 's is: it is not released automatically,
+   * retained across calls: it is not released automatically,
    * and only `unsetInputDevice` or a later selection lets it go.
    */
   private selectedStream: MediaStream | null = null;
@@ -124,7 +124,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * The default microphone the calls opened through the local processor
-   * while nothing is chosen — 's default input stream. It is the
+   * while nothing is chosen. It is the
    * calls', not a selection: `inputDevice` stays null, and it is let go
    * once the device has no call left.
    */
@@ -138,9 +138,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * The acquisitions handed to the sink that it has not taken yet. A call
-   * that starts while one is pending waits for it, as 's `connect()`
-   * waits for a selection in flight, rather than opening one of its own
-   * that the sink would put in force after it.
+   * that starts while one is pending waits for it, rather than opening one
+   * of its own that the sink would put in force after it.
    */
   private handovers = 0;
 
@@ -303,7 +302,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * Given a value, turns it on or off first. It is on from the beginning.
    * **Turn it off where the application plays tones of its own**, so the
    * agent does not hear every digit twice. Only the tones are affected: the
-   * digits still reach the wire. As with 's SDK, which has no toggle
+   * digits still reach the wire. As with the base SDK, which has no toggle
    * for these tones at all, the default keeps them on.
    */
   digits(doEnable?: boolean): boolean {
@@ -318,8 +317,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   // The volume polling follows the listeners of `inputVolume` the way
-  // 's follows the `newListener` and `removeListener` events of its
-  // emitter, which this one does not raise: it runs while there is a
+  // the emitter's `newListener` and `removeListener` events would be
+  // followed, which this one does not raise: it runs while there is a
   // listener and a stream to measure.
 
   override on<K extends keyof AudioHelperEvents>(event: K, listener: AudioHelperEvents[K]): this {
@@ -368,8 +367,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   /**
-   * Captures from a microphone, acquired at once — with no call at all, as
-   *  acquires: the calls in progress change over to it, and later ones
+   * Captures from a microphone, acquired at once — with no call at all: the
+   * calls in progress change over to it, and later ones
    * start with it. The stream is retained across calls and is not released
    * automatically; `unsetInputDevice` releases it. Rejects when there is no
    * such device, or when it cannot be opened, and the one in use stays.
@@ -382,7 +381,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * Goes back to the browser's default microphone, releasing the chosen
    * one. While the device is busy — a call that is still connecting
-   * included — it rejects with InvalidStateError, as 's does. With
+   * included — it rejects with InvalidStateError. With
    * nothing chosen it is a no-op.
    */
   async unsetInputDevice(): Promise<void> {
@@ -408,15 +407,15 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       if (previous) {
         stop(previous);
       }
-      // Nothing is acquired again, even with a local processor set, as
-      // 's does: the next call opens the default microphone through it.
+      // Nothing is acquired again, even with a local processor set: the
+      // next call opens the default microphone through it.
     });
   }
 
   /**
    * Sets constraints on the capture, such as `echoCancellation`. A device ID
    * in them is replaced by that of the microphone chosen, if one is. A
-   * chosen microphone is reacquired with them, as 's is.
+   * chosen microphone is reacquired with them.
    */
   setAudioConstraints(constraints: MediaTrackConstraints): Promise<void> {
     return this.inTurn(() => this.constrain({ ...constraints }));
@@ -459,7 +458,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * Runs the microphone's audio through a processor before it is sent, or —
    * with `isRemote` — a caller's audio through one before it is played.
-   * One of each at a time, as 's: a second of the same kind throws
+   * One of each at a time: a second of the same kind throws
    * `NotSupportedError`.
    */
   addProcessor(processor: AudioProcessor, isRemote = false): Promise<void> {
@@ -468,7 +467,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       this.remoteProcessor = processor;
       this.remoteGeneration += 1;
       // The calls play the processed stream once it is ready; the promise is
-      // not part of the API, as 's observer events are not.
+      // not part of the API.
       void this.sink.rerouteRemote?.().catch(() => undefined);
       return Promise.resolve();
     }
@@ -477,7 +476,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return this.inTurn(() => this.restartInputStreams());
   }
 
-  /** The slot and shape checks 's addProcessor makes, in its order. */
+  /** The slot and shape checks `addProcessor` makes, in its order. */
   private validateProcessor(processor: AudioProcessor, isRemote: boolean): void {
     if (this.localProcessor && !isRemote) {
       throw new NotSupportedError('Can only have one Local AudioProcessor at a time.');
@@ -498,7 +497,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * Takes the processor off the audio it processed. It must be the very
-   * object that was added, as  requires.
+   * object that was added.
    */
   removeProcessor(processor: AudioProcessor, isRemote = false): Promise<void> {
     if (typeof processor !== 'object' || processor === null) {
@@ -525,7 +524,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * Re-acquires the microphone in use so the calls capture through the
-   * processor now in force, as 's `_restartInputStreams`: the chosen
+   * processor now in force: the chosen
    * one, or — while a call captures with nothing chosen — the default
    * device, which then becomes the selection. With nothing chosen and no
    * call, nothing is acquired: the next call opens the default microphone
@@ -671,8 +670,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * Keeps the remote processed streams of these remote streams — the calls
    * still in progress — and destroys every other one: a call that ended
-   * takes its processed stream with it, as 's peer-connection close
-   * does, without touching a newer call's.
+   * takes its processed stream with it, without touching a newer call's.
    *
    * @internal The Device calls this whenever a call ends. Applications do
    * not own the helper's per-call remote streams.
@@ -810,11 +808,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * A call is about to open its microphone while nothing is chosen. With a
    * local processor in force, the default microphone is opened for it
-   * through the processor, as 's calls open theirs through its
-   * AudioHelper: the sink is handed the acquisition at once, so the call
-   * waits for it instead of capturing the raw microphone on its own. The
-   * microphone is the calls', not a selection — `inputDevice` stays null —
-   * and {@link AudioHelper.releaseCallInput} lets it go once no call is
+   * through the processor: the sink is handed the acquisition at once, so
+   * the call waits for it instead of capturing the raw microphone on its
+   * own. The microphone is the calls', not a selection — `inputDevice`
+   * stays null — and {@link AudioHelper.releaseCallInput} lets it go once
+   * no call is
    * left. Calls that start while it is held, or opening, take clones of it.
    * The SIP transport calls this; an application does not.
    */
@@ -884,7 +882,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * The device has no call left: the default microphone the calls opened
    * through the local processor is let go, and its processed stream torn
-   * down through the processor, as 's is when its call closes. The
+   * down through the processor. The
    * next call opens it again. `idle` is asked once more in turn, so a call
    * that started meanwhile keeps it. The Device calls this; an application
    * does not.
@@ -1024,8 +1022,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * A collection left empty while there are speakers takes the default one,
-   * or the first there is — on the first reading as well as after a loss,
-   * as 's does.
+   * or the first there is — on the first reading as well as after a loss.
    */
   private fillEmptyCollections(): void {
     const fallback = this.availableOutputDevices.get('default') ?? this.availableOutputDevices.values().next().value;
@@ -1043,8 +1040,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * A speaker in use was taken out: both collections drop it and take the
-   * default device or the first one there is — the fallback 's
-   * `_removeLostOutput` makes — and it says whether it was in use at all.
+   * default device or the first one there is — and it says whether it was
+   * in use at all.
    */
   private removeLostOutput(lostDevice: MediaDeviceInfo): boolean {
     const wasSpeakerLost = this.speakerDevices.delete(lostDevice);
@@ -1056,7 +1053,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /**
    * The chosen microphone was taken out: what it held is let go, and the
    * default device or the first one there is takes its place, acquired at
-   * once — the fallback 's `_removeLostInput` makes. A selection that
+   * once. A selection that
    * was already in flight when the device went out and committed meanwhile
    * supersedes the loss: neither the clearing nor the fallback touches it.
    */
@@ -1095,7 +1092,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
     const fallback = this.inputFallback();
     if (fallback) {
-      //  kicks the fallback selection off without waiting for it: the
+      // The fallback selection is kicked off without waiting for it: the
       // deviceChange event is raised while the new microphone is opening.
       this.setInputDevice(fallback.deviceId).catch(() => undefined);
       return;
@@ -1107,8 +1104,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * The device behind `default` may have changed before a track of the
-   * microphone in use ends — waiting for `ended` can take seconds, 's
-   * SDK found. So a device change reacquires: the chosen default forcibly,
+   * microphone in use ends — waiting for `ended` can take seconds. So a
+   * device change reacquires: the chosen default forcibly,
    * and the default a call is capturing while nothing is chosen.
    */
   private reacquireAfterChange(): void {
@@ -1119,7 +1116,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
 
     // A getUserMedia in the very execution context of the devicechange event
-    // fails silently, 's SDK found: the reacquisition goes in a
+    // fails silently: the reacquisition goes in a
     // macrotask of its own. What to do is decided in the turn itself, not
     // when the macrotask fires: a selection in flight while the devices
     // changed commits first, and a reacquisition decided against the state
@@ -1197,7 +1194,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   };
 
   // Starts measuring the level of the held stream, while there is a
-  // listener for it — 's `_maybeStartPollingVolume`. What is measured
+  // listener for it. What is measured
   // is what is sent: the processed stream when a processor is set.
   private maybeStartPollingVolume(): void {
     if (this.destroyed || !this.isVolumeSupported) {
@@ -1233,7 +1230,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         return;
       }
       // A once-listener that fired took the last listener with it: the loop
-      // stops itself, as a `removeListener` event stops 's.
+      // stops itself.
       if (this.destroyed || !this.inputStream || this.listenerCount('inputVolume') === 0) {
         this.stopPollingVolume();
         return;
@@ -1248,7 +1245,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   }
 
   // Stops measuring where there is nothing to measure for: no listener, or
-  // no stream — 's `_maybeStopPollingVolume`.
+  // no stream.
   private maybeStopPollingVolume(): void {
     if (!this.pollingVolume || (this.inputStream && this.listenerCount('inputVolume') > 0)) {
       return;
@@ -1265,8 +1262,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.volumeSource = null;
   }
 
-  // Points the measurement at the stream held now — 's
-  // `_updateVolumeSource`.
+  // Points the measurement at the stream held now.
   private updateVolumeSource(): void {
     if (!this.inputStream || !this.audioContext || !this.analyser) {
       return;
@@ -1405,7 +1401,7 @@ function sharesTrack(one: MediaStream, other: MediaStream): boolean {
   return other.getTracks().some((track) => tracks.has(track));
 }
 
-// The mean of the measured levels, as 's `average`.
+// The mean of the measured levels.
 function average(buffer: Uint8Array): number {
   let sum = 0;
   for (const value of buffer) {
