@@ -337,6 +337,16 @@ function isWaiting(registerer: Registerer): boolean {
   return (registerer as unknown as { waiting?: boolean }).waiting === true;
 }
 
+/**
+ * The registration lifetime the registrar granted, from the Contact header of
+ * its accepted answer (`<sip:…>;expires=60`, as  writes it). Undefined
+ * when the answer carries none.
+ */
+export function grantedExpiryFrom(contact: string | undefined): number | undefined {
+  const seconds = Number(contact?.match(/expires=(\d+)/i)?.[1]);
+  return Number.isInteger(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
 interface WaitingChange {
   addListener(listener: () => void, options?: { once: boolean }): void;
   removeListener(listener: () => void): void;
@@ -493,6 +503,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
   private registeredAt = 0;
+  /** The lifetime the registrar granted the latest registration, when its answer said one. */
+  private grantedExpires: number | undefined;
   private keepTimer: ReturnType<typeof setTimeout> | undefined;
   private settleUnregister: (() => void) | undefined;
   /** `registering` was raised, and what came of it was not yet. */
@@ -956,6 +968,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private registrationEnded(): void {
     if (this.registered || this.restoring) {
       this.registered = false;
+      this.grantedExpires = undefined;
       this.restoring = false;
       this.emit('unregistered');
     }
@@ -1082,6 +1095,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 void this.removeBindings(userAgent, contact, contact.unbind());
               }
               this.registered = false;
+              this.grantedExpires = undefined;
               this.log.debug('Unregistered');
               this.emit('unregistered');
               resolve();
@@ -1101,14 +1115,15 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // A refused unregister() leaves the device registered, and has to keep it
   // so: sip.js refreshes no more after it. The registration is refreshed at
-  // half of the time it has left, and restored like any other when it is lost.
+  // half of the time it has left — the time the registrar granted, not the
+  // time the REGISTER asked for — and restored like any other when it is lost.
   private keepRegistration(reg: Registerer): void {
     if (this.destroyed || !this.registered || reg !== this.registerer) {
       return;
     }
 
     this.wantRegistered = true;
-    const left = this.registeredAt + this.registerExpires * 1_000 - Date.now();
+    const left = this.registeredAt + (this.grantedExpires ?? this.registerExpires) * 1_000 - Date.now();
     this.keepTimer = setTimeout(() => {
       if (this.wantRegistered && this.registered && this.userAgent?.isConnected()) {
         this.reregister();
@@ -2113,6 +2128,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (endpoint && discoveryGeneration === this.events.currentGeneration) {
                 this.events.setEndpoint(endpoint);
               }
+              // The registrar may grant less than the REGISTER asked for: the
+              // Contact of its answer carries the binding's lifetime.
+              this.grantedExpires = grantedExpiryFrom(response.message.getHeader('contact')) ?? this.grantedExpires;
               accepted();
             },
             onReject: (response) => {
@@ -2158,6 +2176,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     waitingChange(reg).addListener(() => {
       if (!isWaiting(reg) && reg.state === sip.RegistererState.Registered) {
         this.registeredAt = Date.now();
+        // A refresh's grant is read here, where the exchange's own onAccept
+        // has no delegate: keep the latest granted lifetime either way.
+        this.grantedExpires = grantedExpiryFrom(reg.contacts.find((entry) => /expires=\d+/i.test(entry)));
       }
     });
 
