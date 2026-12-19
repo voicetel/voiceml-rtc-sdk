@@ -96,7 +96,11 @@ describe('early media', () => {
 
     // No final response is needed for the answer, its audio or the ring event.
     expect(descriptions).toEqual(['setDescription:start', 'setDescription:end']);
-    expect(registrar.sdhs[0].remoteDescriptions).toEqual([SAMPLE_ANSWER_SDP]);
+    // The codec modifier runs on the answer too: the default order puts PCMU
+    // first where the fixture offers Opus first.
+    expect(registrar.sdhs[0].remoteDescriptions).toEqual([
+      SAMPLE_ANSWER_SDP.replace('m=audio 49172 RTP/SAVPF 111 0 126', 'm=audio 49172 RTP/SAVPF 0 111 126'),
+    ]);
     expect(events).toEqual(['ringing:true', 'audio']);
     expect(audio.srcObject).toBe(registrar.sdhs[0].remoteMediaStream);
     expect(audio.play).toHaveBeenCalledOnce();
