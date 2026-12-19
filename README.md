@@ -2,13 +2,13 @@
 
 The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a  Voice SDK–compatible `Device` and `Call` API.
 
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.4.0-blue)
 ![Node](https://img.shields.io/badge/node-%E2%89%A520.19-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![CI](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml)
 ![Typed](https://img.shields.io/badge/typed-strict-blue)
 
-> **Status:** `0.3.0` is released: calls, messages, push wake and call quality, with the live platform acceptance matrix green. It is not yet published to npm; install from this repository. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+> **Status:** `0.4.0`: the seven behaviour changes over 0.3.0 ( parity for messages, preflight listeners, `fileInputStream`, processor acquisition, the  codec default and the ringing send queue) plus the reliability fixes. Not yet published to npm; install from this repository. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## 📚 Table of Contents
 
@@ -57,7 +57,7 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Pin a released tag, not moving `main`, so the install cannot change what it ships.
 
 ```bash
-npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git#v0.3.0 sip.js@0.21.2
+npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git#v0.4.0 sip.js@0.21.2
 ```
 
 Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source. If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout of the same tag and install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
