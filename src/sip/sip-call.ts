@@ -15,6 +15,7 @@ import type {
   SessionDescriptionHandler,
   SessionDescriptionHandlerModifier,
   SessionDescriptionHandlerOptions,
+  SessionInviteOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
@@ -1277,8 +1278,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     try {
       answered = await this.exchangeOffer(session, iceRestart);
     } catch (error) {
-      // A local offer was never sent. Its browser/SDH failure is the reason
-      // the call ends, not a synthetic glare that could be retried forever.
+      // An offer that could not be made, or one whose redirect we do not
+      // follow, cannot restore the call. Do not turn either into a synthetic
+      // glare that could be retried forever.
       this.fail(asVoiceMLError(error, ErrorCode.MediaConnectionFailed));
       return 500;
     } finally {
@@ -1292,22 +1294,89 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return status;
   }
 
+  /**
+   * sip.js 0.21.2's Session.invite() does not forward a final 3xx to the
+   * caller's delegate and leaves pendingReinvite set when one arrives. Wrap
+   * the dialog method just for this offer so the redirect completes the same
+   * rollback path as a rejection. The core dialog has already rolled its own
+   * signalling state back before this callback runs.
+   */
+  private invite(session: Session, options: SessionInviteOptions): ReturnType<Session['invite']> {
+    const dialog = session.dialog;
+    const requested = options.requestDelegate;
+    if (!dialog) {
+      return session.invite(options);
+    }
+
+    const pending = session as unknown as { pendingReinvite: boolean };
+    const invite = dialog.invite;
+    const restore = (): void => {
+      dialog.invite = invite;
+    };
+
+    dialog.invite = (delegate, requestOptions) => invite.call(dialog, {
+      ...(delegate ?? {}),
+      onRedirect: (response) => {
+        delegate?.onRedirect?.(response);
+        void Promise.resolve()
+          .then(() => session.sessionDescriptionHandler?.rollbackDescription?.())
+          .catch(() => undefined)
+          .then(() => {
+            pending.pendingReinvite = false;
+            restore();
+            requested?.onRedirect?.(response);
+          });
+      },
+    }, requestOptions);
+
+    try {
+      return session.invite({
+        ...options,
+        requestDelegate: {
+          ...requested,
+          onAccept: (response) => {
+            restore();
+            requested?.onAccept?.(response);
+          },
+          onReject: (response) => {
+            restore();
+            requested?.onReject?.(response);
+          },
+        },
+      }).catch((error: unknown) => {
+        restore();
+        throw error;
+      });
+    } catch (error) {
+      restore();
+      throw error;
+    }
+  }
+
   private async exchangeOffer(session: Session, iceRestart: boolean): Promise<number> {
     const usual = this.sdhOptions as SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions };
     let status: number;
     this.makingOffer = true;
     try {
       status = await new Promise<number>((resolve, reject) => {
-        session
-          .invite({
-            sessionDescriptionHandlerOptions: (iceRestart
-              ? { ...usual, offerOptions: { ...usual.offerOptions, iceRestart: true } }
-              : usual) as SessionDescriptionHandlerOptions,
-            requestDelegate: {
-              onAccept: () => resolve(200),
-              onReject: (response) => resolve(response.message.statusCode ?? 500),
+        this.invite(session, {
+          sessionDescriptionHandlerOptions: (iceRestart
+            ? { ...usual, offerOptions: { ...usual.offerOptions, iceRestart: true } }
+            : usual) as SessionDescriptionHandlerOptions,
+          requestDelegate: {
+            onAccept: () => resolve(200),
+            onReject: (response) => resolve(response.message.statusCode ?? 500),
+            onRedirect: (response) => {
+              const status = response.message.statusCode ?? 302;
+              const redirected = mapSipResponseError(
+                status,
+                response.message.reasonPhrase,
+                readHeader(response.message, 'X-Twilio-Error'),
+              );
+              reject(voiceMLError(ErrorCode.MediaConnectionFailed, redirected.message, redirected));
             },
-          })
+          },
+        })
           .then(() => {
             this.makingOffer = false;
           })
@@ -1634,21 +1703,23 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private request(send: (delegate: Core.OutgoingRequestDelegate) => Promise<unknown>): Promise<void> {
     return new Promise((resolve, reject) => {
       const deadline = this.expectAnswer(reject);
+      const refused: NonNullable<Core.OutgoingRequestDelegate['onReject']> = (response) => {
+        this.forgetAnswer(deadline);
+        reject(
+          mapSipResponseError(
+            response.message.statusCode ?? 500,
+            response.message.reasonPhrase,
+            readHeader(response.message, 'X-Twilio-Error'),
+          ),
+        );
+      };
       send({
         onAccept: () => {
           this.forgetAnswer(deadline);
           resolve();
         },
-        onReject: (response) => {
-          this.forgetAnswer(deadline);
-          reject(
-            mapSipResponseError(
-              response.message.statusCode ?? 500,
-              response.message.reasonPhrase,
-              readHeader(response.message, 'X-Twilio-Error'),
-            ),
-          );
-        },
+        onReject: refused,
+        onRedirect: refused,
       }).catch((error: unknown) => {
         this.forgetAnswer(deadline);
         reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
