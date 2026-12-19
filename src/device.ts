@@ -944,6 +944,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   // other call is arriving: the others still ring for it.
   private forget(ended: Call): void {
     this.callsList.delete(ended);
+    // The processed remote stream of the ended call belongs to it alone:
+    // what the calls that remain do not play is released.
+    this.audio?.retainRemoteStreams(this.calls.map((call) => call.getRemoteStream()));
     if (this.arriving.delete(ended) && this.arriving.size === 0) {
       this.sounds.stop('incoming');
     }
