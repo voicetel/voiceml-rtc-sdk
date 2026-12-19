@@ -329,6 +329,9 @@ function makeTargetUri(
   return uri;
 }
 
+/** The least wait before a kept registration is refreshed, however little time it has left. */
+const KEEP_REGISTRATION_MIN_MS = 1_000;
+
 /**
  * Whether sip.js has a REGISTER of this registerer unanswered: one the
  * transport sent, or the periodic refresh sip.js sends by itself.
@@ -343,8 +346,31 @@ function isWaiting(registerer: Registerer): boolean {
  * when the answer carries none.
  */
 export function grantedExpiryFrom(contact: string | undefined): number | undefined {
-  const seconds = Number(contact?.match(/expires=(\d+)/i)?.[1]);
-  return Number.isInteger(seconds) && seconds >= 0 ? seconds : undefined;
+  const seconds = Number(contact?.match(/;\s*expires\s*=\s*(\d+)/i)?.[1]);
+  // A binding granted for no time is no grant: refreshing by it would repeat
+  // the REGISTER at once, forever.
+  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+/** The user part of a Contact value's URI: "abc" of `"Bob" <sip:abc@host>;expires=60`. */
+function contactUser(contact: string): string | undefined {
+  const unquoted = contact.replace(/"(?:[^"\\]|\\.)*"/g, '');
+  return /sips?:([^@>;\s]+)@/i.exec(unquoted)?.[1];
+}
+
+/**
+ * The lifetime granted to this user agent's own binding. A registrar answers
+ * with every binding of the address — the other devices of the same user
+ * too — so the Contact is picked as sip.js picks it, by the user of its URI.
+ * When none is ours, the shortest grant listed is the safe one.
+ */
+export function grantedExpiryFor(contacts: readonly string[], user: string | undefined): number | undefined {
+  const own = user === undefined ? undefined : contacts.find((entry) => contactUser(entry) === user);
+  if (own !== undefined) {
+    return grantedExpiryFrom(own);
+  }
+  const grants = contacts.map(grantedExpiryFrom).filter((seconds): seconds is number => seconds !== undefined);
+  return grants.length > 0 ? Math.min(...grants) : undefined;
 }
 
 interface WaitingChange {
@@ -1128,7 +1154,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       if (this.wantRegistered && this.registered && this.userAgent?.isConnected()) {
         this.reregister();
       }
-    }, Math.max(0, left / 2));
+    }, Math.max(KEEP_REGISTRATION_MIN_MS, left / 2));
   }
 
   async connect(params: Record<string, string>, options?: AcceptOptions): Promise<SipTransportCall> {
@@ -2128,9 +2154,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (endpoint && discoveryGeneration === this.events.currentGeneration) {
                 this.events.setEndpoint(endpoint);
               }
-              // The registrar may grant less than the REGISTER asked for: the
-              // Contact of its answer carries the binding's lifetime.
-              this.grantedExpires = grantedExpiryFrom(response.message.getHeader('contact')) ?? this.grantedExpires;
               accepted();
             },
             onReject: (response) => {
@@ -2173,13 +2196,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request', 'clearTimers']);
 
     // Each answer that leaves it registered, to the refreshes of sip.js too.
+    // The registrar may grant less than the REGISTER asked for: the Contact
+    // of its answer carries the binding's lifetime. It is read here alone,
+    // for the transport's REGISTERs and the refreshes of sip.js alike. A 423
+    // settles the request too, but sip.js sends the next one at once, in the
+    // same turn: that settles nothing, and the Contacts are still the old ones.
     waitingChange(reg).addListener(() => {
-      if (!isWaiting(reg) && reg.state === sip.RegistererState.Registered) {
-        this.registeredAt = Date.now();
-        // A refresh's grant is read here, where the exchange's own onAccept
-        // has no delegate: keep the latest granted lifetime either way.
-        this.grantedExpires = grantedExpiryFrom(reg.contacts.find((entry) => /expires=\d+/i.test(entry)));
-      }
+      queueMicrotask(() => {
+        if (!isWaiting(reg) && reg.state === sip.RegistererState.Registered) {
+          this.registeredAt = Date.now();
+          this.grantedExpires = grantedExpiryFor(reg.contacts, ua.contact.uri.user);
+        }
+      });
     });
 
     // sip.js refreshes the registration by itself and tells nobody when the
