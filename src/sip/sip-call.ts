@@ -1934,7 +1934,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // The remote processor, when one is set, takes over what is played: the
     // element the application got stays the one in use, as 's
     // setAudioSource swaps its stream.
-    void this.routeRemoteTo(el);
+    void this.routeRemote();
     if (this.audioElement === el && !this.hasEnded()) {
       this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
       for (const extra of deviceIds.slice(1)) {
@@ -1943,10 +1943,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
-  /** Points an element at what the remote stream is played as: through the remote processor when one is set. */
-  private async routeRemoteTo(element: HTMLAudioElement): Promise<void> {
+  /**
+   * Plays the remote stream through the remote processor, when one is set,
+   * on every output of the call: what 's single _masterAudio feeds.
+   */
+  private async routeRemote(): Promise<void> {
     const remote = this.remoteStream;
-    if (!remote) {
+    // An ended call is past its cleanup: nothing may be processed for it,
+    // or a processed stream would be recorded that no later release reaches.
+    if (!remote || this.hasEnded()) {
       return;
     }
     const route = this.remoteRoute;
@@ -1954,8 +1959,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     try {
       playback = (await this.mediaConfig.processRemote?.(remote)) ?? remote;
     } catch {
-      // As 's: a failing processor leaves what is played as it is.
-      return;
+      // A failing processor plays the raw stream. Only one remote processor
+      // is set at a time, so what played before it is raw or a removed
+      // processor's stream that is already destroyed, as 's remove
+      // handler goes back to raw before a new processor is added.
+      playback = remote;
     }
     // A newer route was asked meanwhile — the processor was removed or
     // replaced, or the call ended. That route owns what is played; this
@@ -1964,22 +1972,33 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (route !== this.remoteRoute || this.hasEnded()) {
       return;
     }
+    this.commitPlayback(playback);
+  }
+
+  /** Plays a stream on the call's element and every extra output. */
+  private commitPlayback(playback: MediaStream): void {
     this.remotePlayback = playback;
-    element.srcObject = playback;
+    const elements = [this.audioElement, ...[...this.extraOutputs.values()].map((extra) => extra.element)];
+    for (const element of elements) {
+      // Setting the same stream again would restart the element's load.
+      if (element && element.srcObject !== playback) {
+        element.srcObject = playback;
+      }
+    }
   }
 
   /** The remote processor was added or removed: what is played follows it. */
   async rerouteRemoteAudio(): Promise<void> {
     this.remoteRoute += 1;
-    if (this.audioElement && this.remoteStream) {
-      await this.routeRemoteTo(this.audioElement);
-    }
-    if (!this.remotePlayback) {
+    const remote = this.remoteStream;
+    if (!remote || this.hasEnded()) {
       return;
     }
-    for (const extra of this.extraOutputs.values()) {
-      extra.element.srcObject = this.remotePlayback;
-    }
+    // Whatever processed stream played is gone with the processor that made
+    // it, or there was none: the raw stream plays until the new route lands,
+    // never a stopped one.
+    this.commitPlayback(remote);
+    await this.routeRemote();
   }
 
   /** The stream to play, where the call may play one on an element now. */
@@ -2184,6 +2203,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
+    // A route may have committed while the sink was chosen: the new output
+    // plays what the others play now.
+    const playback = this.remotePlayback ?? remote;
+    if (element.srcObject !== playback) {
+      element.srcObject = playback;
+    }
     const entry = { element, stop: (): void => undefined };
     this.extraOutputs.set(deviceId, entry);
     //  reports the element before asking it to play.

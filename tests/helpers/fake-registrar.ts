@@ -393,6 +393,13 @@ export interface RegistrarScript {
   registerReject?: { status: number; reason: string; errorCode?: number } | undefined;
   /** If set, the expiry the accepted REGISTER grants, whatever the request asked for. */
   registerExpires?: string | undefined;
+  /**
+   * Other devices' bindings of the same address, listed before this client's
+   * own in each accepted REGISTER's answer, as a registrar lists every one.
+   */
+  otherBindings?: string[] | undefined;
+  /** If set, refuse the next authenticated REGISTER once as too brief (423) with this Min-Expires. */
+  registerTooBrief?: string | undefined;
   /** Outgoing INVITE behaviour after auth succeeds. */
   inviteBehavior:
     | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string; endpointEvents?: string }
@@ -803,6 +810,12 @@ export class FakeRegistrar {
         this.reply(msg, status, reason, extra);
         return;
       }
+      if (this.script.registerTooBrief !== undefined) {
+        const minimum = this.script.registerTooBrief;
+        this.script.registerTooBrief = undefined;
+        this.reply(msg, 423, 'Interval Too Brief', [`Min-Expires: ${minimum}`]);
+        return;
+      }
 
       const granted = this.script.registerExpires;
       const expires = granted ?? headerOf(msg, 'expires') ?? '600';
@@ -814,7 +827,8 @@ export class FakeRegistrar {
         ? contact.replace(/;expires=\d+/i, `;expires=${granted}`)
         : contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
       this.bind(headerOf(msg, 'to') ?? '', contactHeader);
-      this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
+      const others = (this.script.otherBindings ?? []).map((binding) => `Contact: ${binding}`);
+      this.reply(msg, 200, 'OK', [...others, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
     };
     if (gate) {
       void gate.then(answer);
