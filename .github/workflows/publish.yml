@@ -1,0 +1,191 @@
+# Publishes a release on a version tag v*: the full CI workflow first, then
+# one job that
+#
+#   1. checks that the tag, package.json, package-lock.json and
+#      src/version.ts name the same version, and that CHANGELOG.md has its
+#      entry;
+#   2. runs the publish gate (scripts/release-guard.mjs): a clean checkout of
+#      the commit the tag names on origin. A dispatch with require_live, or
+#      the repository variable RELEASE_REQUIRE_LIVE=true, also requires the
+#      live acceptance runs on that commit;
+#   3. packs the package once, and publishes that tarball to npm with
+#      provenance, as @voicetel.com/voiceml-rtc;
+#   4. publishes the same files to GitHub Packages as @voicetel/voiceml-rtc
+#      (GitHub Packages takes only the owner's scope), renaming the package in
+#      a copy of its package.json;
+#   5. creates the GitHub Release with the version's CHANGELOG.md entry, and
+#      attaches the browser bundles, the npm tarball and their checksums.
+#
+# Every publishing step skips what is already done, so a rerun of a failed
+# run finishes the release instead of failing on the parts that went out.
+#
+# The npm token is the NPM_TOKEN repository secret, which the owner adds;
+# without it the publish goes through npm trusted publishing. The GitHub token
+# of the run does the rest. docs/release.md says what the token needs and how
+# to move to trusted publishing.
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      require_live:
+        description: Also require the live acceptance runs on the tagged commit (release-guard --require-live)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish ${{ github.ref_name }}
+    needs: ci
+    # A dispatch has to be on a version tag too.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # the GitHub Release
+      packages: write # GitHub Packages
+      id-token: write # npm provenance
+      actions: read # the live runs, when a dispatch requires them
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+
+      - name: The tag, the manifests and src/version.ts name one version, which CHANGELOG.md has
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./package.json').version")
+          lock=$(node -p "require('./package-lock.json').version")
+          src=$(sed -n "s/^export const VERSION = '\(.*\)' as const;$/\1/p" src/version.ts)
+          echo "tag=$tag package.json=$pkg package-lock.json=$lock src/version.ts=$src"
+          if [ "$tag" != "$pkg" ] || [ "$tag" != "$lock" ] || [ "$tag" != "$src" ]; then
+            echo "::error::the tag v$tag does not match package.json ($pkg), package-lock.json ($lock) and src/version.ts ($src)"
+            exit 1
+          fi
+          case "$tag" in *-*) dist_tag=next prerelease=true ;; *) dist_tag=latest prerelease=false ;; esac
+          {
+            echo "VERSION=$tag"
+            echo "NAME=$(node -p "require('./package.json').name")"
+            echo "DIST_TAG=$dist_tag"
+            echo "PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+          node scripts/changelog-section.mjs "$tag" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
+
+      - name: Install
+        run: npm ci
+
+      - name: The checkout is clean and is the tag on origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A dispatch with require_live, or the repository variable
+          # RELEASE_REQUIRE_LIVE=true for every release.
+          RELEASE_REQUIRE_LIVE: ${{ (inputs.require_live || vars.RELEASE_REQUIRE_LIVE == 'true') && '1' || '0' }}
+        run: |
+          # The token reaches git for this step only, through the environment:
+          # nothing is written to the checkout's configuration.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          node scripts/release-guard.mjs
+
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          npm pack --pack-destination "$RUNNER_TEMP/release"
+          # The directory holds that one tarball.
+          tarballs=("$RUNNER_TEMP"/release/*.tgz)
+          test "${#tarballs[@]}" -eq 1 && test -s "${tarballs[0]}"
+          tarball=${tarballs[0]}
+          # The pack rebuilt dist/, which Git ignores: the tree is still the tag's.
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+
+      - name: Publish to npm, with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "$NAME@$VERSION is already on npm: skipped"
+            exit 0
+          fi
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish "$TARBALL" --provenance --access public --tag "$DIST_TAG"
+            exit 0
+          fi
+          # No NPM_TOKEN: npm trusted publishing, where npm exchanges the
+          # run's OIDC token, once the package names this workflow as its
+          # trusted publisher on npmjs.com (docs/release.md). It needs npm
+          # 11.5.1 or newer, and a configuration without a token in it.
+          echo "::notice::NPM_TOKEN is not set: publishing through npm trusted publishing"
+          node -e "const [a, b, c] = process.argv[1].split('.').map(Number); if (a * 1e6 + b * 1e3 + c < 11005001) { console.error('npm ' + process.argv[1] + ' is older than 11.5.1, which trusted publishing needs'); process.exit(1); }" "$(npm --version)"
+          printf '%s\n' 'registry=https://registry.npmjs.org/' > "$RUNNER_TEMP/trusted.npmrc"
+          env -u NODE_AUTH_TOKEN npm publish "$TARBALL" --userconfig "$RUNNER_TEMP/trusted.npmrc" --provenance --access public --tag "$DIST_TAG"
+
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          GITHUB_NAME: '@voicetel/voiceml-rtc'
+        run: |
+          # The same files, under the owner's scope: a copy of the package
+          # with its name and registry changed. Its scripts are dropped, as
+          # they only serve a checkout of the repository.
+          dir="$RUNNER_TEMP/github-packages"
+          rm -rf "$dir" && mkdir -p "$dir"
+          tar -xzf "$TARBALL" -C "$dir"
+          cd "$dir/package"
+          npm pkg set name="$GITHUB_NAME" publishConfig.registry=https://npm.pkg.github.com
+          npm pkg delete scripts
+          npmrc="$RUNNER_TEMP/github-packages.npmrc"
+          # npm reads the token from the environment: it is not in the file.
+          printf '%s\n' '@voicetel:registry=https://npm.pkg.github.com' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
+          if npm view "$GITHUB_NAME@$VERSION" version --userconfig "$npmrc" >/dev/null 2>&1; then
+            echo "$GITHUB_NAME@$VERSION is already on GitHub Packages: skipped"
+            exit 0
+          fi
+          npm publish --userconfig "$npmrc" --tag "$DIST_TAG"
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The bundles as they are in the tarball, the tarball, and checksums.
+          assets="$RUNNER_TEMP/assets"
+          rm -rf "$assets" && mkdir -p "$assets/unpacked"
+          tar -xzf "$TARBALL" -C "$assets/unpacked"
+          cp "$assets"/unpacked/package/dist/browser/voiceml-rtc.min.js* "$assets"/unpacked/package/dist/browser/voiceml-rtc.esm.min.js* "$TARBALL" "$assets/"
+          rm -rf "$assets/unpacked"
+          (cd "$assets" && sha256sum -- * > SHA256SUMS)
+          cat "$assets/SHA256SUMS"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "The release $GITHUB_REF_NAME exists: its assets are replaced"
+            gh release upload "$GITHUB_REF_NAME" "$assets"/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=()
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" "$assets"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          fi
+          {
+            echo "### $NAME $VERSION"
+            echo "- npm: https://www.npmjs.com/package/$NAME/v/$VERSION (dist-tag $DIST_TAG)"
+            echo "- GitHub Packages: @voicetel/voiceml-rtc@$VERSION"
+            echo "- Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
