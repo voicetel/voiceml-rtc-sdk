@@ -1,0 +1,28 @@
+name: Dependency Submission
+
+# Lightweight no-op workflow: GitHub's dependency-graph service already
+# parses this repository's npm and GitHub Actions manifests. It keeps every
+# voiceml-* repository on the same workflow shape; the static graph remains
+# authoritative.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  noop:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Static graph note
+        run: |
+          echo "GitHub's dependency-graph service auto-parses the package"
+          echo "manifests in this repo on every push; no explicit submission"
+          echo "is required. This workflow exists so the security-tooling"
+          echo "shape is uniform across the voiceml-* repositories."
