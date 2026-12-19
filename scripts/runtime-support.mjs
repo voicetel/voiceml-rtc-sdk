@@ -296,7 +296,7 @@ export function scanTrees(trees) {
       sources.push({
         file: relative(root, join(dir, name)),
         source: readFileSync(join(dir, name), 'utf8'),
-        module: module && !name.endsWith('.cjs'),
+        module: typeof module === 'function' ? module(name) : module && !name.endsWith('.cjs'),
       });
     }
   }
@@ -341,12 +341,17 @@ export function check(scan, minimums = MINIMUMS) {
   return problems;
 }
 
-/** The shipped JavaScript: the package's two builds and the sip.js peer. */
+/**
+ * The shipped JavaScript: the package's two builds, the sip.js peer, and the
+ * browser bundles, which carry sip.js inside (the IIFE is a classic script,
+ * the other bundle an ES module).
+ */
 export function shippedTrees() {
   const trees = [
     { dir: join(root, 'dist', 'esm'), module: true },
     { dir: join(root, 'dist', 'cjs'), module: false },
     { dir: join(root, 'node_modules', 'sip.js', 'lib'), module: true },
+    { dir: join(root, 'dist', 'browser'), module: (name) => name.includes('.esm.') },
   ];
   const missing = trees.filter(({ dir }) => !existsSync(dir)).map(({ dir }) => relative(root, dir));
   if (missing.length) throw new Error(`missing ${missing.join(', ')}: run npm ci, or npm run build`);
