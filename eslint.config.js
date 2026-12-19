@@ -76,6 +76,7 @@ export default tseslint.config(
     files: [
       'examples/token-server/**/*.mjs',
       'examples/electron/main.mjs',
+      'examples/cdn-script-tag/check.mjs',
       'examples/electron/preload.cjs',
       'examples/**/vite.config.{js,ts}',
       'examples/**/capacitor.config.ts',

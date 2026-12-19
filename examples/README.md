@@ -47,6 +47,8 @@ npx eslint examples                # lint the examples
 cd examples
 npm ci                             # installs every example
 npm run check                      # token-server tests, then every type-check and build
+cd ..
+node examples/cdn-script-tag/check.mjs   # the CDN page, with the local bundle in place of jsDelivr
 ```
 
-`cdn-script-tag` is linted but not built in CI: it has no build step, and it loads the browser bundle from the CDN.
+`cdn-script-tag` has no build step. [`check.mjs`](cdn-script-tag/check.mjs) opens it in headless Chromium, with the pinned jsDelivr URL answered by the locally built `dist/browser/voiceml-rtc.min.js`, and checks that the page loads `VoiceML` and creates a Device. It needs Chromium for Playwright (`npx playwright-core install chromium`).

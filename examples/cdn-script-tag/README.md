@@ -31,4 +31,8 @@ Browsers only allow the microphone on `https://` pages and on `localhost`.
 
 - **Pin the version** in the URL, as above, and add [Subresource Integrity](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity): jsDelivr shows the `integrity` hash for each file.
 - A page with a content security policy needs `script-src https://cdn.jsdelivr.net`, `connect-src` for the platform's `wss:` edge and your token server, and `media-src data:` for the SDK's ringtones.
-- To serve the bundle yourself, copy `dist/browser/voiceml-rtc.min.js` from the npm package.
+- To serve the bundle yourself, copy `dist/browser/voiceml-rtc.min.js` from the npm package or the GitHub Release. [docs/browser-bundle.md](../../docs/browser-bundle.md) also covers the ES module bundle.
+
+## In CI
+
+[`check.mjs`](check.mjs) opens this page in headless Chromium, with the jsDelivr URL answered by the locally built bundle. It checks that the page defines `VoiceML`, at the package's version, and that it creates a Device. Every other request is refused, WebSockets included.
