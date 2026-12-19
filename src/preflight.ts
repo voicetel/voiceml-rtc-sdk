@@ -1,7 +1,7 @@
 // The preflight test: what 's Device.runPreflight() is. The test call
 // is a normal outgoing call to the token's application - the application's
-// TwiML governs its course, and nothing on the wire marks it (voiceml-rtc-sdk
-// #172). A call the application declines does not fail the test: the test
+// TwiML governs its course, and nothing on the wire marks it. A call the
+// application declines does not fail the test: the test
 // completes with an empty report, as 's does.
 
 import { harvestIceStats } from './media/stats.js';
@@ -467,9 +467,9 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     this.watchPeerConnection(this.call.getPeerConnection());
     this.call.on('accept', () => this.onCallAccepted());
     this.call.on('disconnect', () => this.onCallDisconnected());
-    // A fault of the call - a declined call above all  - does not fail
-    // the test: the test completes with an empty report, as 's does
-    // . What fails a test is a fault of the device.
+    // A fault of the call - a declined call above all - does not fail the
+    // test: the test completes with an empty report, as 's does. What
+    // fails a test is a fault of the device.
     this.call.on('sample', sample => {
       // The statistics are ready at the first sample, as 's reads them:
       // at the answer the candidates are few and no pair is chosen yet. They

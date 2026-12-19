@@ -141,7 +141,7 @@ describe('a token replaced while its REGISTER is unanswered', () => {
 
     // Ten minutes, not hours: fake timers fire every keepalive and
     // re-registration on the way to the notice, and hours of them took this
-    // test past the 5 s timeout under the coverage run .
+    // test past the 5 s timeout under the coverage run.
     device.updateToken(tokenExpiringAt(NOW + 600, 'alice'));
     spy.mockRestore();
     registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode };
