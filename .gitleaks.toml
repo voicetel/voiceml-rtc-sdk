@@ -8,3 +8,11 @@ useDefault = true
 [[allowlists]]
 description = "Unsigned synthetic tokens"
 regexes = ['''^eyJhbGciOiJub25lIn0\.[\w-]+\.$''']
+
+[[allowlists]]
+description = "Synthetic compact-JWE bridge tokens of the push and logging fixtures"
+regexes = [
+  '''eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0\.\.aXY\.Y2lwaGVy\.dGFn''',
+  '''eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0\.\.aXYtb25l\.Y2lwaGVyLWFsbGE\.dGFnLW9uZQ''',
+  '''eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0\.\.aXYtdHdv\.Y2lwaGVyLWJlbGE\.dGFnLXR3bw''',
+]
