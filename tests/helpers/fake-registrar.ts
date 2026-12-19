@@ -911,6 +911,15 @@ export class FakeRegistrar {
     this.reply(invite, status, reason, extra, '', dialog.toTag);
   }
 
+  /** Answers a ring-only outgoing INVITE with 200 and the answer SDP. */
+  answerRingingCall(): void {
+    const dialog = this.lastOutgoingDialog;
+    const invite = [...this.received].reverse().find((m) =>
+      !m.isResponse && m.method === 'INVITE' && headerOf(m, 'call-id') === dialog?.callId);
+    if (!dialog || !invite) throw new Error('No outgoing INVITE');
+    this.reply(invite, 200, 'OK', [`Contact: <sip:edge@${this.domain};transport=ws>`], SAMPLE_ANSWER_SDP, dialog.toTag);
+  }
+
   private handleCancel(msg: ParsedSipMessage): void {
     const invite = [...this.received]
       .reverse()
