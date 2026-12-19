@@ -1,17 +1,16 @@
-// Manual reconnect: what 's Call.connectToken is (the contract
-// is this SDK's live capture, the platform half is the
-// platform's, merged).
+// Manual reconnect: the take-over token a Device presents to resume a call
+// of the same identity (the contract is this SDK's live capture, the
+// platform half is the platform's, merged).
 //
-// The envelope is 's exactly (source-verified against  2.19.2,
-// call.js:790-812 and device.js:664-675):
+// The envelope is exactly:
 //
 //   btoa(encodeURIComponent(JSON.stringify({
 //     customParameters, parameters, signalingReconnectToken,
 //   })))
 //
-// undefined when the call carries no credential or no CallSid. The errors are
-// 's exact texts (device.js:672 'Cannot parse connectToken', :675
-// 'Invalid connectToken'), thrown synchronously by connect().
+// undefined when the call carries no credential or no CallSid. The errors
+// are the exact texts 'Cannot parse connectToken' and 'Invalid
+// connectToken', thrown synchronously by connect().
 
 import { InvalidArgumentError } from './errors.js';
 
@@ -33,7 +32,7 @@ export interface ReconnectSource {
   readonly reconnectToken?: string | undefined;
 }
 
-/** encodeConnectToken builds the wire form 's Call.connectToken has. */
+/** encodeConnectToken builds the wire form of the connectToken. */
 export function encodeConnectToken(source: ReconnectSource): string | undefined {
   const callSid = source.parameters?.CallSid;
   const token = source.reconnectToken;
@@ -51,15 +50,15 @@ export function encodeConnectToken(source: ReconnectSource): string | undefined 
     parameters[key] = value;
   }
 
-  // btoa(encodeURIComponent(JSON.stringify(x))) — the exact composition, so
-  // a token 's own tooling could read is the one this emits.
+  // btoa(encodeURIComponent(JSON.stringify(x))) — the exact wire
+  // composition.
   const json = JSON.stringify({ customParameters, parameters, signalingReconnectToken: token });
 
   return btoa(encodeURIComponent(json));
 }
 
-/** decodeConnectToken parses a presented connectToken, or throws 's
- * error: 'Cannot parse connectToken' for anything that is not the envelope
+/** decodeConnectToken parses a presented connectToken, or throws the
+ * errors: 'Cannot parse connectToken' for anything that is not the envelope
  * form, 'Invalid connectToken' for one without a CallSid or credential.
  *
  * The CallSid and the signalingReconnectToken are written into an INVITE
@@ -95,7 +94,7 @@ function isHeaderSafe(value: string): boolean {
 }
 
 /** parseEnvelope unwraps the base64-and-URI-encoded JSON, or throws the
- * parse error 's connect() throws. */
+ * parse error. */
 function parseEnvelope(presented: string): Record<string, unknown> {
   let json: string;
   let parsed: unknown;
