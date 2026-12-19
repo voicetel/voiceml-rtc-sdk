@@ -644,10 +644,13 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /**
    * Places a call once its initial input and signalling setup have succeeded.
-   * An early failure rejects without exposing a Call. Once the call is
-   * returned its status is `connecting` until the platform reports progress;
-   * later failures are raised by its events. The device need not be
-   * registered to place a call.
+   * A microphone the browser refused is the call's own failure: the call is
+   * returned in `connecting`, then ends — `disconnect`, then `error` (31401
+   * for a refusal, 31402 for anything else the browser gave) — as 's
+   * 2.19.2 does. Any other early failure rejects without exposing a Call.
+   * Once the call is returned its status is `connecting` until the platform
+   * reports progress; later failures are raised by its events. The device
+   * need not be registered to place a call.
    *
    * Throws if the connectToken it is given cannot be read, or if the device
    * is destroyed, is already on a call, or has another outgoing call in
