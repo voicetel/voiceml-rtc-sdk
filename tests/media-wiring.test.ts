@@ -549,6 +549,78 @@ describe('device.audio', () => {
     expect(destroyed).toHaveLength(2);
   });
 
+  it('destroys an ended call\'s late result without touching the live call\'s processed stream', async () => {
+    const elements: Array<{ srcObject: unknown }> = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const element = {
+          paused: false,
+          srcObject: null as unknown,
+          play: async () => undefined,
+          pause: () => undefined,
+          setSinkId: async () => undefined,
+        };
+        elements.push(element);
+        return element;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device, registrar } = makeRig();
+    await flush();
+    const pending: Array<{ source: MediaStream; resolve: (stream: MediaStream) => void }> = [];
+    const destroyed: MediaStream[] = [];
+    const processor = {
+      createProcessedStream: vi.fn((source: MediaStream) => new Promise<MediaStream>((resolve) => {
+        pending.push({ source, resolve });
+      })),
+      destroyProcessedStream: vi.fn(async (stream: MediaStream) => void destroyed.push(stream)),
+    };
+    await device.audio!.addProcessor(processor, true);
+
+    const first = await openCall(device);
+    await flush();
+    const firstRaw = first.getRemoteStream();
+    // This is the key Device.forget passes to retainRemoteStreams, and the
+    // key SipTransportCall uses when it asks the helper to process the call.
+    expect(firstRaw).toBe(registrar.sdhs[0].remoteMediaStream);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].source).toBe(firstRaw);
+
+    // End the first call before its processor answers, then let a second
+    // call's processing overlap the first call's late completion.
+    first.disconnect();
+    await flush();
+    const second = await openCall(device);
+    await flush();
+    const secondRaw = second.getRemoteStream();
+    expect(secondRaw).toBe(registrar.sdhs[1].remoteMediaStream);
+    expect(secondRaw).not.toBe(firstRaw);
+    expect(pending).toHaveLength(2);
+    expect(pending[1].source).toBe(secondRaw);
+
+    const live = makeStream(makeTrack('live')) as unknown as MediaStream;
+    pending[1].resolve(live);
+    await flush();
+    expect(elements[1].srcObject).toBe(live);
+    expect(destroyed).toEqual([]);
+
+    const late = makeStream(makeTrack('late')) as unknown as MediaStream;
+    pending[0].resolve(late);
+    await flush();
+    expect(destroyed).toEqual([late]);
+    expect((late as unknown as Stream).getTracks()[0].stopped).toBe(true);
+    expect(elements[1].srcObject).toBe(live);
+    expect((live as unknown as Stream).getTracks()[0].stopped).toBe(false);
+
+    const owned = (device.audio as unknown as { processedRemote: Map<MediaStream, unknown> }).processedRemote;
+    expect([...owned.keys()]).toEqual([secondRaw]);
+
+    second.disconnect();
+    await flush();
+    expect(destroyed).toEqual([late, live]);
+  });
+
   it('reads the devices again once a call is accepted: only then does a browser name them', async () => {
     const { device } = makeRig();
     const read = vi.mocked(navigator.mediaDevices.enumerateDevices);
