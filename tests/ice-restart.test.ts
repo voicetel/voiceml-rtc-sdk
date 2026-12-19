@@ -37,7 +37,7 @@ function makeRig() {
     return sdh;
   };
   const transport = new SipTransport({
-    server: 'wss://edge.voiceml.voicetel.com:8089/ws',
+    server: 'wss://edge.example.invalid:8089/ws',
     domain: DOMAIN,
     transportConstructor: registrar.transportConstructor(),
     sessionDescriptionHandlerFactory: recordingFactory,
