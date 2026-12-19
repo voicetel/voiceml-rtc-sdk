@@ -666,6 +666,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
     let media: TransportCall;
     try {
       media = await this.transport.connect(params, options);
+    } catch (error) {
+      // No Call was made, so none will end: the microphone it opened goes
+      // now. The release asks whether the device is idle in its own turn,
+      // after makingCall is cleared below.
+      this.releaseCallInput();
+      throw error;
     } finally {
       this.makingCall = false;
     }
@@ -893,6 +899,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     // The calls learn the helper's remote processing through the transport.
     if (transport instanceof SipTransport) {
       transport.remoteStreamProcessor = (stream) => helper.processRemoteStream(stream);
+      transport.localInputOpener = () => helper.openCallInput();
     }
     return helper;
   }
@@ -927,6 +934,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
   // direct comparison would be judged against what it was before.
   private inState(...states: DeviceStateName[]): boolean {
     return states.includes(this.stateValue);
+  }
+
+  /** Lets the audio helper release the microphone the calls opened, once the device has no call. */
+  private releaseCallInput(): void {
+    this.audio?.releaseCallInput(() => !this.isBusy && !this.makingCall);
   }
 
   private activeCall(): Call | undefined {
@@ -1031,6 +1043,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
     // The processed remote stream of the ended call belongs to it alone:
     // what the calls that remain do not play is released.
     this.audio?.retainRemoteStreams(this.calls.map((call) => call.getRemoteStream()));
+    // The microphone the calls opened through the local processor goes
+    // once no call is left, as 's goes with its call.
+    this.releaseCallInput();
     if (this.arriving.delete(ended) && this.arriving.size === 0) {
       this.sounds.stop('incoming');
     }
