@@ -60,6 +60,7 @@
     "the reference SDK": "2.19.2",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^4.1.8",
+    "acorn": "^8.19.2",
     "eslint": "^10.0.0",
     "globals": "^17.6.0",
     "playwright-core": "1.66.0",
