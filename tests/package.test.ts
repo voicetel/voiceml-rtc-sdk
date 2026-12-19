@@ -97,6 +97,12 @@ describe('the built package', () => {
     expect(declarations).toContain('Device');
     expect(declarations).toContain('Call');
     expect(declarations).toContain('VoiceMLError');
+    for (const path of [
+      entry('types', 'media', 'audio-helper.d.ts'),
+      entry('cjs', 'media', 'audio-helper.d.cts'),
+    ]) {
+      expect(readFileSync(path, 'utf8')).not.toContain('retainRemoteStreams');
+    }
   });
 
   it.skipIf(!built)('compiles the CommonJS build as CommonJS, not as an ES module', () => {
@@ -222,6 +228,8 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
 
       const sip: SipTransportOptions = { domain: 'example.vml.voice.tel' };
       const device = new Device('token', { sip });
+      // @ts-expect-error per-call processor ownership is internal to Device
+      device.audio?.retainRemoteStreams([]);
       device.on('incoming', (call: Call) => call.accept());
       device.on('error', (error: VoiceMLError) => console.error(error.code === ErrorCode.AccessTokenExpired));
       // @ts-expect-error the declarations are found, and are not any

@@ -632,10 +632,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * set: what the call should play. Returns the stream as given without one.
    * What it makes is owned per call, by the call's remote stream: a newer
    * result for the same call replaces and destroys the older one, and only
-   * {@link AudioHelper.retainRemoteStreams} or the processor's removal lets
-   * it go. A processor removed or replaced, a call released, or a helper
-   * destroyed while it ran gets its result back to tear down: nothing is
-   * recorded that no later cleanup could reach.
+   * the Device's per-call release or the processor's removal lets it go. A
+   * processor removed or replaced, a call released, or a helper destroyed
+   * while it ran gets its result back to tear down: nothing is recorded that
+   * no later cleanup could reach.
    */
   processRemoteStream(stream: MediaStream): Promise<MediaStream> {
     const processor = this.remoteProcessor;
@@ -672,8 +672,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * Keeps the remote processed streams of these remote streams — the calls
    * still in progress — and destroys every other one: a call that ended
    * takes its processed stream with it, as 's peer-connection close
-   * does, without touching a newer call's. The Device calls it whenever a
-   * call ends.
+   * does, without touching a newer call's.
+   *
+   * @internal The Device calls this whenever a call ends. Applications do
+   * not own the helper's per-call remote streams.
    */
   retainRemoteStreams(live: Iterable<MediaStream | null | undefined>): void {
     const keep = new Set(live);
