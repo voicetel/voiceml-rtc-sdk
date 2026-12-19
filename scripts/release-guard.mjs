@@ -15,9 +15,8 @@
 // requires every live workflow in REQUIRED_RUNS to have a successful run
 // whose headSha is HEAD: the release acceptance (live-release.yml, which the
 // tag push starts), the Safari and push lanes, and the PSTN lane in `call`
-// mode. The owner deferred live device testing for the public launch,
-// so it is an explicit option rather than the default; docs/release.md says
-// when to use it.
+// mode. It is an explicit option rather than the default; docs/release.md
+// says when to use it.
 //
 // The runs are read with the GitHub CLI (`gh`), which has to be signed in to
 // an account that can read the repository's Actions. Any command that fails
