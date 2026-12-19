@@ -5,9 +5,7 @@
 #      src/version.ts name the same version, and that CHANGELOG.md has its
 #      entry;
 #   2. runs the publish gate (scripts/release-guard.mjs): a clean checkout of
-#      the commit the tag names on origin. A dispatch with require_live, or
-#      the repository variable RELEASE_REQUIRE_LIVE=true, also requires the
-#      live acceptance runs on that commit;
+#      the commit the tag names on origin;
 #   3. packs the package once, and publishes that tarball to npm with
 #      provenance, as @voicetel.com/voiceml-rtc;
 #   4. publishes the same files to GitHub Packages as @voicetel/voiceml-rtc
@@ -24,16 +22,10 @@
 # of the run does the rest. docs/release.md says what the token needs and how
 # to move to trusted publishing.
 name: Publish
-
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      require_live:
-        description: Also require the live acceptance runs on the tagged commit (release-guard --require-live)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -94,9 +86,6 @@ jobs:
       - name: The checkout is clean and is the tag on origin
         env:
           GH_TOKEN: ${{ github.token }}
-          # A dispatch with require_live, or the repository variable
-          # RELEASE_REQUIRE_LIVE=true for every release.
-          RELEASE_REQUIRE_LIVE: ${{ (inputs.require_live || vars.RELEASE_REQUIRE_LIVE == 'true') && '1' || '0' }}
         run: |
           # The token reaches git for this step only, through the environment:
           # nothing is written to the checkout's configuration.

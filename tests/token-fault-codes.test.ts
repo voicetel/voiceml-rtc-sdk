@@ -11,7 +11,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe(' Voice SDK token fault codes', () => {
+describe('token fault codes', () => {
   it('maps 20101 with the exact AccessTokenInvalid code, name, and message', () => {
     expect(mapSipResponseError(403, 'Forbidden', '20101')).toMatchObject({
       code: 20101,

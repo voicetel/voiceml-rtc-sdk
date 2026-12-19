@@ -361,7 +361,7 @@ describe('initial input ownership', () => {
 
     // What the call closes is the call's own: the first track, which the
     // clone replaced, and the clone itself. The stream the selection holds
-    // outlives the call, as 's does.
+    // outlives the call.
     expect(initial.stopped).toBe(true);
     expect(connections[0].getSenders()[0].track!.stopped).toBe(true);
     expect(selected.stopped).toBe(false);

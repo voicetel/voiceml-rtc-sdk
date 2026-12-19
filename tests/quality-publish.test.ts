@@ -1,7 +1,7 @@
 // The default call-quality event publishing, through a Device and the SIP
 // transport: the per-second samples in batches, the quality warnings and
 // their clearings, and the lost ICE connectivity — each posted to the
-// platform's EndpointEvents exactly as 's publisher posts it.
+// platform's EndpointEvents in the documented shape.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionDescriptionHandlerFactory } from 'sip.js';
@@ -12,7 +12,7 @@ import type { FakeSessionDescriptionHandler } from './helpers/fake-registrar.js'
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 const DOMAIN = 'client.vml.voice.tel';
-const ENDPOINT = 'https://reserved.example/v4/EndpointEvents';
+const ENDPOINT = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
 const devices: Device[] = [];
 
 interface Posted {
@@ -120,7 +120,7 @@ describe('call-quality event publishing', () => {
     expect((last.payload as unknown as { call_sid: string }[])[0].call_sid).toBe(call.parameters.CallSid);
   });
 
-  it('publishes a quality warning and its clearing, as  does', async () => {
+  it('publishes a quality warning and its clearing, as documented', async () => {
     const fetch = fetch202();
     vi.stubGlobal('fetch', fetch);
     const { device, flow } = makeRig();
@@ -147,7 +147,7 @@ describe('call-quality event publishing', () => {
     expect(cleared[0].payload).toMatchObject({ data: { threshold: 1, values: [72_000, 8_000, 8_000] } });
   });
 
-  it('publishes the lost ICE connectivity and its recovery, with \'s message shape', async () => {
+  it('publishes the lost ICE connectivity and its recovery, with the documented message shape', async () => {
     const fetch = fetch202();
     vi.stubGlobal('fetch', fetch);
     const { device, registrar, flow } = makeRig();
@@ -199,7 +199,7 @@ describe('call-quality event publishing', () => {
     call.mute();
 
     // Ten constant seconds: the muted input publishes nothing, and the
-    // output level — INFO, as  keeps it out of the public events.
+    // output level stays at INFO, kept out of the public events.
     await vi.advanceTimersByTimeAsync(12_000);
     const duringMute = posts(fetch).filter((post) => post.group === 'audio-level-warning-raised');
     expect(duringMute).toHaveLength(1);

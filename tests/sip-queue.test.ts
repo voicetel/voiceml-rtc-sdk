@@ -9,8 +9,8 @@ import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
 
 // Digits and messages that arrive while a call rings: the observable
-// contract is 's (sendDigits returns void, sendMessage returns its
-// voice event SID at once, messageSent follows the platform's
+// contract is the documented one (sendDigits returns void, sendMessage
+// returns its voice event SID at once, messageSent follows the platform's
 // acknowledgement), and the traffic goes out once the call opens. This file
 // is separate from sip-transport.test.ts so the codec-order pins there and
 // the queue here can land independently.
@@ -18,7 +18,7 @@ import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
-const SERVER = 'wss://edge.example.invalid:8089/ws';
+const SERVER = 'wss://edge.vml.voice.tel:8089/ws';
 const CALL_SID = 'CA' + '2'.repeat(32);
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {

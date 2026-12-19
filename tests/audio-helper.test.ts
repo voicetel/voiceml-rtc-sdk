@@ -189,7 +189,7 @@ describe('AudioHelper', () => {
     const { helper, useOutput } = await makeRig();
 
     // With nothing chosen yet, the collection takes the default device or
-    // the first one there is, as 's does — the ringtone one too.
+    // the first one there is — the ringtone one too.
     expect([...helper.speakerDevices.get()]).toEqual([SPEAKER]);
     expect([...helper.ringtoneDevices.get()]).toEqual([SPEAKER]);
     expect(helper.outputDevice).toBe(SPEAKER);
@@ -230,7 +230,7 @@ describe('AudioHelper', () => {
     expect([...helper.speakerDevices.get()]).toEqual([DESK]);
 
     // The change comes first and the set follows it only once it succeeds:
-    // a failure leaves the set in force alone, as 's collection does.
+    // a failure leaves the set in force alone.
     useOutput.mockRejectedValueOnce(new Error('gone'));
     await expect(helper.speakerDevices.set('speaker')).rejects.toBeDefined();
     expect([...helper.speakerDevices.get()]).toEqual([DESK]);
@@ -429,7 +429,7 @@ describe('AudioHelper', () => {
     // browser's default, an empty list.
     expect(useOutput).toHaveBeenLastCalledWith([]);
     // The lost microphone is replaced by the default device or the first
-    // one there is — the fallback  makes — chosen as an application
+    // one there is — the documented fallback — chosen as an application
     // would choose it, not left to the browser.
     expect(helper.inputDevice).toBe(MIC);
     expect(useInput).toHaveBeenLastCalledWith({ deviceId: { exact: 'mic' } });
@@ -515,7 +515,7 @@ describe('AudioHelper with a sink that holds streams', () => {
     expect(streams[0].getTracks()[0].stopped).toBe(true);
   });
 
-  it('refuses unsetInputDevice while a call is in progress, as  does', async () => {
+  it('refuses unsetInputDevice while a call is in progress', async () => {
     const { helper, setBusy, streams } = await makeRig(true, true);
     await helper.setInputDevice('headset');
     setBusy(true);
@@ -1026,7 +1026,7 @@ describe('AudioProcessor', () => {
     destroyProcessedStream: vi.fn<(stream: MediaStream) => Promise<void>>(async () => undefined),
   });
 
-  it('refuses a second local processor with \'s error', async () => {
+  it('refuses a second local processor with the documented error', async () => {
     const { helper } = await makeRig(true, true);
     const first = processor();
     await helper.addProcessor(first);
@@ -1034,14 +1034,14 @@ describe('AudioProcessor', () => {
     expect(() => helper.addProcessor(processor())).toThrow('Can only have one Local AudioProcessor at a time.');
   });
 
-  it('refuses a second remote processor with \'s error', async () => {
+  it('refuses a second remote processor with the documented error', async () => {
     const { helper } = await makeRig();
     await helper.addProcessor(processor(), true);
 
     expect(() => helper.addProcessor(processor(), true)).toThrow('Can only have one Remote AudioProcessor at a time.');
   });
 
-  it('checks the matching slot before the argument, as  does', async () => {
+  it('checks the matching slot before the argument', async () => {
     const { helper } = await makeRig();
     await helper.addProcessor(processor());
 
@@ -1050,7 +1050,7 @@ describe('AudioProcessor', () => {
       .toThrow('Can only have one Local AudioProcessor at a time.');
   });
 
-  it('refuses a missing argument with \'s error', async () => {
+  it('refuses a missing argument with the documented error', async () => {
     const { helper } = await makeRig();
 
     expect(() => helper.addProcessor(null as unknown as AudioProcessor))
@@ -1079,7 +1079,7 @@ describe('AudioProcessor', () => {
     expect(() => helper.removeProcessor(added, true)).toThrow('Cannot remove a Remote AudioProcessor that has not been previously added.');
   });
 
-  it('acquires nothing when added with nothing chosen and no call, as \'s', async () => {
+  it('acquires nothing when added with nothing chosen and no call', async () => {
     const { helper, getUserMedia, useInputStream } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
     const p = processor();
 
@@ -1093,7 +1093,7 @@ describe('AudioProcessor', () => {
     expect(helper.localProcessedStream).toBeNull();
   });
 
-  it('added during a call with nothing chosen, the default is acquired through it and becomes selected, as \'s', async () => {
+  it('added during a call with nothing chosen, the default is acquired through it and becomes selected', async () => {
     const { helper, getUserMedia, setBusy } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
     setBusy(true);
 
@@ -1163,7 +1163,7 @@ describe('AudioProcessor', () => {
     expect(heldInputs.at(-1)).toBe(streams[2]);
   });
 
-  it('unsetInputDevice tears the processed stream down and acquires nothing, as \'s', async () => {
+  it('unsetInputDevice tears the processed stream down and acquires nothing', async () => {
     const { helper, getUserMedia, useInputStream, clearInput } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
     const p = processor();
     await helper.setInputDevice('mic');
@@ -1185,7 +1185,7 @@ describe('AudioProcessor', () => {
     expect(helper.localProcessedStream).toBeNull();
   });
 
-  describe('the microphone a call opens with nothing chosen, as \'s default input', () => {
+  describe('the microphone a call opens with nothing chosen, the default input', () => {
     it('is handed to the sink at once and resolves to the processed stream', async () => {
       const { helper, useInputStream, heldInputs, streams } = await makeRig(true, true);
       const p = processor();
@@ -1298,7 +1298,7 @@ describe('AudioProcessor', () => {
       expect(helper.inputDevice).toBe(MIC);
     });
 
-    it('removing the processor while it is open makes the default the selection, as \'s does', async () => {
+    it('removing the processor while it is open makes the default the selection', async () => {
       const { helper, streams } = await makeRig(true, true, [DEFAULT, MIC, SPEAKER]);
       const p = processor();
       await helper.addProcessor(p);

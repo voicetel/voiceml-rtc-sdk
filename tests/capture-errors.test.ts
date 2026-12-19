@@ -1,9 +1,10 @@
 // A microphone that cannot be used, through a Device and the SIP transport:
 // what the application hears of it, where, and in which order. A refused or
-// missing microphone is the call's own failure in both directions, as
-// 's 2.19.2 has it: connect() resolves the call, which ends with
-// `disconnect`, then the error. A media failure of any other kind rejects
-// an outgoing connect() without a Call, and reports on an incoming call.
+// missing microphone is the call's own failure in both directions, as the
+// reference implementation has it: connect() resolves the call, which ends
+// with `disconnect`, then the error. A media failure of any other kind
+// rejects an outgoing connect() without a Call, and reports on an incoming
+// call.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -93,7 +94,7 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call', (direction) => {
 
 // The same failures through the real acquisition: the sip.js browser media
 // handler with the browser's own APIs stubbed, so a microphone failure
-// travels where 's mapping lives — the transport's initial
+// travels through the documented mapping — the transport's initial
 // acquisition, which knows that the failure came from getUserMedia itself
 // and maps it whatever its name: a permission denial to 31401, everything
 // else to 31402, with the browser's error kept as the originalError.
@@ -326,8 +327,8 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call whose microphone fa
 
     await settled();
     await settled();
-    //  ignores a getUserMedia failure for a call that has closed:
-    // no microphone error reaches the application.
+    // A getUserMedia failure is ignored for a call that has closed: no
+    // microphone error reaches the application.
     expect(heard.filter((line) => line.includes('31401') || line.includes('31402'))).toEqual([]);
     expect(device.calls).toEqual([]);
   });

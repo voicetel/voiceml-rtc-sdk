@@ -26,7 +26,7 @@ describe('incoming call negotiation', () => {
   it('reports the answered codec instead of the first offered codec when accept fires', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const transport = new SipTransport({
-      server: 'wss://edge.example.invalid:8089/ws',
+      server: 'wss://edge.vml.voice.tel:8089/ws',
       domain: DOMAIN,
       codecPreferences: ['pcmu', 'opus'],
       transportConstructor: registrar.transportConstructor(),

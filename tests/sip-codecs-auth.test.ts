@@ -198,8 +198,8 @@ describe('SIP token credentials and digest authentication', () => {
   });
 
   it('maps a refused registration to signalling codes, never a call destination’s', () => {
-    // A registration has no callee: the destination codes become 53000, as
-    //  reports a failed registration with signalling-stream codes.
+    // A registration has no callee: the destination codes become 53000, as a
+    // failed registration is reported with signalling-stream codes.
     expect(mapRegisterResponseError(503, 'Service Unavailable').code).toBe(ErrorCode.SignalingConnectionError);
     expect(mapRegisterResponseError(404, 'Not Found').code).toBe(ErrorCode.SignalingConnectionError);
     expect(mapRegisterResponseError(486, 'Busy Here').code).toBe(ErrorCode.SignalingConnectionError);

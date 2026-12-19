@@ -933,7 +933,7 @@ describe('Call state machine on the wire', () => {
       const events = recordCall(call);
       const ice = registrar.sdhs[0].fakePeerConnection;
 
-      // A failure, not a plain disconnection:  enters `reconnecting`
+      // A failure, not a plain disconnection: the call enters `reconnecting`
       // only when a restart actually begins, and a disconnection begins
       // one only with the low-bytes evidence, which this rig has no
       // statistics to bring.

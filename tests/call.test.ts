@@ -199,8 +199,8 @@ describe('a call as it is given', () => {
 });
 
 // The table of a call's life: from each status, what each method does, and
-// what each thing the wire can say means. Every row is the behaviour of
-// 's own Call.
+// what each thing the wire can say means. Every row is the documented
+// behaviour of the Call.
 describe.each([
   ['pending', incoming],
   ['connecting', outgoing],
@@ -627,7 +627,7 @@ describe('sendDigits()', () => {
     expect(media.digits).toEqual(['1234w*#']);
   });
 
-  it('takes an empty string, as  does: nothing in it is an illegal digit', async () => {
+  it('takes an empty string: nothing in it is an illegal digit', async () => {
     const { call, media, events } = open();
     events.length = 0;
 
@@ -672,7 +672,7 @@ describe('sendDigits()', () => {
 });
 
 describe('sendMessage()', () => {
-  it('defaults the media type on the transport only, leaving it absent in the sent event, as  does', async () => {
+  it('defaults the media type on the transport only, leaving it absent in the sent event', async () => {
     const { call, media, args } = open();
     const sid = call.sendMessage({ content: {}, messageType: 'user-defined-message' });
     expect(media.messages[0].contentType).toBe('application/json');
@@ -685,7 +685,7 @@ describe('sendMessage()', () => {
     });
   });
 
-  it('repeats only the message fields in the sent event, as  does', async () => {
+  it('repeats only the message fields in the sent event', async () => {
     const { call, args } = open();
     const sid = call.sendMessage({ ...message(), extra: 1 } as CallMessage);
 
@@ -694,7 +694,7 @@ describe('sendMessage()', () => {
   });
 
   it.each(['', 'plain', 'text/', 'text/plain\r\nX-Test: yes', 'text/plain; charset=', 'text/plain; x="a\tb"'])(
-    'forwards the content type %j unchecked, as  does',
+    'forwards the content type %j unchecked',
     async (contentType) => {
       const { call, media, args } = open();
       const sid = call.sendMessage({ ...message(), contentType });
@@ -833,7 +833,7 @@ describe('the media and its quality', () => {
 
     media.emit('warning', 'low-mos', data);
     // As sip-call relays its monitor: the clearing of a quality warning
-    // carries null, the second argument 's listeners get.
+    // carries null, the second argument the listeners get.
     media.emit('warningCleared', 'low-mos', null);
 
     expect(events).toEqual(['warning', 'warning-cleared']);
@@ -883,7 +883,7 @@ describe('the streams', () => {
 });
 
 describe('Call.State and Call.CallDirection', () => {
-  it('name the statuses and the directions as  names them', () => {
+  it('name the statuses and the directions as documented', () => {
     expect(Call.State).toEqual({
       Pending: 'pending',
       Connecting: 'connecting',

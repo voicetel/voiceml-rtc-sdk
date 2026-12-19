@@ -1,5 +1,4 @@
 // The sounds down to the audio element: what is played, where and for how long.
-// When they are played is compared with 's in sounds-parity.test.ts.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -174,7 +173,7 @@ describe('an incoming call', () => {
 
     call.accept();
     await tick();
-    // As with 's, until the audio is connected.
+    // The ringtone keeps going until the audio is connected.
     expect(heard).toHaveLength(1);
     await open(media);
     expect(heard).toEqual(['play incoming looped', 'stop incoming']);
@@ -255,7 +254,7 @@ describe('an incoming call', () => {
     expect(heard).toEqual(['stop incoming']);
   });
 
-  it('stops ringing when one of two arriving calls is taken, as \u2019s does', async () => {
+  it('stops ringing when one of two arriving calls is taken', async () => {
     const { arrive, open } = await makeRig();
     const first = await arrive();
     const second = await arrive();
@@ -388,7 +387,7 @@ describe('a call that is placed', () => {
     expect(media.digits).toEqual(['1', '2', '3']);
   });
 
-  it('is told apart by digits at \'s pace, with its pauses', async () => {
+  it('is told apart by digits at the documented pace, with its pauses', async () => {
     const { place, open } = await makeRig({ sounds: { dtmf5: '/five.mp3' } });
     const { call, media } = await place();
     await open(media);

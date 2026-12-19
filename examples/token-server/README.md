@@ -12,7 +12,7 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 { "identity": "alice", "token": "eyJhbGciOiJIUzI1NiIs…", "expiresAt": "2026-12-19T13:00:00.000Z" }
 ```
 
-[`token.mjs`](token.mjs) builds the token in the platform's format, a JWT in the shape of a  Voice access token:
+[`token.mjs`](token.mjs) builds the token in the platform's format, a JWT in the platform's access-token shape:
 
 | Part | Value |
 | --- | --- |
@@ -25,7 +25,7 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 | `grants.voice.incoming.allow` | `true`: the device may receive calls |
 | `grants.voice.outgoing.application_sid` | Optional. The TwiML application (`AP…`) whose Voice URL answers the device's outgoing calls. The `params` of `device.connect({ params })` reach it as request parameters |
 
-The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints  Voice access tokens produces the same shape, if you already have one.
+The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints access tokens of this shape produces the same result, if you already have one.
 
 ## Optional: TURN credentials
 

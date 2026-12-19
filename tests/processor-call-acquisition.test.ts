@@ -1,8 +1,7 @@
-// When a local audio processor acquires the microphone, as 's
-// AudioHelper does: adding one with nothing chosen and no call opens nothing,
-// the next call opens the default microphone through it, that microphone is
-// released when the device has no call left, and unsetInputDevice() does
-// not open it again.
+// When a local audio processor acquires the microphone: adding one with
+// nothing chosen and no call opens nothing, the next call opens the default
+// microphone through it, that microphone is released when the device has no
+// call left, and unsetInputDevice() does not open it again.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -396,7 +395,7 @@ describe('unsetInputDevice with a local processor', () => {
 });
 
 describe('the call-time microphone and the other inputs', () => {
-  it('a fileInputStream is sent as it is: no microphone is opened and the processor is not used, as in \'s SDK', async () => {
+  it('a fileInputStream is sent as it is: no microphone is opened and the processor is not used', async () => {
     const registrar = new FakeRegistrar(DOMAIN);
     const transport = new SipTransport({ domain: DOMAIN, transportConstructor: registrar.transportConstructor() });
     const file = new Stream(new Track('file'));
@@ -495,7 +494,7 @@ describe('the call-time microphone and a selection in flight', () => {
     expect(sent(0)).toBe('processed-1-c');
 
     await hangUp(call);
-    // A selection outlives its calls, as 's does.
+    // A selection outlives its calls.
     expect(isLive(p.given[1])).toBe(true);
   });
 });

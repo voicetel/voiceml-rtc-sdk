@@ -48,7 +48,7 @@ describe('the edge a device connects to', () => {
     expect(await serverFor('example.vml.voice.tel', 'wss://edge.test/ws')).toBe('wss://edge.test/ws');
   });
 
-  it.each(['sip.example.com', 'vml.voice.tel', 'a.b.vml.voice.tel', 'example.vml.voice.tel.evil.test'])(
+  it.each(['sip.example.com', 'example.invalid', 'a.b.vml.voice.tel', 'example.vml.voice.tel.evil.test'])(
     'has to be given for %s',
     (domain) => {
       expect(() => new Device(TOKEN, { sip: { domain } })).toThrow('requires a non-empty `server`');
@@ -77,7 +77,7 @@ describe('the codecPreferences Device option', () => {
       ...(preferences !== undefined ? { codecPreferences: preferences } : {}),
       sip: {
         domain: 'client.vml.voice.tel',
-        server: 'wss://edge.example.invalid:8089/ws',
+        server: 'wss://edge.vml.voice.tel:8089/ws',
         ...(sipPreferences !== undefined ? { codecPreferences: sipPreferences } : {}),
         transportConstructor: registrar.transportConstructor(),
         sessionDescriptionHandlerFactory: registrar.sdhFactory(),

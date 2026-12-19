@@ -1,8 +1,8 @@
-// A listener of the application that throws. As in 's SDK the exception
-// goes to whoever raised the event: to the application, for what one of its
-// own calls raised, and otherwise to nobody, which makes it an uncaught one.
-// Each test drives the real transport and asks for the state there would have
-// been without the throw.
+// A listener of the application that throws. The exception goes to whoever
+// raised the event: to the application, for what one of its own calls
+// raised, and otherwise to nobody, which makes it an uncaught one. Each test
+// drives the real transport and asks for the state there would have been
+// without the throw.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';

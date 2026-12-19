@@ -9,7 +9,6 @@ Small, runnable examples of `@voicetel.com/voiceml-rtc`. Each folder has its own
 | [`cloudflare-turn`](cloudflare-turn) | Calls relayed through Cloudflare Realtime TURN on networks that block UDP: the token server returns TURN credentials with the token |
 | [`cdn-script-tag`](cdn-script-tag) | The same with no build step, from a `<script>` tag on jsDelivr |
 | [`react`](react) | A `useDevice` hook and a dialer component (Vite + React) |
-| [`-migration`](-migration) | The same softphone on `the reference SDK` and on this SDK, side by side |
 | [`electron`](electron) | A minimal Electron shell with the token fetched by the main process |
 | [`capacitor`](capacitor) | A minimal Capacitor shell for Android and iOS |
 

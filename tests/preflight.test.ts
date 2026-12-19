@@ -1,5 +1,5 @@
-// The preflight test's contract: what 's Device.runPreflight() is, of
-// the live-captured mechanics - a normal outgoing call to the token's
+// The preflight test's contract: what Device.runPreflight() is, of the
+// live-captured mechanics - a normal outgoing call to the token's
 // application that is measured, where a declined call completes the test
 // with an empty report rather than failing it.
 
@@ -15,7 +15,7 @@ import { FakeTransport, FakeTransportCall, tokenExpiringAt } from './helpers/fak
 import type { CallSample } from '../src/types';
 
 // The fake device the tests drive: a real Device on a FakeTransport, built
-// by the preflight's own factory option the way 's deviceFactory is.
+// by the preflight's own factory option.
 function fakeDeviceFactory(transport = new FakeTransport()): { factory: (token: string, options: DeviceOptions) => DeviceLike; transport: FakeTransport; token: string } {
   const token = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
   return { transport, token, factory: (value, options) => new Device(value, { ...options, transport }) };
@@ -155,7 +155,7 @@ describe('Device.runPreflight', () => {
     expect([test.endTime, test.callSid, test.latestSample, test.report]).toEqual([undefined, undefined, undefined, undefined]);
   });
 
-  it('carries ’s statics: Events, Status and CallQuality', () => {
+  it('carries the documented statics: Events, Status and CallQuality', () => {
     expect(PreflightTest.Events).toEqual({
       Connected: 'connected',
       Completed: 'completed',
@@ -249,9 +249,9 @@ describe('a preflight test', () => {
     expect(report.callQuality).toBe('excellent');
   });
 
-  it('grades ’s way, its gap quirks included', async () => {
-    // The boundaries of 's own branches: 4.05 and 3.65 match no range
-    // of its, and read degraded.
+  it('grades by the documented ranges, its gap quirks included', async () => {
+    // The boundaries of the documented branches: 4.05 and 3.65 match no
+    // range, and read degraded.
     const cases: Array<[number, string]> = [
       [4.21, 'excellent'],
       [4.2, 'great'],
@@ -278,7 +278,7 @@ describe('a preflight test', () => {
     }
   });
 
-  it('reports a warning as ’s does: its name, a description and what the call raised', async () => {
+  it('reports a warning as documented: its name, a description and what the call raised', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const test = Device.runPreflight(token, { deviceFactory: factory, edge: 'ashburn' });
     const raised = vi.fn();
@@ -299,7 +299,7 @@ describe('a preflight test', () => {
     expect(test.report?.selectedEdge).toBe('ashburn');
   });
 
-  it('counts the samples from the first with a score on, as ’s does, and averages to five digits', async () => {
+  it('counts the samples from the first with a score on, and averages to five digits', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const test = Device.runPreflight(token, { deviceFactory: factory });
     await vi.advanceTimersByTimeAsync(0);
@@ -368,7 +368,7 @@ describe('a preflight test', () => {
     expect(reports[0].samples).toEqual([]);
     expect(reports[0].totals).toBeUndefined();
     expect(reports[0].iceCandidateStats).toEqual([]);
-    // 's report leaves these out when there is nothing to say.
+    // The report leaves these out when there is nothing to say.
     for (const field of ['selectedIceCandidatePairStats', 'isTurnRequired', 'stats', 'callQuality']) {
       expect(reports[0], field).not.toHaveProperty(field);
     }
@@ -534,7 +534,7 @@ describe('a preflight test', () => {
     expect(transport.destroyed).toBe(true);
   });
 
-  it('fails a token that is not a string on a later tick instead of throwing, as ’s does', async () => {
+  it('fails a token that is not a string on a later tick instead of throwing', async () => {
     const { factory } = fakeDeviceFactory();
     const failures: VoiceMLError[] = [];
     const test = Device.runPreflight(null as unknown as string, { deviceFactory: factory });
@@ -668,8 +668,8 @@ describe('a preflight test', () => {
     expect(failures).toHaveLength(1);
     expect(failed.contexts[0].state).toBe('closed');
 
-    // Refused: a browser without an AudioContext, in 's words, on a
-    // later tick so that the consumer can capture it.
+    // Refused: a browser without an AudioContext, on a later tick so that
+    // the consumer can capture it.
     vi.stubGlobal('AudioContext', undefined);
     const third = fakeDeviceFactory();
     const refusals: VoiceMLError[] = [];
@@ -754,11 +754,11 @@ describe('a preflight test', () => {
       localCandidate: { address: '192.0.2.10' },
       remoteCandidate: { address: '192.0.2.20' },
     });
-    // 's counts a relay on either side.
+    // A relay on either side counts.
     expect(report.isTurnRequired).toBe(true);
   });
 
-  it('reads the ICE statistics at the first sample, as ’s does, and not at the answer', async () => {
+  it('reads the ICE statistics at the first sample, and not at the answer', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const test = Device.runPreflight(token, { deviceFactory: factory });
     await vi.advanceTimersByTimeAsync(0);
@@ -972,7 +972,7 @@ describe('a preflight test', () => {
     const test = Device.runPreflight(token, {
       deviceFactory: recording,
       codecPreferences: ['opus'],
-      iceServers: [{ urls: 'stun:stun.example.invalid' }],
+      iceServers: [{ urls: 'stun:stun.vml.voice.tel' }],
       logLevel: 'error',
       edge: 'ashburn',
     });
@@ -980,15 +980,15 @@ describe('a preflight test', () => {
     expect(seen.length).toBe(1);
     expect(seen[0].codecPreferences).toEqual(['opus']);
     expect(seen[0].logLevel).toBe('error');
-    expect(seen[0].sip?.iceServers).toEqual([{ urls: 'stun:stun.example.invalid' }]);
+    expect(seen[0].sip?.iceServers).toEqual([{ urls: 'stun:stun.vml.voice.tel' }]);
   });
 });
 
 
-// 's test is a Node EventEmitter: a listener that throws stops the ones
-// after it, and the exception goes to whoever raised the event. stop() is a
-// caller; the network and the test's timers are not, and what is thrown there
-// is reported as uncaught, as 's `completed` is from its timer.
+// The preflight test is a Node EventEmitter: a listener that throws stops the
+// ones after it, and the exception goes to whoever raised the event. stop()
+// is a caller; the network and the test's timers are not, and what is thrown
+// there is reported as uncaught, as `completed` is from a timer.
 describe('a preflight test whose listener throws', () => {
   const reported = vi.fn();
   const uncaught = (): string[] => reported.mock.calls.map(([error]) => (error as Error).message);

@@ -15,7 +15,7 @@ import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-tr
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
-const SERVER = 'wss://edge.example.invalid:8089/ws';
+const SERVER = 'wss://edge.vml.voice.tel:8089/ws';
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -82,7 +82,7 @@ describe('SipTransport construction and configuration', () => {
     const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
     vi.stubGlobal('fetch', fetch);
     const registrar = new FakeRegistrar(DOMAIN);
-    registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    registrar.script.endpointEventsUrl = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
     const device = new Device(TOKEN, {
       appName: 'desk-phone', appVersion: '3.4.5',
       sip: {
@@ -142,9 +142,9 @@ describe('SipTransport construction and configuration', () => {
     const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
     vi.stubGlobal('fetch', fetch);
     const { device, registrar } = track(makeRig());
-    if (duringRegister) registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    if (duringRegister) registrar.script.endpointEventsUrl = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
     await device.register();
-    if (!duringRegister) registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    if (!duringRegister) registrar.script.endpointEventsUrl = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
 
     const call = await device.connect({ params: { To: 'client:bob' } });
     await waitForOpen(call);
@@ -152,7 +152,7 @@ describe('SipTransport construction and configuration', () => {
 
     expect(fetch).toHaveBeenCalledOnce();
     const [url, options] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://reserved.example/v4/EndpointEvents');
+    expect(url).toBe('https://events.voiceml.voicetel.com/v4/EndpointEvents');
     const event = JSON.parse(String(options.body));
     expect(event).toMatchObject({
       group: 'feedback', name: 'received',
@@ -165,7 +165,7 @@ describe('SipTransport construction and configuration', () => {
     vi.stubGlobal('fetch', fetch);
     const { device, registrar } = track(makeRig());
     registrar.script.inviteBehavior = { mode: 'ring-only' };
-    registrar.script.endpointEventsUrl = 'https://reserved.example/v4/EndpointEvents';
+    registrar.script.endpointEventsUrl = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
     await device.register();
     const call = await device.connect({ params: { To: 'client:bob' } });
     expect(call.parameters.CallSid).toBeUndefined();
@@ -180,7 +180,7 @@ describe('SipTransport construction and configuration', () => {
     expect(event.payload.call_sid).toBeUndefined();
   });
 
-  it('offers PCMU before Opus on the wire when configured for  codec order', async () => {
+  it('offers PCMU before Opus on the wire when configured for the legacy codec order', async () => {
     const { device, registrar } = track(makeRig({ codecPreferences: ['pcmu', 'opus'] }));
     await device.connect({ params: { To: 'client:bob' } });
     await flushMicrotasks();
@@ -250,7 +250,7 @@ describe('SipTransport construction and configuration', () => {
       peerConnectionConfiguration: { iceServers: DEFAULT_ICE_SERVERS },
     });
 
-    const customIce: RTCIceServer[] = [{ urls: 'turn:turn.example.invalid:3478', username: 'u', credential: 'p' }];
+    const customIce: RTCIceServer[] = [{ urls: 'turn:turn.vml.voice.tel:3478', username: 'u', credential: 'p' }];
     const rigCustom = track(makeRig({ iceServers: customIce }));
     const call2 = await rigCustom.device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call2);
@@ -309,7 +309,7 @@ describe('SipTransport registration and token digest auth', () => {
     const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
     vi.stubGlobal('fetch', fetch);
     const { device } = track(makeRig({
-      endpointEventsUrl: 'https://reserved.example/v4/EndpointEvents',
+      endpointEventsUrl: 'https://events.voiceml.voicetel.com/v4/EndpointEvents',
     }));
     const call = await device.connect({ params: { To: 'client:bob' } });
     await waitForOpen(call);
@@ -324,7 +324,7 @@ describe('SipTransport registration and token digest auth', () => {
 
   it('discovers events from the new identity INVITE after an offline connect', async () => {
     vi.useFakeTimers();
-    const endpoint = 'https://reserved.example/v4/EndpointEvents';
+    const endpoint = 'https://events-west.voiceml.voicetel.com/v4/EndpointEvents';
     const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
     vi.stubGlobal('fetch', fetch);
     const { device, registrar } = track(makeRig());
@@ -353,7 +353,7 @@ describe('SipTransport registration and token digest auth', () => {
     const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
     vi.stubGlobal('fetch', fetch);
     const { device } = track(makeRig({
-      endpointEventsUrl: 'https://reserved.example/v4/EndpointEvents',
+      endpointEventsUrl: 'https://events.voiceml.voicetel.com/v4/EndpointEvents',
       credentials: token => ({ identity: 'custom_user', domain: DOMAIN, token }),
     }, 'opaque-token-one'));
     await device.register();
@@ -368,8 +368,8 @@ describe('SipTransport registration and token digest auth', () => {
   });
 
   it('ignores a stale pre-change REGISTER endpoint across an A-B-A token sequence', async () => {
-    const oldEndpoint = 'https://reserved.example/v4/EndpointEvents';
-    const currentEndpoint = 'https://reserved.example/v4/EndpointEvents';
+    const oldEndpoint = 'https://events-east.voiceml.voicetel.com/v4/EndpointEvents';
+    const currentEndpoint = 'https://events-west.voiceml.voicetel.com/v4/EndpointEvents';
     const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
     vi.stubGlobal('fetch', fetch);
     const { device, registrar } = track(makeRig());

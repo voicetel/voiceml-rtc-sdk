@@ -1,6 +1,6 @@
 // What a call plays on each of its outputs while the remote processor is
 // added, removed and replaced: every output plays one and the same stream,
-// as 's single _masterAudio feeds them all, and never a stopped one.
+// the single master feed serves them all, and never a stopped one.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';

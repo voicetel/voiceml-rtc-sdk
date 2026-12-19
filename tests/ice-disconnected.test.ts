@@ -5,9 +5,9 @@ import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
 
 // A statistics report the monitor can read. With `flat` the byte counters
-// never move, which is 's evidence that the media has stopped: its
-// monitor raises the low-bytes warnings, and they are what turns its
-// disconnected ICE connectivity into a restart.
+// never move, which is the evidence that the media has stopped: the monitor
+// raises the low-bytes warnings, and they are what turns a disconnected ICE
+// connectivity into a restart.
 function statsReporter(flat: boolean) {
   let readings = 0;
   let bytes = 0;
@@ -72,15 +72,15 @@ afterEach(() => {
 });
 
 describe('ICE disconnected, and the evidence that restarts it', () => {
-  it('warns and waits without evidence: the media may still be flowing, as  waits', async () => {
+  it('warns and waits without evidence: the media may still be flowing', async () => {
     const { call, pc, warnings, cleared, restarts } = await open(false);
     // Past the monitor's warm-up, with the byte counters moving.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(warnings).not.toContain('low-bytes-received');
 
     pc.setIceConnectionState('disconnected');
-    //  emits `reconnecting` only when a restart actually begins:
-    // without the low-bytes evidence the call stays open.
+    // `reconnecting` is emitted only when a restart actually begins: without
+    // the low-bytes evidence the call stays open.
     expect(call.status()).toBe('open');
     expect(warnings).toContain('ice-connectivity-lost');
 
@@ -95,7 +95,7 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(cleared).toContain('ice-connectivity-lost');
   });
 
-  it('restarts at once when a low-bytes warning is already in force, as  restarts', async () => {
+  it('restarts at once when a low-bytes warning is already in force', async () => {
     const { call, pc, warnings, restarts } = await open(true);
     // The flat byte counters raise the warning once the warm-up has passed.
     await vi.advanceTimersByTimeAsync(10_000);
@@ -107,10 +107,10 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(restarts()).toBe(1);
   });
 
-  it('restarts when the evidence arrives during the disconnection, as  restarts on LowBytes', async () => {
+  it('restarts when the evidence arrives during the disconnection', async () => {
     const { call, pc, restarts } = await open(true);
     pc.setIceConnectionState('disconnected');
-    // No evidence yet: the call stays open, as 's stays.
+    // No evidence yet: the call stays open.
     expect(call.status()).toBe('open');
 
     // Not yet: the warm-up has not passed and no sample has been judged.
@@ -119,14 +119,14 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(call.status()).toBe('open');
 
     // The low-bytes warning arrives, and with it the restart — and only
-    // now the reconnecting state, which  enters when the restart
-    // actually begins.
+    // now the reconnecting state, entered when the restart actually
+    // begins.
     await vi.advanceTimersByTimeAsync(6_000);
     expect(restarts()).toBe(1);
     expect(call.status()).toBe('reconnecting');
   });
 
-  it('ends a sustained outage when the retry budget runs out, with ’s code 31003', async () => {
+  it('ends a sustained outage when the retry budget runs out, with code 31003', async () => {
     const { call, pc, restarts } = await open(true);
     const error = vi.fn();
     call.on('error', error);
@@ -163,7 +163,7 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(restarts()).toBe(1);
   });
 
-  it('treats a failure as final in a browser that cannot show a restart finish, as  does', async () => {
+  it('treats a failure as final in a browser that cannot show a restart finish', async () => {
     vi.stubGlobal('navigator', { userAgent: FIREFOX_UA });
     const { call, pc, restarts } = await open(false);
     const error = vi.fn();
@@ -175,7 +175,7 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ code: ErrorCode.ConnectionTimeout }));
   });
 
-  it('retries a failure in a browser that can show a restart finish, as  retries in Chrome', async () => {
+  it('retries a failure in a Chrome-class browser that can show a restart finish', async () => {
     vi.stubGlobal('navigator', { userAgent: CHROME_UA });
     const { pc, restarts } = await open(false);
     pc.setIceConnectionState('failed');
@@ -192,14 +192,14 @@ describe('ICE disconnected, and the evidence that restarts it', () => {
     expect(call.status()).toBe('closed');
   });
 
-  it('takes the browser’s two inputs through one path, as  does', async () => {
+  it('takes the browser’s two inputs through one path', async () => {
     const { call, pc, restarts } = await open(false);
     const events: string[] = [];
     call.on('reconnecting', () => events.push('reconnecting'));
 
-    //  feeds connectionState and iceConnectionState through one
-    // deduplicated path: connectionState alone drives it, and the other
-    // input repeating the same state changes nothing.
+    // connectionState and iceConnectionState go through one deduplicated
+    // path: connectionState alone drives it, and the other input repeating
+    // the same state changes nothing.
     pc.setConnectionState('failed');
     await vi.advanceTimersByTimeAsync(1);
     expect(restarts()).toBe(1);

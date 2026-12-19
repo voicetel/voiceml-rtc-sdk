@@ -1,5 +1,5 @@
 // What an application reads of a call: its parameters, as the platform names
-// them on the wire and as 's SDK names them to the application.
+// them on the wire and as the SDK names them to the application.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Call } from '../src/call.js';

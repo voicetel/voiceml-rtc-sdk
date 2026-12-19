@@ -29,7 +29,7 @@ ordinary `incoming` call. The identity's registered contacts may ring, and the
 registration's validity—not the short-lived mobile socket—controls how long the
 redeemed call can ring. Invalid, expired, consumed or already-ended claims do
 not produce a synthetic call or a new public error. This terminal behavior is
-provisional until the corresponding  mobile behavior has been captured.
+provisional.
 
 - `incomingPush` signals a pending invitation. Show the incoming-call UI
   and retain the notification's `callId`. Wait for `incoming` to accept

@@ -134,7 +134,7 @@ describe('a sample', () => {
     expect(samples[0].totals.packetsLostFraction).toBe(100);
   });
 
-  it('carries the addresses of the pair of ICE in use, as ’s samples do', async () => {
+  it('carries the addresses of the pair of ICE in use', async () => {
     const { samples, seconds } = makeRig();
     await seconds(1);
 
@@ -257,7 +257,7 @@ describe('a warning', () => {
     expect(events).toEqual(['+high-rtt']);
   });
 
-  it('warms up from the making of the monitor, as ’s warms up from the making of the Call', async () => {
+  it('warms up from the making of the monitor', async () => {
     const connection = new FakeConnection();
     connection.next = { rtt: 0.42 };
     const monitor = new MediaMonitor();
@@ -381,7 +381,7 @@ describe('the volumes', () => {
     expect(contexts[0].closed).toBe(true);
   });
 
-  it('are measured from when the remote media arrives, before the samples start, as  measures them', async () => {
+  it('are measured from when the remote media arrives, before the samples start', async () => {
     const monitor = new MediaMonitor();
     monitors.push(monitor);
     const volumes: number[][] = [];
@@ -512,7 +512,7 @@ describe('readStats()', () => {
     expect(stats.remoteAddress).toBe('203.0.113.7');
   });
 
-  it('reads no addresses while the transport last reported has selected no pair, as  reads none', async () => {
+  it('reads no addresses while the transport last reported has selected no pair', async () => {
     const stats = await read([
       { id: 'T', type: 'transport', timestamp: 7, selectedCandidatePairId: 'P' },
       { id: 'P', type: 'candidate-pair', timestamp: 7, localCandidateId: 'LC', remoteCandidateId: 'RC' },

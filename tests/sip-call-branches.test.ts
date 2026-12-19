@@ -12,7 +12,7 @@ import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-tr
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
-const SERVER = 'wss://edge.example.invalid:8089/ws';
+const SERVER = 'wss://edge.vml.voice.tel:8089/ws';
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -194,14 +194,13 @@ describe('SipTransportCall uncovered branches', () => {
     expect(errors[0].code).toBe(ErrorCode.MediaConnectionFailed);
   });
 
-  // Approved difference:  delivers DTMF
-  // and messages during ringback; this SDK refuses both until the dialog is
-  // Established. The platform delivers no digits before the answer yet,
+  // Approved difference: this SDK refuses both digits and messages until the
+  // dialog is Established, while DTMF and messages are delivered during
+  // ringback elsewhere. The platform delivers no digits before the answer yet,
   // and sip.js 0.21.2 refuses an in-dialog MESSAGE on an
   // early dialog (SessionDialog.message throws "Dialog not confirmed") and does
   // not retain the early dialog of a plain 180, so neither send can reach the
-  // wire while ringing without working around sip.js internals. The refusal is
-  // recorded in docs/-differences.md.
+  // wire while ringing without working around sip.js internals.
   it('keeps digits and messages given while the call rings for the answer', async () => {
     const { device, registrar } = makeRig();
     registrar.script.inviteBehavior = {
@@ -229,8 +228,8 @@ describe('SipTransportCall uncovered branches', () => {
 
     expect(sid).toMatch(/^KX[0-9a-f]{32}$/);
     await flushMicrotasks();
-    // 's contract: void return, a SID at once, and no error while the
-    // call rings — the traffic waits for the answer, nothing is on the wire.
+    // The contract: void return, a SID at once, and no error while the call
+    // rings — the traffic waits for the answer, nothing is on the wire.
     expect(errors).toHaveLength(0);
     expect(sent).toHaveLength(0);
     expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(

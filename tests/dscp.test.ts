@@ -1,6 +1,6 @@
-// 's `dscp` option: the audio of a call is marked high priority when
-// the call establishes — on by default — and `updateOptions` changes it for
-// the calls from now on.
+// The `dscp` option: the audio of a call is marked high priority when the
+// call establishes — on by default — and `updateOptions` changes it for the
+// calls from now on.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -113,7 +113,7 @@ describe('the dscp option', () => {
     expect(marked(senderOf(registrar, 1))).toBe(true);
   });
 
-  it('leaves a sender without the parameters API alone, as  does', async () => {
+  it('leaves a sender without the parameters API alone', async () => {
     const { device, registrar } = makeRig();
     await device.register();
     const pending: Call[] = [];

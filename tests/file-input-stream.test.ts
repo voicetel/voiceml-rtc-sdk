@@ -1,8 +1,8 @@
 // The Device option fileInputStream: a stream that is the input of every call
-// in place of the microphone, as 's option is. What is the device's is
-// handing the stream to its transport as the stream its calls hold; that a
-// call then takes a clone of it and opens no microphone is the transport's,
-// and is covered with the tests of input ownership.
+// in place of the microphone. What is the device's is handing the stream to
+// its transport as the stream its calls hold; that a call then takes a clone
+// of it and opens no microphone is the transport's, and is covered with the
+// tests of input ownership.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Device, type UpdateDeviceOptions } from '../src/device';
