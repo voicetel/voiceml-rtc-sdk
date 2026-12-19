@@ -159,13 +159,21 @@ function regexpFeatures({ pattern, flags }) {
   return found;
 }
 
-const staticName = (node) =>
-  node.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' && node.property.type === 'Identifier'
-    ? `${node.object.name}.${node.property.name}`
-    : undefined;
+/** A dotted name or a computed member whose property is a string literal. */
+const memberName = (node) => {
+  if (node.type !== 'MemberExpression') return undefined;
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+  if (node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string') return node.property.value;
+  return undefined;
+};
+
+const staticName = (node) => {
+  const property = memberName(node);
+  return property && node.object.type === 'Identifier' ? `${node.object.name}.${property}` : undefined;
+};
 
 /** The syntax features of one AST node, by SYNTAX name. */
-function syntaxOf(node, topLevelAwait) {
+function syntaxOf(node, topLevelAwait, declared) {
   switch (node.type) {
     case 'PropertyDefinition':
       if (node.key.type === 'PrivateIdentifier') return ['private class field'];
@@ -182,6 +190,14 @@ function syntaxOf(node, topLevelAwait) {
       return node.operator === '??' ? ['nullish coalescing'] : [];
     case 'AssignmentExpression':
       return ['??=', '||=', '&&='].includes(node.operator) ? ['logical assignment'] : [];
+    case 'NewExpression':
+    case 'CallExpression': {
+      if (node.callee.type !== 'Identifier' || node.callee.name !== 'RegExp' || declared.has('RegExp')) return [];
+      const [pattern, flags] = node.arguments;
+      if (pattern?.type !== 'Literal' || typeof pattern.value !== 'string') return [];
+      if (flags && (flags.type !== 'Literal' || typeof flags.value !== 'string')) return [];
+      return regexpFeatures({ pattern: pattern.value, flags: flags?.value ?? '' });
+    }
     case 'Literal':
       if (node.regex) return regexpFeatures(node.regex);
       if (typeof node.bigint === 'string') return ['bigint literal'];
@@ -209,9 +225,9 @@ function apisOf(node, declared) {
   }
   const owner = staticName(node);
   if (owner) for (const api of APIS) if (api.static === owner) hits.push(api);
-  if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed) {
-    const property = node.callee.property;
-    if (property.type === 'Identifier') for (const api of APIS) if (api.method === property.name) hits.push(api);
+  if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+    const property = memberName(node.callee);
+    if (property) for (const api of APIS) if (api.method === property) hits.push(api);
   }
   return hits;
 }
@@ -257,7 +273,7 @@ export function scanSource(source, { module = true } = {}) {
   const syntax = new Set();
   const apis = new Map();
   visit(ast, (node) => {
-    for (const feature of syntaxOf(node, topLevel)) syntax.add(feature);
+    for (const feature of syntaxOf(node, topLevel, declared)) syntax.add(feature);
     for (const api of apisOf(node, declared)) apis.set(api.name, api);
   });
   return { syntax, apis };
