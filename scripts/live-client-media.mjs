@@ -45,10 +45,10 @@ const scrub = (value) => {
     .replace(/eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g, '<jwt>')
     .replace(/\b[A-Z]{2}[0-9a-f]{32}\b/g, '<sid>')
     .replace(/(\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1<credentials>@')
-    .replaceAll(accountSid, '<account>')
-    .replaceAll(apiKey, '<rest-key>')
-    .replaceAll(publicUrl, '<tunnel>');
-  if (signingSecret) text = text.replaceAll(signingSecret, '<signing-secret>');
+    .split(accountSid).join('<account>')
+    .split(apiKey).join('<rest-key>')
+    .split(publicUrl).join('<tunnel>');
+  if (signingSecret) text = text.split(signingSecret).join('<signing-secret>');
   return text;
 };
 const reportError = (error) => {
@@ -70,7 +70,14 @@ const state = {
 };
 
 if (recovering) {
-  Object.assign(state, JSON.parse(await readFile(stateFile, 'utf8')));
+  const saved = JSON.parse(await readFile(stateFile, 'utf8'));
+  for (const field of [
+    'keySid', 'appSid', 'number', 'recording', 'run', 'keyIntent', 'appIntent',
+    'recordingIntent', 'recordingRejected', 'recordingBaselineReady', 'recordingBase',
+    'callWindowStart', 'selectedCallSid', 'callTarget',
+  ]) {
+    if (Object.prototype.hasOwnProperty.call(saved, field)) state[field] = saved[field];
+  }
 } else {
   for (const path of [stateFile, resultsFile].filter(Boolean)) {
     try {
