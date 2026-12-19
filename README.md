@@ -63,6 +63,28 @@ npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git#v0.4.0 sip.js@0.
 
 Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source. If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout of the same tag and install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
 
+### From a CDN
+
+For a page with no package manager or bundler, the package ships a ready-to-load bundle with sip.js inside. A classic `<script>` sets the global `VoiceML`, which has the same exports as the package (`VoiceML.Device`, `VoiceML.Call`, the errors, `VoiceML.VERSION` and the rest). The CDN URLs serve the files of the npm package, so they work once that version is published there. Pin the version in production, and add [Subresource Integrity](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity) when the page should refuse a changed file:
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js"></script>
+<script>
+  const device = new VoiceML.Device(token);
+  device.register();
+</script>
+```
+
+The same file is on unpkg (`https://unpkg.com/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js`). An ES module bundle sits next to it, for `<script type="module">`:
+
+```html
+<script type="module">
+  import { Device } from 'https://unpkg.com/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.esm.min.js';
+</script>
+```
+
+From the package, that bundle is the `./browser` export, for a tool that should take the SDK with sip.js already inside: `import { Device } from '@voicetel.com/voiceml-rtc/browser'`. [docs/browser-bundle.md](docs/browser-bundle.md) has the details, and [`examples/cdn-script-tag`](examples/cdn-script-tag) is a runnable page.
+
 ### Requirements
 
 - **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`), on one of the [minimum runtime versions](docs/runtime-support.md) below or newer. The package is ES2022 with no polyfills. Live browser checks cover Chromium, Firefox and Safari on macOS; [what is not checked in Safari](docs/sip-transport.md#safari-validation), and Safari on iOS, is listed apart. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
@@ -87,7 +109,7 @@ On iOS, every browser and WKWebView (Capacitor included) runs the system WebKit,
 ## 🏁 Quickstart
 
 ```ts
-import { Device, type Call, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+import { Device, type Call, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
 
 // Fetch a short-lived VoiceML access token from your backend
 const token = await fetch('/api/voiceml/token').then((r) => r.text());
@@ -275,7 +297,7 @@ The signalling has numbers of its own for two faults of a token. As in 's SDK, t
 Renew a token that has expired:
 
 ```ts
-import { ErrorCode, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+import { ErrorCode, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
 
 device.on('error', (err: VoiceMLError) => {
   if (err.code === ErrorCode.AccessTokenExpiredVoice) {
@@ -326,7 +348,7 @@ call.on('error', (error) => console.error(error));
 
 ```ts
 // After: VoiceML
-import { Device } from '@voicetel/voiceml-rtc-sdk';
+import { Device } from '@voicetel.com/voiceml-rtc';
 
 const device = new Device(voicemlToken, { logLevel: 'warn' });
 await device.register();
@@ -500,7 +522,7 @@ npm run demo
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Platform reference docs:** [voicetel.com/docs/api/v0.9/voiceml/](https://voicetel.com/docs/api/v0.9/voiceml/)
 - **SDK catalogue:** [voicetel.com/docs/voiceml-sdks/](https://voicetel.com/docs/voiceml-sdks/)
-- **Type definitions:** all public classes, options, events, and error types are exported from `@voicetel/voiceml-rtc-sdk`.
+- **Type definitions:** all public classes, options, events, and error types are exported from `@voicetel.com/voiceml-rtc`.
 
 ## 🙌 Contributors
 
