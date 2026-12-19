@@ -59,7 +59,9 @@ releases in the supported range lack). In those runtimes
 ## The gate
 
 `scripts/runtime-support.mjs` checks the shipped JavaScript, not the sources:
-`dist/esm`, `dist/cjs` and `node_modules/sip.js/lib`.
+`dist/esm`, `dist/cjs`, `node_modules/sip.js/lib`, and the
+[browser bundles](browser-bundle.md) in `dist/browser`, which carry sip.js
+inside (the IIFE bundle is parsed as a classic script).
 
 1. **Syntax.** Every file must parse at ES2022. A newer construct (a hashbang,
    a `v`-flag regular expression, `using`) fails. Each syntax feature it finds
@@ -71,7 +73,8 @@ releases in the supported range lack). In those runtimes
    is not seen. When the code starts to use a new built-in, add it to the
    table with the versions that shipped it.
 3. **Smoke load.** `scripts/runtime-support.test.mjs` imports `dist/esm` and
-   requires `dist/cjs` in fresh Node processes. Before the package loads, the
+   the ES module browser bundle, requires `dist/cjs`, and runs the IIFE
+   browser bundle as a script, each in a fresh Node process. Before the package loads, the
    test deletes the built-ins that shipped after the minimums (the ES2023 array
    methods, `Object.groupBy`, `Promise.withResolvers`, the Set methods,
    iterator helpers and others). The load must still succeed and expose
