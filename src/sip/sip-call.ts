@@ -562,6 +562,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remotePlayback: MediaStream | undefined;
   /** Bumped by every reroute: a route that began earlier must not commit after a newer one. */
   private remoteRoute = 0;
+  /** Digits and messages that arrived while the call rang, sent once it opens. */
+  private readonly pending: Array<{ run: () => Promise<void>; reject: (error: VoiceMLError) => void }> = [];
   /** The latest input volume, for the samples being batched, as 's _latestInputVolume. */
   private latestInputVolume = 0;
   /** The latest output volume, for the samples being batched, as 's _latestOutputVolume. */
@@ -1524,6 +1526,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * transport is going away.
    */
   release(): void {
+    // What was queued while the call rang is never sent, whichever way the
+    // call lets go of its resources.
+    this.settlePending();
     this.onTerminated = undefined;
     this.onUnanswered = undefined;
     this.discardEvents();
@@ -1587,18 +1592,46 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private async playDigits(digits: string): Promise<void> {
-    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
-      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF before the call is open.');
+    if (this.session && String(this.session.state) === SIP_STATE.Established) {
+      await this.sendEstablishedDigits(digits);
+      return;
+    }
+
+    if (!this.session || this.hasEnded()) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF: the signalling connection is gone.');
+    }
+
+    // The call is still ringing. 's platform takes the digits at
+    // once; this one takes them with the answer. They are kept for it.
+    await new Promise<void>((resolve, reject) => {
+      this.pending.push({
+        reject,
+        run: async () => {
+          try {
+            await this.sendEstablishedDigits(digits);
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
+        },
+      });
+    });
+  }
+
+  private async sendEstablishedDigits(digits: string): Promise<void> {
+    const session = this.session;
+    if (!session) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF: the signalling connection is gone.');
     }
 
     for (const run of digits.match(/w|[^w]+/g) ?? []) {
-      if (String(this.session.state) !== SIP_STATE.Established) return;
+      if (String(session.state) !== SIP_STATE.Established) return;
       if (run === 'w') {
         await pause(this.mediaConfig.dtmfPauseMs);
         continue;
       }
 
-      const sdh = this.session.sessionDescriptionHandler;
+      const sdh = session.sessionDescriptionHandler;
       // insertDTMF replaces queued tones. Drain the run (100 ms tone,
       // 70 ms gap per WebRTC defaults) before a pause or another insertion.
       if (sdh?.sendDtmf(run)) {
@@ -1607,16 +1640,44 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
 
       // RFC 2976 SIP INFO fallback when the peer connection has no DTMF sender.
-      for (const ch of run) await this.sendDtmfInfo(this.session, ch);
+      for (const ch of run) await this.sendDtmfInfo(session, ch);
     }
   }
 
   async sendMessage(message: CallMessage): Promise<void> {
-    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
-      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send message when call dialog is not established.');
+    if (this.session && String(this.session.state) === SIP_STATE.Established) {
+      await this.sendEstablishedMessage(message);
+      return;
     }
 
+    if (!this.session || this.hasEnded()) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send a message: the signalling connection is gone.');
+    }
+
+    // The call is still ringing. 's platform takes the message at
+    // once; this one takes it with the answer. It is kept for it, and the
+    // promise settles when the platform has taken the sent message.
+    await new Promise<void>((resolve, reject) => {
+      this.pending.push({
+        reject,
+        run: async () => {
+          try {
+            await this.sendEstablishedMessage(message);
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
+        },
+      });
+    });
+  }
+
+  private async sendEstablishedMessage(message: CallMessage): Promise<void> {
     const session = this.session;
+    if (!session) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send a message: the signalling connection is gone.');
+    }
+
     const payload = JSON.stringify({
       content: message.content,
       contentType: message.contentType,
@@ -2389,6 +2450,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.startMonitor();
       this.onIceStateChange?.();
       this.onPeerStateChange?.();
+      // Digits and messages that arrived while the call rang go out now, in
+      // the order they arrived. Their promises settle as each is sent.
+      void this.flushPending();
       // A gathering failure before the answer has waited for a dialog. The
       // connection-state replay above may already have cleared it or started
       // the restart that carries its recovery; never start a second one.
@@ -2396,6 +2460,24 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         this.onGatheringFailure();
       }
     }
+  }
+
+  /** Sends what arrived while the call rang, in order, once the dialog is established. */
+  private async flushPending(): Promise<void> {
+    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
+      return;
+    }
+    for (const { run } of this.pending.splice(0)) {
+      // Each queued send resolves or rejects its own waiter and never
+      // throws: a failure of one must not lose the ones behind it.
+      await run().catch(() => undefined);
+    }
+  }
+
+  /** Fails every waiter of what was queued while the call rang. */
+  private settlePending(): void {
+    const lost = voiceMLError(ErrorCode.SignalingConnectionError, 'The call ended before what was queued while it rang could be sent.');
+    for (const { reject } of this.pending.splice(0)) reject(lost);
   }
 
   private emitClosed(end: TransportCallEnd): void {
@@ -2407,6 +2489,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     clearTimeout(this.signallingTimer);
     this.monitor.stop();
     this.closedEmitted = true;
+    // What was queued while the call rang is never sent: its waiters settle
+    // with the failure. The public Call reports nothing for a call that is
+    // already over.
+    this.settlePending();
     this.onTerminated?.();
     this.emit('closed', end);
   }
