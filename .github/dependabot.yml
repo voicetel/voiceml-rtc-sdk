@@ -22,6 +22,12 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 3
+    groups:
+      # Every github/codeql-action step (init, analyze, ...) must run the same
+      # version, so their updates arrive in one pull request.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
     labels:
       - "dependencies"
       - "ci"
