@@ -6,10 +6,10 @@
 // arrives. No connection is opened when a Device is created: one is opened
 // by register(), or by the first connect().
 //
-// The Device holds the rules of its own life, which are the behaviour of
-// 's own Device: which state follows which, what each method does in
-// each state, and which event announces each change. The transport
-// underneath reaches the platform and reports what happened there.
+// The Device holds the rules of its own life: which state follows which,
+// what each method does in each state, and which event announces each
+// change. The transport underneath reaches the platform and reports what
+// happened there.
 
 import { Call } from './call.js';
 import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
@@ -66,20 +66,19 @@ export interface ConnectOptions extends AcceptOptions {
    * whatever else it reads. Keys and values together may be at most 800 UTF-8 bytes, and
    * nothing in them is to be trusted: anyone can pass anything. An application
    * parameter carried by the access token wins over one of the same name
-   * given here ('s precedence, applied by the platform).
+   * given here (the precedence the platform applies).
    */
   params?: Record<string, string>;
 
   /**
    * The {@link Call.connectToken} of a call this device takes over: the
-   * manual reconnect of 's Voice SDK (the token contract the platform
-   * matches). The token is
-   * parsed before the call is placed - a malformed one throws at once with
-   * 's 'Cannot parse connectToken', one without a CallSid or credential
-   * with 'Invalid connectToken' - and the call the token names must be one
-   * this same account, identity and registration domain can take: the
-   * platform checks it and refuses otherwise. `params` is ignored then,
-   * as by 's: the custom parameters of that call are sent again.
+   * manual reconnect the platform supports (the token contract the platform
+   * matches). The token is parsed before the call is placed - a malformed
+   * one throws at once with 'Cannot parse connectToken', one without a
+   * CallSid or credential with 'Invalid connectToken' - and the call the
+   * token names must be one this same account, identity and registration
+   * domain can take: the platform checks it and refuses otherwise. `params`
+   * is ignored then: the custom parameters of that call are sent again.
    */
   connectToken?: string;
 }
@@ -108,40 +107,39 @@ export interface DeviceOptions {
   appVersion?: string;
 
   /**
-   * The preferred audio codecs, as 's Device option: the same list
-   * `sip.codecPreferences` takes, and overridden by it. Used when the
+   * The preferred audio codecs: the same list `sip.codecPreferences` takes,
+   * and overridden by it. Used when the
    * device builds its own SipTransport; a custom `transport` ignores it.
    */
   codecPreferences?: readonly string[];
 
   /**
    * The average bitrate of Opus to ask the far side for at most, in bits a
-   * second, as 's Device option: from 6000 to 510000, and any other
-   * value is ignored. The same as `sip.maxAverageBitrate`, and overridden by
-   * it. A custom `transport` ignores it.
+   * second: from 6000 to 510000, and any other value is ignored. The same
+   * as `sip.maxAverageBitrate`, and overridden by it. A custom `transport`
+   * ignores it.
    */
   maxAverageBitrate?: number;
 
   /**
-   * Marks the audio of calls as high priority on the network, as 's
-   * Device option: the DSCP marking of the media packets, in the browsers
-   * that do it. Defaults to `true`, as 's does. The same as
-   * `sip.dscp`, and overridden by it. A custom `transport` ignores it.
+   * Marks the audio of calls as high priority on the network: the DSCP
+   * marking of the media packets, in the browsers that do it. Defaults to
+   * `true`. The same as `sip.dscp`, and overridden by it. A custom
+   * `transport` ignores it.
    */
   dscp?: boolean;
 
   /**
    * A stream to use as the audio input of every call in place of the
-   * microphone, as 's Device option is: no permission is asked for and
-   * no microphone is opened. Each call takes a clone of it, so closing the
-   * call leaves the stream to the application. A selection made afterwards
-   * with `device.audio.setInputDevice` replaces it, and `device.audio` is not
+   * microphone: no permission is asked for and no microphone is opened.
+   * Each call takes a clone of it, so closing the call leaves the stream
+   * to the application. A selection made afterwards with
+   * `device.audio.setInputDevice` replaces it, and `device.audio` is not
    * told of the stream: its `inputDevice` and `inputStream` stay what was
-   * selected there, as in 's SDK. A local processor of
-   * `device.audio.addProcessor` does not apply to it, as 's does not:
-   * the stream is the call's input as it is. The constraints of
-   * `setAudioConstraints` stay in force for a microphone opened later. A
-   * custom `transport` decides what it does with it.
+   * selected there. A local processor of `device.audio.addProcessor` does
+   * not apply to it: the stream is the call's input as it is. The
+   * constraints of `setAudioConstraints` stay in force for a microphone
+   * opened later. A custom `transport` decides what it does with it.
    *
    * `updateOptions({ fileInputStream })` replaces the input of the calls in
    * progress, all of them or none, as well as of later calls. It throws
@@ -168,8 +166,8 @@ export interface DeviceOptions {
   disableAudioContextSounds?: boolean;
 
   /**
-   * Sounds of the application's own in place of the SDK's, as 's
-   * option: the URL of an audio file for each name of `Device.SoundName`.
+   * Sounds of the application's own in place of the SDK's: the URL of an
+   * audio file for each name of `Device.SoundName`.
    * `device.audio.incoming(false)` and its like turn a sound off.
    */
   sounds?: SoundUrls;
@@ -182,9 +180,9 @@ export interface DeviceOptions {
 
   /**
    * For how long after its signalling connection drops a call has it retried
-   * at least once a second, in milliseconds, as 's Device option for
-   * the edge the call is on. The same as `sip.maxCallSignalingTimeoutMs`, and
-   * overridden by it. A custom `transport` ignores it. Default 0.
+   * at least once a second, in milliseconds, for the edge the call is on.
+   * The same as `sip.maxCallSignalingTimeoutMs`, and overridden by it. A
+   * custom `transport` ignores it. Default 0.
    */
   maxCallSignalingTimeoutMs?: number;
 
@@ -237,7 +235,7 @@ const TOKEN_FAULTS: ReadonlySet<number> = new Set([
 ]);
 
 // The expiry notice for one token is given again after each connection in its
-// last seconds, and when updateToken() is given that token once more. 's
+// last seconds, and when updateToken() is given that token once more. The
 // SDK has a round trip to the platform in between, which this stands for.
 const REPEATED_NOTICE_MS = 1_000;
 
@@ -264,7 +262,7 @@ function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
 }
 
-/** The options of 's Device that are the transport's here. */
+/** The options of the Device that are the transport's here. */
 const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'dscp', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
 
 /** The transport that was given, or the built-in one. */
@@ -303,7 +301,7 @@ async function playOn(transport: Transport, deviceIds: readonly string[]): Promi
 // The parameters of a call, checked. A connectToken takes a call over: the
 // custom parameters it captured are sent, and not `params`, and the token itself
 // reaches the INVITE's reconnect header (the platform's redemption).
-// A malformed token throws at once, 's text, before anything is sent.
+// A malformed token throws at once, with the exact text, before anything is sent.
 function paramsOf(options: ConnectOptions): Record<string, string> {
   const params = { ...(connectTokenParams(options) ?? options.params) };
   const encoder = new TextEncoder();
@@ -316,9 +314,9 @@ function paramsOf(options: ConnectOptions): Record<string, string> {
 }
 
 /** The customParameters a connectToken captured, or undefined without one.
- * 's rule (device.js:685-694): they take the place of `params`, and the
- * call's captured From/To/CallSid do NOT become the INVITE's target. A
- * malformed token throws at once, 's text, before anything is sent. */
+ * The rule: they take the place of `params`, and the call's captured
+ * From/To/CallSid do NOT become the INVITE's target. A malformed token
+ * throws at once, with the exact text, before anything is sent. */
 function connectTokenParams(options: ConnectOptions): Record<string, string> | undefined {
   const presented: unknown = options.connectToken;
   if (presented === undefined || presented === null || presented === '') {
@@ -341,10 +339,10 @@ function deviceLogger(level: LogLevel | undefined): Logger {
 }
 
 export class Device extends PublicEmitter<DeviceEvents> {
-  /** The states of a device, as .Device.State has them. */
+  /** The states of a device. */
   static readonly State = DeviceState;
 
-  /** The events a device raises, by name, as .Device.EventName has them. */
+  /** The events a device raises, by name. */
   static readonly EventName = {
     Error: 'error',
     Incoming: 'incoming',
@@ -355,7 +353,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     TokenWillExpire: 'tokenWillExpire',
   } as const;
 
-  /** The names of the sounds the SDK plays, as .Device.SoundName has them. */
+  /** The names of the sounds the SDK plays. */
   static readonly SoundName = SoundName;
 
   /** The name of this package. */
@@ -542,7 +540,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Registers the device, so that it can take calls. `registering` is
    * raised at once and `registered` once the platform has it. A failure is
    * reported with `error`, leaves the device unregistered, and rejects the
-   * promise, as 's does.
+   * promise.
    *
    * Throws unless the device is unregistered. Call it from a user gesture,
    * such as a click: browsers let only a gesture start the audio a call
@@ -615,7 +613,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Unregisters the device, so that it no longer takes calls. `unregistered`
    * is raised once the platform has let the registration go. A call in
    * progress is not ended. A failure is reported with `error` and rejects
-   * the promise, as 's does.
+   * the promise.
    *
    * Throws unless the device is registered.
    */
@@ -647,8 +645,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Places a call once its initial input and signalling setup have succeeded.
    * A microphone the browser refused is the call's own failure: the call is
    * returned in `connecting`, then ends — `disconnect`, then `error` (31401
-   * for a refusal, 31402 for anything else the browser gave) — as 's
-   * 2.19.2 does. Any other early failure rejects without exposing a Call.
+   * for a refusal, 31402 for anything else the browser gave). Any other
+   * early failure rejects without exposing a Call.
    * Once the call is returned its status is `connecting` until the platform
    * reports progress; later failures are raised by its events. The device
    * need not be registered to place a call.
@@ -681,9 +679,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     // An incoming call accepted during setup is replaced by the outgoing
-    // one, as it is when accept() follows 's _makeCall(). A listener of
-    // that one may throw, and the device may be gone by now: this call is not
-    // exposed then, but its resources still belong here.
+    // one being placed. A listener of that one may
+    // throw, and the device may be gone by now: this call is not exposed
+    // then, but its resources still belong here.
     try {
       this.activeCall()?.disconnect();
       this.throwIfDestroyed();
@@ -780,8 +778,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
         this.transport.updateToken(token);
       } catch (error) {
         this.tokenValue = previous;
-        // Not from inside this method: with  it is the platform that
-        // finds the fault, and its answer comes later.
+        // Not from inside this method: it is the platform that finds the
+        // fault, and its answer comes later.
         queueMicrotask(() => {
           if (!this.inState('destroyed')) {
             detached(() => this.emit('error', asVoiceMLError(error, ErrorCode.AccessTokenInvalidVoice)));
@@ -1032,11 +1030,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
       this.arriving.delete(call);
       // A call taken stops the ringtone at once, however many are still
       // arriving — one ignored does too, and only a call that ends
-      // unanswered rings on for the others. 's device does all
-      // three; the parity rows record it.
+      // unanswered rings on for the others. The device does all three; the
+      // parity rows record it.
       this.sounds.stop('incoming');
     });
-    // No ringtone during a call, as with 's.
+    // No ringtone during a call.
     if (this.audio?.incoming() && !busy) {
       this.sounds.play('incoming');
     }
@@ -1051,7 +1049,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     // what the calls that remain do not play is released.
     this.audio?.retainRemoteStreams(this.calls.map((call) => call.getRemoteStream()));
     // The microphone the calls opened through the local processor goes
-    // once no call is left, as 's goes with its call.
+    // once no call is left.
     this.releaseCallInput();
     if (this.arriving.delete(ended) && this.arriving.size === 0) {
       this.sounds.stop('incoming');
@@ -1095,7 +1093,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     return isClientIdentity(identity) ? identity : null;
   }
 
-  // The notice that the token in use will expire, as 's SDK counts it:
+  // The notice that the token in use will expire, as the SDK counts it:
   // from a connection to the platform, with every later one and every token
   // given meanwhile starting it anew, and with the lead set at that time. It
   // goes on without the registration, and while the connection is down.
