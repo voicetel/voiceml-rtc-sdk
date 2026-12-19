@@ -157,7 +157,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
 | `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
-| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
+| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
@@ -337,6 +337,7 @@ These are the differences a migration is most likely to meet. **[Differences fro
 |  | This SDK |
 | --- | --- |
 | `call.status()` says `open` as soon as a lost signalling connection is back, though the media is still lost | It says `reconnecting` until both are back: nobody can hear anything before that. `reconnecting` and `reconnected` are raised as by 's |
+| `updateOptions({ fileInputStream })` gives the stream to later calls only | It changes the calls in progress over to it as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. As with 's, `device.audio` is not told of the stream |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |

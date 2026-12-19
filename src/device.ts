@@ -134,8 +134,16 @@ export interface DeviceOptions {
    * microphone, as 's Device option is: no permission is asked for and
    * no microphone is opened. Each call takes a clone of it, so closing the
    * call leaves the stream to the application. A selection made afterwards
-   * with `device.audio.setInputDevice` replaces it. A custom `transport`
-   * decides what it does with it.
+   * with `device.audio.setInputDevice` replaces it, and `device.audio` is not
+   * told of the stream: its `inputDevice` and `inputStream` stay what was
+   * selected there, as in 's SDK. A custom `transport` decides what it
+   * does with it.
+   *
+   * `updateOptions({ fileInputStream })` replaces the input of the calls in
+   * progress, all of them or none, as well as of later calls. It throws
+   * `NotSupportedError` for a transport without `useInputStream`. If a call
+   * in progress cannot change over, nothing changes and the failure is
+   * raised as the device's `error`.
    */
   fileInputStream?: MediaStream;
 
@@ -746,12 +754,16 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Updates the device's options without recreating it. Only the options
    * supplied are changed; omitted options keep their current values.
    *
-   * Throws if the device is destroyed.
+   * Throws if the device is destroyed, and before changing anything if a
+   * `fileInputStream` is given that the transport cannot take.
    */
   updateOptions(options: UpdateDeviceOptions = {}): void {
     if (this.stateValue === 'destroyed') {
       throw new InvalidStateError('Attempt to "updateOptions" when device is in state "destroyed".');
     }
+
+    const { fileInputStream } = options;
+    this.checkFileInputStream(fileInputStream);
 
     if (options.allowIncomingWhileBusy !== undefined) {
       this.options.allowIncomingWhileBusy = options.allowIncomingWhileBusy === true;
@@ -779,6 +791,42 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.forwardTransportOptions(options);
+
+    if (fileInputStream !== undefined) {
+      this.useFileInputStream(fileInputStream);
+    }
+  }
+
+  /** Refuses, before anything changes, a fileInputStream that cannot be used. */
+  private checkFileInputStream(stream: MediaStream | undefined): void {
+    if (stream === undefined) {
+      return;
+    }
+
+    if (stream === null || typeof stream !== 'object') {
+      throw new InvalidArgumentError('fileInputStream must be a MediaStream.');
+    }
+
+    if (typeof this.transport.useInputStream !== 'function') {
+      throw new NotSupportedError('This transport cannot take a fileInputStream: it has no useInputStream.');
+    }
+  }
+
+  /**
+   * Hands a new fileInputStream to the transport: the calls in progress
+   * change over to clones of it, all of them or none, and later calls take
+   * clones too. A failure leaves the input as it was and is the device's
+   * `error`, since updateOptions has returned by then.
+   */
+  private useFileInputStream(stream: MediaStream): void {
+    this.transport.useInputStream!(Promise.resolve(stream), {}).catch((error: unknown) => {
+      if (this.inState('destroyed')) {
+        return;
+      }
+
+      const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+      detached(() => this.emit('error', failure));
+    });
   }
 
   /** The options of later calls that are the transport's to change. */
