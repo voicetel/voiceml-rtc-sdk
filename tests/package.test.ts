@@ -130,8 +130,11 @@ describe('the built package', () => {
   });
 
   it.skipIf(!built)('carries the source in every source map, for src/ is not in the package', () => {
-    const maps = builtFiles('.map');
-    expect(maps).toHaveLength(builtFiles('.js').length + builtFiles('.cjs').length);
+    // One map per compiled module. The browser bundles map many sources each:
+    // tests/browser-bundle.test.ts checks theirs.
+    const compiled = (name: string) => !name.startsWith('browser/');
+    const maps = builtFiles('.map').filter(compiled);
+    expect(maps).toHaveLength(builtFiles('.js').filter(compiled).length + builtFiles('.cjs').length);
 
     for (const name of maps) {
       const map = JSON.parse(readFileSync(entry(name), 'utf8'));

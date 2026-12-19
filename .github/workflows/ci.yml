@@ -63,7 +63,11 @@ jobs:
               console.error('Files in the package that a consumer does not need:', stray);
               process.exit(1);
             }
-            for (const required of ['dist/esm/index.js', 'dist/types/index.d.ts', 'dist/cjs/index.cjs', 'dist/cjs/index.d.cts']) {
+            for (const required of [
+              'dist/esm/index.js', 'dist/types/index.d.ts', 'dist/cjs/index.cjs', 'dist/cjs/index.d.cts',
+              'dist/browser/voiceml-rtc.min.js', 'dist/browser/voiceml-rtc.min.js.map',
+              'dist/browser/voiceml-rtc.esm.min.js', 'dist/browser/voiceml-rtc.esm.min.js.map',
+            ]) {
               if (!files.includes(required)) {
                 console.error('Missing from the package:', required);
                 process.exit(1);
