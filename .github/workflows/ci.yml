@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The publish workflow runs the whole of CI on the tagged commit first.
+  workflow_call:
 
 permissions:
   contents: read
@@ -63,7 +65,11 @@ jobs:
               console.error('Files in the package that a consumer does not need:', stray);
               process.exit(1);
             }
-            for (const required of ['dist/esm/index.js', 'dist/types/index.d.ts', 'dist/cjs/index.cjs', 'dist/cjs/index.d.cts']) {
+            for (const required of [
+              'dist/esm/index.js', 'dist/types/index.d.ts', 'dist/cjs/index.cjs', 'dist/cjs/index.d.cts',
+              'dist/browser/voiceml-rtc.min.js', 'dist/browser/voiceml-rtc.min.js.map',
+              'dist/browser/voiceml-rtc.esm.min.js', 'dist/browser/voiceml-rtc.esm.min.js.map',
+            ]) {
               if (!files.includes(required)) {
                 console.error('Missing from the package:', required);
                 process.exit(1);

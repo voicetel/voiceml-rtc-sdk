@@ -15,7 +15,7 @@ import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-tr
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
-const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
+const SERVER = 'wss://edge.example.invalid:8089/ws';
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}, token = TOKEN) {
   const registrar = new FakeRegistrar(DOMAIN);
@@ -250,7 +250,7 @@ describe('SipTransport construction and configuration', () => {
       peerConnectionConfiguration: { iceServers: DEFAULT_ICE_SERVERS },
     });
 
-    const customIce: RTCIceServer[] = [{ urls: 'turn:turn.voiceml.voicetel.com:3478', username: 'u', credential: 'p' }];
+    const customIce: RTCIceServer[] = [{ urls: 'turn:turn.example.invalid:3478', username: 'u', credential: 'p' }];
     const rigCustom = track(makeRig({ iceServers: customIce }));
     const call2 = await rigCustom.device.connect({ params: { To: '+18005550123' } });
     await waitForOpen(call2);

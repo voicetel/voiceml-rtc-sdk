@@ -1,0 +1,98 @@
+// Bundle the browser builds into dist/browser: the SDK with sip.js inside,
+// for a <script> tag or a CDN, where there is no package manager to install
+// the sip.js peer.
+//
+//   dist/browser/voiceml-rtc.min.js       an IIFE that sets the global VoiceML
+//   dist/browser/voiceml-rtc.esm.min.js   the same as an ES module
+//
+// Both start from dist/esm (so run build:esm first) and carry a source map
+// that leads back to src/ and to sip.js. Nothing is lowered: the target is
+// the ES2022 the package is compiled to, and the runtime-support gate scans
+// these files like the other builds. Each opens with a licence banner: the
+// package's own licence, and the MIT notice of the sip.js it carries.
+//
+// The main builds are untouched: dist/esm and dist/cjs still import sip.js
+// as a peer dependency.
+//
+// Usage: node scripts/build-browser.mjs   (npm run build:browser)
+
+import { build } from 'esbuild';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+/** The global the IIFE bundle sets. */
+export const GLOBAL_NAME = 'VoiceML';
+
+/** The bundles, relative to the repository. */
+export const BUNDLES = Object.freeze({
+  iife: 'dist/browser/voiceml-rtc.min.js',
+  esm: 'dist/browser/voiceml-rtc.esm.min.js',
+});
+
+/**
+ * The size budget of each bundle, in bytes, minified and gzipped. A change
+ * that crosses it has to say why, and raise it here.
+ */
+export const SIZE_BUDGET = Object.freeze({ minified: 520_000, gzipped: 128_000 });
+
+// A licence text as lines of a block comment. A comment terminator inside
+// the text is broken up, so that it cannot end the banner early.
+const commented = (text) => text.trim().replace(/\*\//g, '* /').split(/\r?\n/).map((line) => ` * ${line}`.trimEnd()).join('\n');
+
+/**
+ * The licence banner both bundles open with: the package's own LICENSE, and
+ * the MIT notice of sip.js, which the MIT licence requires in every copy.
+ * `/*!` keeps it through minifiers that strip other comments.
+ */
+export function banner({ manifest, licence, sip, sipLicence }) {
+  return [
+    '/*!',
+    ` * ${manifest.name} ${manifest.version}: browser bundle, with sip.js ${sip.version} inside.`,
+    ` * ${manifest.repository?.url?.replace(/^git\+/, '').replace(/\.git$/, '') ?? manifest.homepage}`,
+    ' *',
+    commented(licence),
+    ' *',
+    ` * sip.js ${sip.version} (${sip.homepage ?? 'https://sipjs.com'}) is included under its licence:`,
+    ' *',
+    commented(sipLicence),
+    ' */',
+  ].join('\n');
+}
+
+export async function buildBrowser({ cwd = root } = {}) {
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
+  const licence = readFileSync(join(cwd, 'LICENSE'), 'utf8');
+  const sipDir = join(cwd, 'node_modules', 'sip.js');
+  const sip = JSON.parse(readFileSync(join(sipDir, 'package.json'), 'utf8'));
+  const sipLicence = readFileSync(join(sipDir, 'LICENSE.md'), 'utf8');
+  mkdirSync(join(cwd, 'dist', 'browser'), { recursive: true });
+
+  const common = {
+    absWorkingDir: cwd,
+    entryPoints: [join(cwd, 'dist', 'esm', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    target: 'es2022',
+    minify: true,
+    sourcemap: true,
+    sourcesContent: true,
+    // The banner carries the notices; no other comment is kept.
+    legalComments: 'none',
+    banner: { js: banner({ manifest, licence, sip, sipLicence }) },
+    logLevel: 'warning',
+  };
+  await build({ ...common, format: 'iife', globalName: GLOBAL_NAME, outfile: join(cwd, BUNDLES.iife) });
+  await build({ ...common, format: 'esm', outfile: join(cwd, BUNDLES.esm) });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await buildBrowser();
+  } catch (error) {
+    console.error(`build-browser: ${error instanceof Error ? error.message : error}`);
+    process.exitCode = 1;
+  }
+}
