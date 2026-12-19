@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The publish workflow runs the whole of CI on the tagged commit first.
+  workflow_call:
 
 permissions:
   contents: read

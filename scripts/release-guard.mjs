@@ -1,16 +1,23 @@
-// The gate in front of `npm publish` (prepublishOnly): the package may be
-// published only from the commit whose release acceptance passed on it.
+// The gate in front of `npm publish` (prepublishOnly, and the publish
+// workflow): the package may be published only from a clean checkout of the
+// commit its version tag names.
 //
-//   node scripts/release-guard.mjs        # npm run release:check
+//   node scripts/release-guard.mjs                  # npm run release:check
+//   node scripts/release-guard.mjs --require-live   # and the live acceptance
 //
 // It refuses unless
 //   - the working tree is clean, untracked files included: the build reads
 //     the tree, not the commit;
 //   - HEAD carries the tag v<version>, the version of package.json;
-//   - that tag is on origin and points at HEAD there too;
-//   - every required live workflow has a successful run whose headSha is
-//     HEAD: the release acceptance (live-release.yml, which the tag push
-//     starts), the Safari and push lanes, and the PSTN lane in `call` mode.
+//   - that tag is on origin and points at HEAD there too.
+//
+// With --require-live (or RELEASE_REQUIRE_LIVE=1 in the environment) it also
+// requires every live workflow in REQUIRED_RUNS to have a successful run
+// whose headSha is HEAD: the release acceptance (live-release.yml, which the
+// tag push starts), the Safari and push lanes, and the PSTN lane in `call`
+// mode. The owner deferred live device testing for the public launch,
+// so it is an explicit option rather than the default; docs/release.md says
+// when to use it.
 //
 // The runs are read with the GitHub CLI (`gh`), which has to be signed in to
 // an account that can read the repository's Actions. Any command that fails
@@ -44,11 +51,21 @@ export function isEvidence(run, head, { title } = {}) {
 }
 
 /**
+ * Whether the live acceptance is required: the --require-live argument, or
+ * RELEASE_REQUIRE_LIVE set to 1 or true. Anything else leaves it off.
+ */
+export function requiresLive(argv = [], environment = {}) {
+  return argv.includes('--require-live') || /^(1|true)$/i.test(environment.RELEASE_REQUIRE_LIVE ?? '');
+}
+
+/**
  * Everything that stops a publish. `runs` maps a workflow file to its runs
  * on `head` (GitHub's run objects), or to an Error when they could not be
- * read. Answers an empty list when the publish may go ahead.
+ * read; it is only read for the workflows in `required`, which is empty
+ * unless the live acceptance is required. Answers an empty list when the
+ * publish may go ahead.
  */
-export function releaseProblems({ version, head, status, tagsAtHead, remoteTag, runs, required = REQUIRED_RUNS }) {
+export function releaseProblems({ version, head, status, tagsAtHead, remoteTag, runs = {}, required = [] }) {
   const tag = `v${version}`;
   const problems = [];
   if (status instanceof Error) problems.push(`Could not read the working tree: ${status.message}`);
@@ -80,13 +97,17 @@ function command(file, args, cwd) {
   return execFileSync(file, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-/** Reads the state `releaseProblems` judges, from the repository at `cwd`. */
-export function readReleaseState({ cwd = process.cwd(), environment = process.env, run = command } = {}) {
+/**
+ * Reads the state `releaseProblems` judges, from the repository at `cwd`.
+ * The workflow runs are read only when `live` is set.
+ */
+export function readReleaseState({ cwd = process.cwd(), environment = process.env, run = command, live = false } = {}) {
   const version = environment.npm_package_version || JSON.parse(readFileSync(`${cwd}/package.json`, 'utf8')).version;
   const tag = `v${version}`;
   const head = run('git', ['rev-parse', 'HEAD'], cwd).trim();
+  const required = live ? REQUIRED_RUNS : [];
   const runs = {};
-  for (const { workflow } of REQUIRED_RUNS) {
+  for (const { workflow } of required) {
     runs[workflow] = attempt(() => JSON.parse(run('gh', [
       'api', `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?head_sha=${head}&per_page=100`,
     ], cwd)).workflow_runs ?? []);
@@ -98,13 +119,15 @@ export function readReleaseState({ cwd = process.cwd(), environment = process.en
     tagsAtHead: attempt(() => run('git', ['tag', '--points-at', 'HEAD'], cwd)),
     remoteTag: attempt(() => remoteTagCommit(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`], cwd), tag)),
     runs,
+    required,
   };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const live = requiresLive(process.argv.slice(2), process.env);
   let problems;
   try {
-    problems = releaseProblems(readReleaseState());
+    problems = releaseProblems(readReleaseState({ live }));
   } catch (error) {
     problems = [`Could not read the release state: ${error.message}`];
   }
@@ -112,5 +135,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.error(`Refusing to publish:\n${problems.map((problem) => `- ${problem}`).join('\n')}\nSee docs/release.md.`);
     process.exit(1);
   }
-  console.log('The release commit is tagged, on origin, clean, and its live acceptance passed.');
+  console.log(live
+    ? 'The release commit is tagged, on origin, clean, and its live acceptance passed.'
+    : 'The release commit is tagged, on origin and clean. The live acceptance was not required (--require-live requires it).');
 }
