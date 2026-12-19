@@ -447,6 +447,57 @@ describe('device.audio', () => {
     call.disconnect();
   });
 
+  it('releases each ended call\'s processed remote stream, and keeps the live one', async () => {
+    interface Element {
+      paused: boolean;
+      srcObject: unknown;
+      play: () => Promise<void>;
+      pause: () => void;
+      setSinkId: (id: string) => Promise<void>;
+    }
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        paused: false,
+        srcObject: null,
+        play: async () => undefined,
+        pause: () => undefined,
+        setSinkId: async () => undefined,
+      } as Element),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device } = makeRig();
+    await flush();
+    const destroyed: MediaStream[] = [];
+    const processed = [makeStream(makeTrack('processed-1')), makeStream(makeTrack('processed-2'))];
+    const processor = {
+      createProcessedStream: vi.fn(async () => processed.shift()! as unknown as MediaStream),
+      destroyProcessedStream: vi.fn(async (stream: MediaStream) => void destroyed.push(stream)),
+    };
+    await device.audio!.addProcessor(processor, true);
+
+    const first = await openCall(device);
+    await flush();
+    expect(processor.createProcessedStream).toHaveBeenCalledTimes(1);
+    expect(processor.destroyProcessedStream).not.toHaveBeenCalled();
+
+    first.disconnect();
+    await flush();
+    // The ended call's processed stream is released with the call itself.
+    expect(processor.destroyProcessedStream).toHaveBeenCalledTimes(1);
+
+    const second = await openCall(device);
+    await flush();
+    expect(processor.createProcessedStream).toHaveBeenCalledTimes(2);
+    // The live call's processed stream is kept: only the first was released.
+    expect(processor.destroyProcessedStream).toHaveBeenCalledTimes(1);
+
+    second.disconnect();
+    await flush();
+    expect(processor.destroyProcessedStream).toHaveBeenCalledTimes(2);
+    expect(destroyed).toHaveLength(2);
+  });
+
   it('reads the devices again once a call is accepted: only then does a browser name them', async () => {
     const { device } = makeRig();
     const read = vi.mocked(navigator.mediaDevices.enumerateDevices);
