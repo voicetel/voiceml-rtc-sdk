@@ -3,6 +3,10 @@
 //   GET /api/voiceml/token?identity=alice
 //   → 200 { "identity": "alice", "token": "<JWT>", "expiresAt": "2026-…Z" }
 //
+// With TURN_KEY_ID and TURN_KEY_API_TOKEN set, the answer also carries
+// "iceServers": Cloudflare Realtime TURN credentials for this user, for
+// networks that block UDP (see turn.mjs and ../cloudflare-turn).
+//
 // Run it with `npm start` after copying .env.example to .env and filling it in.
 //
 // IMPORTANT: this server hands a token to anyone who asks, for any identity.
@@ -12,6 +16,7 @@
 
 import { createServer } from 'node:http';
 import { createAccessToken, IDENTITY_PATTERN } from './token.mjs';
+import { fetchTurnIceServers, TURN_TTL } from './turn.mjs';
 
 function required(name) {
   const value = process.env[name];
@@ -30,6 +35,14 @@ const config = {
   outgoingApplicationSid: process.env.VOICEML_TWIML_APP_SID || undefined,
   ttlSeconds: Number(process.env.TOKEN_TTL_SECONDS || 3600),
 };
+// Optional: Cloudflare Realtime TURN. Both stay on this server.
+const turn = process.env.TURN_KEY_ID && process.env.TURN_KEY_API_TOKEN
+  ? {
+      keyId: process.env.TURN_KEY_ID,
+      apiToken: process.env.TURN_KEY_API_TOKEN,
+      ttlSeconds: Number(process.env.TURN_TTL_SECONDS || TURN_TTL.default),
+    }
+  : undefined;
 const port = Number(process.env.PORT || 3000);
 // Optional: an origin allowed to call this server from a browser, such as
 // http://localhost:8080 for the cdn-script-tag example. The Vite examples
@@ -39,6 +52,9 @@ const allowedOrigin = process.env.ALLOWED_ORIGIN || '';
 // Fail at startup, not on the first request, if the settings are wrong.
 try {
   createAccessToken({ ...config, identity: 'startup_check' });
+  if (turn && (!Number.isInteger(turn.ttlSeconds) || turn.ttlSeconds < TURN_TTL.min || turn.ttlSeconds > TURN_TTL.max)) {
+    throw new Error(`TURN_TTL_SECONDS must be from ${TURN_TTL.min} to ${TURN_TTL.max}`);
+  }
 } catch (error) {
   console.error(`Check the settings in .env: ${error.message}`);
   process.exit(1);
@@ -54,7 +70,7 @@ function send(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
 
   if (request.method !== 'GET' || url.pathname !== '/api/voiceml/token') {
@@ -73,7 +89,20 @@ const server = createServer((request, response) => {
   const expiresAt = new Date(Date.now() + config.ttlSeconds * 1000).toISOString();
   // Log who got a token, never the token itself.
   console.log(`Issued a token for ${identity}, valid until ${expiresAt}`);
-  send(response, 200, { identity, token, expiresAt });
+
+  // TURN credentials cost a relay allocation each, and anyone holding them can
+  // relay traffic through your Cloudflare account until they expire: only
+  // issue them to authenticated users (see the note at the top).
+  let iceServers;
+  if (turn) {
+    try {
+      iceServers = await fetchTurnIceServers(turn);
+    } catch (error) {
+      // Without them the device still works on networks that allow UDP.
+      console.warn(`No TURN credentials for ${identity}: ${error.message}`);
+    }
+  }
+  send(response, 200, { identity, token, expiresAt, ...(iceServers ? { iceServers } : {}) });
 });
 
 server.listen(port, () => {

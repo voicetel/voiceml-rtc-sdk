@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node --env-file=.env server.mjs",
-    "test": "node --test token.test.mjs"
+    "test": "node --test token.test.mjs turn.test.mjs"
   },
   "devDependencies": {
     "@voicetel.com/voiceml-rtc": "file:../.."

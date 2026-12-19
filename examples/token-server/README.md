@@ -27,6 +27,10 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 
 The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints  Voice access tokens produces the same shape, if you already have one.
 
+## Optional: TURN credentials
+
+Set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` and the answer also carries `iceServers`: Cloudflare Realtime TURN credentials for this user, fetched by [`turn.mjs`](turn.mjs), for networks that block UDP. VoiceML hosts no TURN server. If Cloudflare can't be reached, the token is still returned without them. See [`../cloudflare-turn`](../cloudflare-turn) for the setup and the browser side.
+
 ## Setup
 
 1. **Get the account SID** from your VoiceML account.
@@ -55,7 +59,7 @@ The token is signed with HMAC-SHA256 using the signing key's secret. A library t
 npm test
 ```
 
-The tests use made-up credentials. They check the header, claims and signature, and that the SDK's own `decodeToken` reads the identity and expiry.
+The tests use made-up credentials. They check the header, claims and signature, that the SDK's own `decodeToken` reads the identity and expiry, and the Cloudflare TURN request against a fake `fetch`.
 
 ## Before production
 
