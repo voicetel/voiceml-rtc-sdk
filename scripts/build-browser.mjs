@@ -40,7 +40,7 @@ export const SIZE_BUDGET = Object.freeze({ minified: 520_000, gzipped: 128_000 }
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
-const commented = (text) => text.trim().replaceAll('*/', '* /').split(/\r?\n/).map((line) => ` * ${line}`.trimEnd()).join('\n');
+const commented = (text) => text.trim().replace(/\*\//g, '* /').split(/\r?\n/).map((line) => ` * ${line}`.trimEnd()).join('\n');
 
 /**
  * The licence banner both bundles open with: the package's own LICENSE, and
