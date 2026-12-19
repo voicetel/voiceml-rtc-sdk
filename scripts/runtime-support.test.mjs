@@ -1,6 +1,7 @@
 // The runtime support gate on the built package (needs npm ci or npm run
 // build first), its detectors, the published matrix, and a smoke load of
-// both builds with the built-ins newer than the declared minimums removed.
+// both builds and both browser bundles with the built-ins newer than the
+// declared minimums removed.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -33,6 +34,12 @@ test('the built package and sip.js fit the declared minimum runtimes', () => {
   // at ES2022, and sip.js has files to parse.
   for (const tree of trees.slice(0, 2)) assert.ok(scanTrees([tree]).features.has('public class field'), tree.dir);
   assert.ok(scanTrees([trees[2]]).files > 100);
+  // The browser bundles: both files, the IIFE read as a script.
+  const browser = scanTrees([trees[3]]);
+  assert.equal(browser.files, 2);
+  assert.ok(browser.features.has('public class field'));
+  assert.equal(trees[3].module('voiceml-rtc.min.js'), false);
+  assert.equal(trees[3].module('voiceml-rtc.esm.min.js'), true);
 });
 
 test('syntax newer than the target fails to parse', () => {
@@ -140,6 +147,27 @@ test('the ESM build loads without the built-ins newer than the minimums', () => 
 test('the CommonJS build loads without the built-ins newer than the minimums', () => {
   const path = join(root, 'dist', 'cjs', 'index.cjs');
   const out = execFileSync(process.execPath, ['--input-type=commonjs', '-e', `${removal}\nconst m = require(${JSON.stringify(path)});\n${smoke}`], {
+    cwd: root, encoding: 'utf8',
+  });
+  assert.ok(Number(out) > 0);
+});
+
+test('the IIFE browser bundle runs as a script without the built-ins newer than the minimums', () => {
+  // A classic script in a fresh context of a process whose post-floor
+  // built-ins are gone: no module system, no require, only the global.
+  const path = join(root, 'dist', 'browser', 'voiceml-rtc.min.js');
+  const script = `${removal}
+const { runInThisContext } = require('node:vm');
+runInThisContext(require('node:fs').readFileSync(${JSON.stringify(path)}, 'utf8'), { filename: 'voiceml-rtc.min.js' });
+const m = globalThis.VoiceML;
+${smoke}`;
+  const out = execFileSync(process.execPath, ['--input-type=commonjs', '-e', script], { cwd: root, encoding: 'utf8' });
+  assert.ok(Number(out) > 0);
+});
+
+test('the ESM browser bundle loads without the built-ins newer than the minimums', () => {
+  const url = pathToFileURL(join(root, 'dist', 'browser', 'voiceml-rtc.esm.min.js')).href;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `${removal}\nconst m = await import(${JSON.stringify(url)});\n${smoke}`], {
     cwd: root, encoding: 'utf8',
   });
   assert.ok(Number(out) > 0);

@@ -6,6 +6,8 @@
   "main": "./dist/cjs/index.cjs",
   "module": "./dist/esm/index.js",
   "types": "./dist/types/index.d.ts",
+  "unpkg": "./dist/browser/voiceml-rtc.min.js",
+  "jsdelivr": "./dist/browser/voiceml-rtc.min.js",
   "exports": {
     ".": {
       "import": {
@@ -17,6 +19,10 @@
         "default": "./dist/cjs/index.cjs"
       },
       "default": "./dist/esm/index.js"
+    },
+    "./browser": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/browser/voiceml-rtc.esm.min.js"
     },
     "./package.json": "./package.json"
   },
@@ -33,10 +39,11 @@
     "release:check": "node scripts/release-guard.mjs",
     "release:local": "npm run lint && npm run typecheck && npm test && npm run test:scripts && npm run build && npm run check:exports",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types",
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types && npm run build:browser",
     "build:esm": "tsc -p tsconfig.esm.json",
     "build:cjs": "node scripts/build-cjs.mjs",
     "build:types": "tsc -p tsconfig.types.json",
+    "build:browser": "node scripts/build-browser.mjs",
     "test": "vitest run",
     "posttest": "node scripts/voice-parity.mjs --if-configured",
     "test:voice": "node scripts/voice-parity.mjs",
@@ -46,7 +53,7 @@
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src tests scripts demo",
-    "check:exports": "attw --pack .",
+    "check:exports": "attw --pack . --exclude-entrypoints ./browser && attw --pack . --entrypoints ./browser --profile esm-only",
     "demo": "npm run build && node demo/serve.mjs"
   },
   "engines": {
@@ -62,6 +69,7 @@
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^4.1.8",
     "acorn": "^8.19.2",
+    "esbuild": "0.28.2",
     "eslint": "^10.0.0",
     "globals": "^17.6.0",
     "playwright-core": "1.66.0",
