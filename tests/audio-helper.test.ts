@@ -1079,8 +1079,23 @@ describe('AudioProcessor', () => {
     expect(() => helper.removeProcessor(added, true)).toThrow('Cannot remove a Remote AudioProcessor that has not been previously added.');
   });
 
-  it('acquires the default microphone when added with nothing chosen', async () => {
-    const { helper, getUserMedia } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+  it('acquires nothing when added with nothing chosen and no call, as \'s', async () => {
+    const { helper, getUserMedia, useInputStream } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+    const p = processor();
+
+    await helper.addProcessor(p);
+
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(useInputStream).not.toHaveBeenCalled();
+    expect(p.createProcessedStream).not.toHaveBeenCalled();
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(helper.localProcessedStream).toBeNull();
+  });
+
+  it('added during a call with nothing chosen, the default is acquired through it and becomes selected, as \'s', async () => {
+    const { helper, getUserMedia, setBusy } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+    setBusy(true);
 
     await helper.addProcessor(processor());
 
@@ -1089,8 +1104,9 @@ describe('AudioProcessor', () => {
   });
 
   it('sends the calls the processed stream and holds the raw one', async () => {
-    const { helper, heldInputs, streams } = await makeRig(true, true);
+    const { helper, heldInputs, streams, setBusy } = await makeRig(true, true);
     const p = processor();
+    setBusy(true);
 
     await helper.addProcessor(p);
 
@@ -1147,22 +1163,26 @@ describe('AudioProcessor', () => {
     expect(heldInputs.at(-1)).toBe(streams[2]);
   });
 
-  it('unsetInputDevice tears the processed stream down and re-acquires the default through the processor', async () => {
-    const { helper, heldInputs } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+  it('unsetInputDevice tears the processed stream down and acquires nothing, as \'s', async () => {
+    const { helper, getUserMedia, useInputStream, clearInput } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
     const p = processor();
     await helper.setInputDevice('mic');
     await helper.addProcessor(p);
     const processed = helper.localProcessedStream as unknown as HeldStream;
+    const acquired = getUserMedia.mock.calls.length;
+    const handed = useInputStream.mock.calls.length;
 
     await helper.unsetInputDevice();
 
     expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
     expect(processed.getTracks().map((track) => track.stopped)).toEqual([true]);
-    // A local processor keeps applying to later calls: the helper owns the
-    // capture again, through the default device.
-    expect(helper.inputDevice).toBe(DEFAULT);
-    expect(helper.inputStream).toBe(heldInputs.at(-1));
-    expect(helper.inputStream).not.toBeNull();
+    // The next call opens the default microphone through the processor.
+    expect(getUserMedia).toHaveBeenCalledTimes(acquired);
+    expect(useInputStream).toHaveBeenCalledTimes(handed);
+    expect(clearInput).toHaveBeenCalledOnce();
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(helper.localProcessedStream).toBeNull();
   });
 
   it('unsetInputDevice without a processor releases the microphone', async () => {
