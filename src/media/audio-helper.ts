@@ -552,6 +552,18 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
   }
 
+  /**
+   * Records the processed stream of an acquisition that committed, and only
+   * then destroys the one it replaces, which the calls sent until now.
+   */
+  private replaceLocalProcessedStream(processed: ProcessedStream | null): void {
+    const replaced = this.processedLocal;
+    this.processedLocal = processed;
+    if (replaced && replaced.stream !== processed?.stream) {
+      destroyProcessed(replaced.processor, replaced.stream);
+    }
+  }
+
   /** Destroys every call's remote processed stream, letting its processor tear its pipeline down. */
   private destroyRemoteProcessedStream(): void {
     const owned = [...this.processedRemote.values()];
@@ -670,11 +682,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         this.assertNotDestroyed();
         return stream;
       });
-    // The previous processed stream is destroyed first, as 's: a
-    // processor's teardown sees the pipeline it built. What the sink sees —
-    // and the calls clone — resolves to the processed stream when a
-    // processor is set; the raw stream stays the held one.
-    this.destroyLocalProcessedStream();
+    // What the sink sees — and the calls clone — resolves to the processed
+    // stream when a processor is set; the raw stream stays the held one.
+    // The previous processed stream stays up until this acquisition
+    // commits: the calls in progress send clones of it, and a capture that
+    // fails or a sink that refuses must leave them sending.
     const creation = this.processLocal(raw);
     // A sink that never looks at the acquisition must not turn its failure
     // into an unhandled rejection.
@@ -699,7 +711,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       stop(stream);
     }
     this.assertNotDestroyed();
-    this.processedLocal = processed;
+    this.replaceLocalProcessedStream(processed);
     const previous = this.selectedStream;
     this.selectedStream = stream;
     this.input = device;
