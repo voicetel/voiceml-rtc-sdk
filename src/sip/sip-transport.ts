@@ -450,7 +450,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private inputConstraints: MediaTrackConstraints = {};
   /** The stream an application selection holds; calls are given clones of it. */
   private selectedInput: MediaStream | undefined;
-  /** Initial acquisition waits for this, then reads inputConstraints afresh. */
+  /**
+   * Every input change asked for, in turn. Initial acquisition waits for the
+   * last, then reads inputConstraints afresh.
+   */
   private inputChange: Promise<void> = Promise.resolve();
   private outputDeviceIds: readonly string[] = [];
   private readonly registerExpires: number;
@@ -1257,12 +1260,19 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * opens the microphone before any changes over, and those that changed go
    * back when another cannot: it is all of them or none.
    */
-  async useInput(constraints: MediaTrackConstraints): Promise<void> {
-    const change = this.changeInput(constraints);
-    // Initial acquisition waits for the outcome but handles a failed selection
-    // by using the choice that stayed in place.
-    this.inputChange = change.catch(() => undefined);
-    await change;
+  useInput(constraints: MediaTrackConstraints): Promise<void> {
+    return this.inInputTurn(() => this.changeInput(constraints));
+  }
+
+  // Input changes are made one after another, in the order they were asked
+  // for, so the last asked for is the one that stays, and each one's rollback
+  // goes back to what the one before it left. Initial acquisition waits for
+  // the outcome but handles a failed selection by using the choice that
+  // stayed in place.
+  private inInputTurn(change: () => Promise<void>): Promise<void> {
+    const turn = this.inputChange.then(change);
+    this.inputChange = turn.catch(() => undefined);
+    return turn;
   }
 
   private async changeInput(constraints: MediaTrackConstraints): Promise<void> {
@@ -1293,13 +1303,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * acquisition is a promise: a call that starts while it runs waits for the
    * selection instead of opening a microphone of its own.
    */
-  async useInputStream(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void> {
-    const change = this.changeInputStream(acquisition, constraints);
-    this.inputChange = change.catch(() => undefined);
-    await change;
+  useInputStream(acquisition: Promise<MediaStream>, constraints?: MediaTrackConstraints): Promise<void> {
+    // It may fail while an earlier change is still being made: that is this
+    // change's failure, read in its turn, and no unhandled rejection before.
+    acquisition.catch(() => undefined);
+    return this.inInputTurn(() => this.changeInputStream(acquisition, constraints));
   }
 
-  private async changeInputStream(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void> {
+  private async changeInputStream(acquisition: Promise<MediaStream>, constraints?: MediaTrackConstraints): Promise<void> {
     const calls = [...this.calls];
     const previous = this.selectedInput;
     const stream = await acquisition;
@@ -1322,17 +1333,19 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     this.selectedInput = stream;
-    this.inputConstraints = constraints;
+    // A stream that is no microphone (a fileInputStream) comes with no
+    // constraints: the application's stay, for a microphone opened again.
+    if (constraints !== undefined) {
+      this.inputConstraints = constraints;
+    }
   }
 
   /** Forgets the held stream: later calls capture afresh. Calls in progress keep their clones. */
-  async clearInput(constraints: MediaTrackConstraints): Promise<void> {
-    const change = (async () => {
+  clearInput(constraints: MediaTrackConstraints): Promise<void> {
+    return this.inInputTurn(async () => {
       this.selectedInput = undefined;
       this.inputConstraints = constraints;
-    })();
-    this.inputChange = change.catch(() => undefined);
-    await change;
+    });
   }
 
   // The microphone the call had is closed by now, so it is opened again.
