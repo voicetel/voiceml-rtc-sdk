@@ -175,7 +175,7 @@ describe('call quality', () => {
 });
 
 describe('the warning of a lost ICE connectivity', () => {
-  it('is raised on the loss, without data, and cleared on the recovery, as  raises and clears it', async () => {
+  it('is raised on the loss, without data, and cleared on the recovery', async () => {
     const { device, registrar } = makeRig();
     const call = await openCall(device);
     const warnings: unknown[][] = [];
@@ -185,10 +185,10 @@ describe('the warning of a lost ICE connectivity', () => {
     const pc = registrar.sdhs[0].fakePeerConnection;
 
     pc.setIceConnectionState('disconnected');
-    // A single argument, exactly as  emits it: no undefined second
-    // one. The clearing below is single-argument for the same reason.
+    // A single argument, as documented: no undefined second one. The
+    // clearing below is single-argument for the same reason.
     expect(warnings).toEqual([['ice-connectivity-lost']]);
-    //  emits `reconnecting` only when a restart actually begins; a
+    // `reconnecting` is emitted only when a restart actually begins; a
     // disconnection without the low-bytes evidence leaves the call open.
     expect(call.status()).toBe('open');
 
@@ -197,7 +197,7 @@ describe('the warning of a lost ICE connectivity', () => {
     expect(call.status()).toBe('open');
   });
 
-  it('is cleared after a failure that never raised it, as  clears it', async () => {
+  it('is cleared after a failure that never raised it', async () => {
     const { device, registrar } = makeRig();
     const call = await openCall(device);
     const warnings: string[] = [];
@@ -229,8 +229,8 @@ describe('device.audio', () => {
     await openCall(device).then((call) => call.disconnect());
     expect(offered).toEqual([{ audio: true, video: false }]);
 
-    // The selection is acquired at once, as  acquires: it does not
-    // wait for a call to need it.
+    // The selection is acquired at once: it does not wait for a call to
+    // need it.
     await device.audio!.setInputDevice('headset');
     expect(opened).toHaveLength(1);
     expect(opened[0].constraints).toEqual({ audio: { deviceId: { exact: 'headset' } } });
@@ -304,8 +304,8 @@ describe('device.audio', () => {
     await device.audio!.setInputDevice('headset');
     const call = await openCall(device);
 
-    //  rejects a live unset: the calls in progress are not left
-    // without a microphone.
+    // A live unset is rejected: the calls in progress are not left without
+    // a microphone.
     await expect(device.audio!.unsetInputDevice()).rejects.toMatchObject({
       name: 'InvalidStateError',
       message: 'Cannot unset input device while a call is in progress.',
@@ -337,8 +337,8 @@ describe('device.audio', () => {
     const first = await openCall(device);
     expect(sinks).toEqual(['speaker']);
 
-    // 's diff leaves an unchanged device alone: setting what is in
-    // force again routes nothing.
+    // An unchanged device is left alone: setting what is in force again
+    // routes nothing.
     await device.audio!.speakerDevices.set('speaker');
     expect(sinks).toEqual(['speaker']);
 

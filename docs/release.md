@@ -25,10 +25,6 @@ Each publishing step skips what is already published, so rerunning a failed
 run (`gh run rerun <run-id> --failed`) finishes a release that stopped half
 way, and a duplicate run does nothing.
 
-The live acceptance (the live call gate, the platform matrix, and the Safari,
-push and PSTN lanes) is **not** required by default. It stays available as an
-explicit gate: see [Requiring the live acceptance](#requiring-the-live-acceptance).
-
 ## 0. One-time setting (repository owner)
 
 ### The npm token: `NPM_TOKEN`
@@ -93,29 +89,6 @@ settings live on the package, so set it up after the first publish:
    Publishing access**, choose to require two-factor authentication and
    disallow tokens, then revoke the old token on npmjs.com.
 
-### The live-testing environment (for the live acceptance only)
-
-The live workflows request the `live-testing` environment. To run them on a
-release tag, which the optional live gate needs, the environment has to accept
-deployments from the release tags as well as from `main`. Add a tag rule `v*`
-to its deployment policy:
-
-```sh
-gh api -X POST repos/voicetel/voiceml-rtc-sdk/environments/live-testing/deployment-branch-policies \
-  -f name='v*' -f type=tag
-```
-
-and check that the policy lists `main` (branch) and `v*` (tag) and nothing
-else:
-
-```sh
-gh api repos/voicetel/voiceml-rtc-sdk/environments/live-testing/deployment-branch-policies
-```
-
-Until then the release acceptance that a tag push also starts
-(`live-release.yml`) is refused when its job requests the environment. That
-does not stop the publish unless the live gate is required.
-
 ## 1. Prepare the version
 
 On a claim branch, open a pull request that:
@@ -130,7 +103,7 @@ On a claim branch, open a pull request that:
 - changes nothing else.
 
 Regular CI (lint, typecheck, unit tests with coverage, the script tests,
-offline RTC differentials, package checks) has to pass on the branch and
+and package checks) has to pass on the branch and
 again on the merge.
 
 A version with a pre-release part (`1.2.0-rc.1`) is published under the npm
@@ -172,65 +145,6 @@ If a step failed for a reason outside the code (a missing or expired
 `NPM_TOKEN`, a registry outage), fix that and rerun the failed job:
 `gh run rerun <run-id> --failed`. What is already published is skipped.
 
-## Requiring the live acceptance
-
-`scripts/release-guard.mjs --require-live` (or `RELEASE_REQUIRE_LIVE=1` in
-its environment) adds to the gate: each of `live-release.yml`,
-`live-safari.yml`, `live-push.yml` and `live-pstn.yml` (in `call` mode, which
-its run title names) must have a successful run whose `headSha` is the tagged
-commit. It reads the runs with the GitHub CLI, so `gh` has to be signed in
-with read access to the repository's Actions; anything it cannot read is a
-refusal.
-
-The Publish workflow requires it when it is dispatched with `require_live`,
-or for every release when the repository variable `RELEASE_REQUIRE_LIVE` is
-`true` (`gh variable set RELEASE_REQUIRE_LIVE --body true`). With the
-variable set, the run a tag push starts stops at the gate, before anything is
-published, until the live runs have passed on the tag. The order is then:
-
-1. Push the tag. It starts **Live release acceptance** (`live-release.yml`),
-   which refuses any ref but the tag `v<version>` of the `package.json` it
-   checks out and runs, as jobs of one run, the strict live call gate in the
-   `release` set (every live call check except the device-only modes, with
-   the live  differential, which fails the run when the
-   `TWILIO_CREDS_FILE` secret is missing; [rtc-parity.md](rtc-parity.md)
-   explains the modes) and then the platform test matrix on the web driver.
-2. Dispatch the other lanes **on the tag**. `--ref` takes a branch or a tag,
-   never a bare SHA, and a dispatch on `main` tests whatever `main` is when
-   the run starts:
-
-   ```sh
-   gh workflow run live-safari.yml --ref v<version>             # Safari, on a hosted macOS runner
-   gh workflow run live-push.yml --ref v<version>               # push wake, Android emulator on a hosted Linux runner
-   gh workflow run live-pstn.yml --ref v<version> -f mode=call  # one call to the telephone network
-   ```
-
-3. When all four have passed, publish:
-
-   ```sh
-   gh workflow run publish.yml --ref v<version> -f require_live=true
-   ```
-
-Hold further merges to `main` until the release is published: all live
-workflows share the `live-tenant` concurrency group, and GitHub keeps at most
-one pending run per group, so a newer pending run (a merge to `main` that
-starts the platform matrix, or the nightly live call check at 05:30 UTC)
-cancels an older pending one.
-
-### Checking a run
-
-For each run, check that it ran on the tagged commit and succeeded:
-
-```sh
-gh run view <run-id> --json headSha,headBranch,event,conclusion
-git rev-parse v<version>^{commit}
-```
-
-`headSha` has to equal the tag's commit and `conclusion` has to be
-`success`. **A cancelled run is never evidence**, nor is a failed or
-unfinished one. A release run that shows `cancelled` was displaced, not
-failed; rerun it (`gh run rerun <run-id>`), which keeps its commit.
-
 ## Publishing by hand
 
 The workflow is the way to publish: a publish from a workstation carries no
@@ -243,16 +157,12 @@ npm ci
 npm publish --access public
 ```
 
-`prepublishOnly` runs the same gate (`npm run release:check`; add
-`-- --require-live` to `release:check` to check the live runs as well), then
+`prepublishOnly` runs the same gate (`npm run release:check`), then
 the local gate (`release:local`): lint, typecheck, unit tests, the script
-tests (`test:scripts`: the runtime-support gate, the live-check, sweep and
-orchestrator tests and the offline RTC differentials), the build, and the
+tests, the build, and the
 export checks. A publish of a commit that fails either gate is refused.
 
 ## 4. Record the evidence
 
-Record the tag and its commit SHA, the Publish run ID and its summary, the
-npm and GitHub Packages versions, the release URL, and, when the live gate
-was required, the run ID of `live-release.yml` and of each lane with its
-`headSha`. Only then is the release complete.
+Record the tag and its commit SHA, the Publish run ID and its summary, and
+the npm and GitHub Packages versions. Only then is the release complete.

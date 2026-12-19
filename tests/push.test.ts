@@ -881,7 +881,7 @@ describe('PushWakeController', () => {
       logConfiguration: false,
       logLevel: 'error',
       transportConstructor: registrar.transportConstructor(),
-      transportOptions: { server: 'wss://edge.example.invalid:8089/ws' },
+      transportOptions: { server: 'wss://edge.vml.voice.tel:8089/ws' },
       sessionDescriptionHandlerFactory: registrar.sdhFactory(),
       delegate: {
         onInvite: (invitation) => {

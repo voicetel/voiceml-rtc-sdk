@@ -1,5 +1,5 @@
-// The emitter of Device and Call beside the one 's SDK 2.19.2 is built
-// on, the `events` package. Each scenario runs on both and leaves a trace.
+// The emitter of Device and Call beside the `events` package it is built on.
+// Each scenario runs on both and leaves a trace.
 
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
@@ -136,7 +136,7 @@ function run(emitter: Common, scenario: (emitter: Common, trace: Trace) => void)
 }
 
 describe('PublicEmitter beside events 3.3.0', () => {
-  it('is compared with the version \'s SDK asks for', () => {
+  it('is compared with the version the SDK asks for', () => {
     expect(version).toBe('3.3.0');
   });
 

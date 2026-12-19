@@ -3,8 +3,7 @@ updates:
   - package-ecosystem: "npm"
     directories:
       - "/"
-      - "/scripts/capacitor-smoke"
-      - "/scripts/capacitor-smoke/electron"
+      - "/examples"
     schedule:
       interval: "weekly"
       day: "monday"

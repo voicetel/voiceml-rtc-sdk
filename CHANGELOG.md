@@ -54,7 +54,7 @@ The type declarations are compatible with 0.3.0, but seven behaviours an applica
 ### Added
 
 - Declared minimum runtimes: Chrome and Edge 103, Firefox 100, Safari 16.0, iOS and iPadOS 16.0 (Safari and WKWebView, Capacitor included), Android System WebView 103 and Electron 20, with the features behind each in `docs/runtime-support.md`. The package is ES2022 with no polyfills, and CI checks the syntax and the built-ins of `dist/esm`, `dist/cjs` and `sip.js` against these versions.
-- Release gates: `npm publish` runs the local gate (lint, type check, unit tests, build, the offline check suites and the export checks) first; `docs/release.md` is the checklist that ties the live lanes to the commit released; a `v*` tag runs the strict live call gate and the platform matrix again on that commit; and every pull request runs the offline check suite in a real Chromium.
+- Release gates: `npm publish` runs the local gate (lint, type check, unit tests, build and the export checks) first; `docs/release.md` is the checklist that ties the publish to the commit released.
 - `CHANGELOG.md` is shipped in the package.
 
 ### Moving from 0.3.0

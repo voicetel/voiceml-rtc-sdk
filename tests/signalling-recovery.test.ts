@@ -88,8 +88,8 @@ describe('a call on a device that never registered', () => {
     await tick(1);
 
     expect(registrar.connectCount).toBe(2);
-    //  does not restart media that is connected, and neither does
-    // this: the socket coming back is no reason to touch healthy media.
+    // Connected media is not restarted here: the socket coming back is no
+    // reason to touch healthy media.
     expect(restarts).toHaveLength(0);
     expect(call.status()).toBe('open');
     expect(codes).toEqual([ErrorCode.SignalingConnectionClosed]);
@@ -510,7 +510,7 @@ describe('media that fails while signalling is down', () => {
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     await tick(9_999);
     expect(call.status()).toBe('reconnecting');
-    // The first attempt's deadline retries with backoff, as 's does,
+    // The first attempt's deadline retries with backoff, as documented,
     // until the 30 seconds' budget from the first `reconnecting` runs out.
     await tick(15_000);
     expect(call.status()).toBe('reconnecting');
@@ -519,7 +519,7 @@ describe('media that fails while signalling is down', () => {
     expect(call.status()).toBe('closed');
   });
 
-  it('holds the recovery’s end until the socket is back, as ’s waits for both', async () => {
+  it('holds the recovery’s end until the socket is back, waiting for both', async () => {
     const { device, registrar, transport } = makeRig();
     const call = await place(device, 'open');
     const ice = registrar.sdhs[0].fakePeerConnection;
@@ -534,7 +534,7 @@ describe('media that fails while signalling is down', () => {
     await tick();
     expect(events).toEqual(['reconnecting:53001', 'reconnecting:53405']);
 
-    // The media returns while the socket is still down: 's Call says
+    // The media returns while the socket is still down: the call says
     // `reconnected` only when the signalling is open as well.
     ice.setIceConnectionState('connected');
     await tick();

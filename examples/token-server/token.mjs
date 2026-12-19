@@ -1,7 +1,7 @@
 // Mints a VoiceML access token.
 //
-// A VoiceML access token is a JWT in the same shape as a  Voice access
-// token, so anything that already mints those for the reference SDK only has
+// A VoiceML access token is a JWT in the platform's access-token shape, so
+// anything that already mints tokens of this shape only has
 // to swap the credentials it signs with:
 //
 //   header  { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' }

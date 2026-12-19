@@ -27,7 +27,7 @@ describe('the domain', () => {
   });
 
   it.each([
-    'example vml.voice.tel',
+    'example example.invalid',
     'example.vml.voice.tel:5061',
     'sip:example.vml.voice.tel',
     'alice@example.vml.voice.tel',

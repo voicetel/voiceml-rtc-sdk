@@ -15,7 +15,7 @@ function log(message) {
   $('log').scrollTop = $('log').scrollHeight;
 }
 
-// A VoiceMLError carries a -compatible numeric code; other errors are
+// A VoiceMLError carries a numeric code; other errors are
 // mistakes in how the API was used.
 function describe(error) {
   return isVoiceMLError(error) ? `${error.code} ${error.name}: ${error.description}` : String(error?.message ?? error);

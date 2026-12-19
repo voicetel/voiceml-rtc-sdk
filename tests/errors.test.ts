@@ -10,8 +10,8 @@ import {
   voiceMLError,
 } from '../src/errors';
 
-// The name  gives each code, so that a handler matching on a name
-// matches here as it does there.
+// The documented name of each code, so that a handler matching on a name
+// keeps matching.
 const TWILIO_NAMES: Record<number, string> = {
   20101: 'AccessTokenInvalid',
   20104: 'AccessTokenExpired',
@@ -64,7 +64,7 @@ describe('the error codes', () => {
 });
 
 describe('VoiceMLError', () => {
-  it.each(CODES)('describes code %i as  does', (code) => {
+  it.each(CODES)('describes code %i as documented', (code) => {
     const error = voiceMLError(code);
 
     expect(error).toBeInstanceOf(VoiceMLError);
@@ -126,7 +126,7 @@ describe.each([
   ['InvalidArgumentError', InvalidArgumentError],
   ['NotSupportedError', NotSupportedError],
 ] as const)('%s', (name, Misuse) => {
-  it('is a plain error, as in \'s SDK: its name, its message as it is, and no code', () => {
+  it('is a plain error: its name, its message as it is, and no code', () => {
     const error = new Misuse('what was wrong');
 
     expect(error).toBeInstanceOf(Error);

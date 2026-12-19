@@ -170,7 +170,7 @@ describe('early media', () => {
     expect(call.status()).toBe('open');
   });
 
-  it('measures the volumes of the early media, before the call opens, as  measures them', async () => {
+  it('measures the volumes of the early media, before the call opens', async () => {
     vi.stubGlobal('AudioContext', class {
       state = 'running';
       createMediaStreamSource(): object {
@@ -203,7 +203,7 @@ describe('early media', () => {
     expect(volumes.length - before).toBeLessThanOrEqual(25);
   });
 
-  it('has its warnings ready at the answer of a call that rang long, as  has', async () => {
+  it('has its warnings ready at the answer of a call that rang long', async () => {
     const { registrar, call, respond } = await ring(false);
     let readings = 0;
     const getStats = async (): Promise<Map<string, unknown>> => {
@@ -217,8 +217,8 @@ describe('early media', () => {
     };
     Object.assign(registrar.sdhs[0].peerConnection, { getStats });
 
-    // The far side lets it ring for six seconds: the warm-up, which 
-    // counts from the making of the Call, is over by the answer.
+    // The far side lets it ring for six seconds: the warm-up, counted from
+    // the making of the call, is over by the answer.
     await tick(6_000);
     respond('200 OK', SAMPLE_ANSWER_SDP);
     await tick();

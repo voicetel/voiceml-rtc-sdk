@@ -174,7 +174,8 @@ describe('a socket that drops with a REGISTER unanswered', () => {
 
     expect(device.state).toBe('unregistered');
     expect(errors.map((error) => error.code)).toEqual([ErrorCode.SignalingConnectionClosed]);
-    // What 's SDK says of it. What the transport said of the socket is on the cause.
+    // The message the SDK gives it. What the transport said of the socket
+    // is on the cause.
     expect(errors[0].message).toBe('ConnectionError (31005): A connection error occurred during the call');
     expect(errors[0].originalError).toMatchObject({ message: 'closed (code: 1006)' });
 

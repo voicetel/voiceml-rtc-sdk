@@ -20,9 +20,8 @@ on every CI run.
 
 ## Events and exceptions
 
-`Device`, `Call` and `device.audio` raise events as Node's `EventEmitter` does,
-which is also the one behind 's SDK (`tests/emitter-parity.test.ts` runs
-both side by side):
+`Device`, `Call` and `device.audio` raise events as Node's `EventEmitter` does
+(`tests/emitter-parity.test.ts` checks it):
 
 - An exception in a listener stops the listeners after it. When a method of
   yours raised the event, the exception comes out of that method: `mute()`,
@@ -32,16 +31,16 @@ both side by side):
 - An `error` of a `Device` or of `device.audio` that nobody listens for is
   thrown, and so is an uncaught exception. **Listen for `error` on every
   device.** A `Call` listens for its own, so one you do not listen for is
-  dropped, as in 's SDK.
+  dropped.
 
 The transitions below complete in either case: a call is released and a device
 is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
 
 A `PreflightTest` (from `device.runPreflight()`) raises its events the same
-way, as 's test does: a listener that throws stops the listeners after
+way: a listener that throws stops the listeners after
 it. When `stop()` ends the test, what a `failed` listener throws comes out of
 `stop()`. When the network, the registration, the test call or a timer ends
-it ('s `completed` comes from a timer), nobody is there to catch it, and
+it, nobody is there to catch it, and
 it is an uncaught exception. The test settles its own state before it raises
 an event, so a listener that throws does not keep it from ending: by
 `completed` or `failed` its `status` is set and its timers are cleared, and
@@ -86,7 +85,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early setup succeeds (idle) | unchanged | none before return | resolves `Call` (`OUTGOING`, `connecting`) after initial input, connection and INVITE setup |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early input / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |
-| `unregistered` / `registering` / `registered` | `connect(opts?)` while the connection cannot be opened | unchanged | `error(31000)` and `error(31005)` for each attempt the network fails, and none for one the SDK gives up itself after 5 s, of a socket that never speaks | waits, as 's does, and goes on once a connection is open. `destroy()` rejects it |
+| `unregistered` / `registering` / `registered` | `connect(opts?)` while the connection cannot be opened | unchanged | `error(31000)` and `error(31005)` for each attempt the network fails, and none for one the SDK gives up itself after 5 s, of a socket that never speaks | waits, and goes on once a connection is open. `destroy()` rejects it |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` (busy, or another `connect()` in early setup) | unchanged | none | rejects `InvalidStateError`; an early setup does not make `isBusy` true because no Call is public yet |
 | `destroyed` | `connect(opts?)` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `updateToken(token)` | unchanged | none (counts `tokenWillExpire` anew) | returns; throws `InvalidArgumentError` on non-string. The token in use is only counted anew |
@@ -137,8 +136,7 @@ Busy devices ignore new invitations by default so other registrations can answer
 The promise boundary is deliberate: an invalid target, an unreadable token, an
 initial microphone failure, and a failure to create/send the initial INVITE
 reject `connect()` before a public `Call` exists. A connection that cannot be
-opened does not: `connect()` waits for one, as `register()` does
-(`tests/reconnect-parity.test.ts` runs both beside 's). Once the INVITE is
+opened does not: `connect()` waits for one, as `register()` does. Once the INVITE is
 sent, ringing, refusal, answer and hangup remain Call events. If an in-process
 registrar answers in the same microtask sequence, the SIP transport holds those
 events until the caller has had its opportunity to attach listeners. Destroying
@@ -170,11 +168,11 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `open` | media lost (`reconnecting`) | `reconnecting` | `reconnecting(err)` | plain ICE disconnection without low-bytes evidence stays `open`; ignored outside `open` |
 | `open` / `reconnecting` | signalling connection lost, or an attempt to reopen it failed (`reconnecting`, 53001) | `reconnecting` | `reconnecting(err)` | after the device's `error`, when there is one; healthy media goes on; a call that is not answered yet is left as it is |
 | `reconnecting` | media lost as well (`reconnecting`, 53405) | `reconnecting` | `reconnecting(err)` | — |
-| `reconnecting` | signalling and media both back (`reconnected`) | `open` | `reconnected` | the status is `open` once the listeners have run, as 's; does not re-emit `accept`. With the media still lost, 's `status()` says `open` as soon as the signalling is back; here it stays `reconnecting` |
+| `reconnecting` | signalling and media both back (`reconnected`) | `open` | `reconnected` | the status is `open` once the listeners have run, and `accept` is not re-emitted. With the media still lost, the status stays `reconnecting` |
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
 | any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | returns `void`; throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
 | non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` after signalling acceptance, or `error(err)` | returns its generated `voiceEventSid` immediately; throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |
 | `closed` | `accept()` / `reject()` / `ignore()` / `disconnect()` / `mute()` | `closed` | none | no-op |
 | `closed` | any transport event or completion of a send started earlier | `closed` | none | ignored |
 
-`sendDigits()` and `sendMessage()` keep their transport work asynchronous internally but return no promise. Transport failures raise `error`; an unawaited send therefore causes no unhandled rejection. Closing a call before its send completes suppresses that send's late `messageSent` or `error`, matching the removal of 's signalling listeners on disconnect.
+`sendDigits()` and `sendMessage()` keep their transport work asynchronous internally but return no promise. Transport failures raise `error`; an unawaited send therefore causes no unhandled rejection. Closing a call before its send completes suppresses that send's late `messageSent` or `error`.

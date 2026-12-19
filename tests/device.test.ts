@@ -138,7 +138,7 @@ describe('a device as it is created', () => {
 });
 
 // The table of a device's life: from each state, what each method does.
-// Every row is the behaviour of 's own Device.
+// Every row is the documented behaviour of the Device.
 describe.each([
   ['unregistered', async (): Promise<Made> => unregistered()],
   ['registering', async (): Promise<Made> => registering()],
@@ -275,7 +275,7 @@ describe('register()', () => {
     expect(events).toEqual(['registering', 'registered']);
   });
 
-  it('reports a failure with error, has the device unregistered by then, and rejects, as  does', async () => {
+  it('reports a failure with error, has the device unregistered by then, and rejects', async () => {
     const { device, transport, events, args } = unregistered();
     transport.registerError = new Error('no route to the platform');
 
@@ -1395,7 +1395,7 @@ describe('logging', () => {
 });
 
 describe('the statics', () => {
-  it('name the states as  names them', () => {
+  it('name the states as documented', () => {
     expect(Device.State).toEqual({
       Unregistered: 'unregistered',
       Registering: 'registering',
@@ -1410,7 +1410,7 @@ describe('the statics', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/);
   });
 
-  it('name the events and the sounds as  names them', () => {
+  it('name the events and the sounds as documented', () => {
     expect(Device.EventName).toEqual({
       Error: 'error',
       Incoming: 'incoming',
@@ -1475,7 +1475,7 @@ describe('the statics', () => {
   });
 });
 
-describe('the options  takes', () => {
+describe('the documented options', () => {
   it('accepts the application name and version, and logs them at debug', () => {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
 

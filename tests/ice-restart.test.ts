@@ -37,7 +37,7 @@ function makeRig() {
     return sdh;
   };
   const transport = new SipTransport({
-    server: 'wss://edge.example.invalid:8089/ws',
+    server: 'wss://edge.vml.voice.tel:8089/ws',
     domain: DOMAIN,
     transportConstructor: registrar.transportConstructor(),
     sessionDescriptionHandlerFactory: recordingFactory,
@@ -72,8 +72,8 @@ describe('ICE restart', () => {
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('disconnected');
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
     registrar.sdhs[0].fakePeerConnection.setIceConnectionState('failed');
-    // The failure that ends the ICE cycle retries through 's backoff,
-    // whose first delay is a millisecond.
+    // The failure that ends the ICE cycle retries through the documented
+    // backoff, whose first delay is a millisecond.
     await vi.advanceTimersByTimeAsync(1);
     await flushMicrotasks();
 
@@ -132,7 +132,7 @@ describe('ICE restart', () => {
 
     await vi.advanceTimersByTimeAsync(9_999);
     expect(disconnected).toBe(false);
-    // The attempt deadline retries with backoff, as 's does. sip.js
+    // The attempt deadline retries with backoff, as documented. sip.js
     // refuses a second invite while the unanswered one is still out, so
     // the retries wait within the call; the budget of 30 seconds, counted
     // from the first `reconnecting`, bounds them all the same.
@@ -222,7 +222,7 @@ describe('ICE restart', () => {
     return { ...rig, call, sent, ice, events, dropSocket, failMedia };
   }
 
-  it('restarts nothing when the media never stopped, as  restarts nothing healthy', async () => {
+  it('restarts nothing when the media never stopped', async () => {
     const { call, events, ice, sent, dropSocket, descriptionOptions } = await openCall([200]);
     ice.setIceConnectionState('connected');
     await dropSocket();
@@ -328,13 +328,13 @@ describe('ICE restart', () => {
     await failMedia();
     await vi.advanceTimersByTimeAsync(15_000);
 
-    // 's retry loop: the attempts go on, with backoff, until the
-    // 30 seconds' budget from the first `reconnecting` runs out.
+    // The retry loop: the attempts go on, with backoff, until the 30
+    // seconds' budget from the first `reconnecting` runs out.
     expect(call.status()).toBe('reconnecting');
     await vi.advanceTimersByTimeAsync(30_000);
     expect(call.status()).toBe('closed');
     // The budget ran out on this side: a local media failure, marked as one,
-    // so the call disconnects before the error is told, as 's does.
+    // so the call disconnects before the error is told.
     expect(events).toEqual(['reconnecting', 'disconnect', `error:${ErrorCode.ConnectionTimeout}`]);
   });
 
@@ -385,7 +385,7 @@ describe('ICE restart', () => {
   });
 });
 
-describe('ICE gathering that fails, as  fails it', () => {
+describe('ICE gathering that fails', () => {
   async function openForGathering() {
     vi.useFakeTimers();
     const { registrar, device } = makeRig();

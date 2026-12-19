@@ -10,8 +10,8 @@ import { settled } from './helpers/fake-transport.js';
 // recorded where no cleanup could reach it.
 //
 // The sinks here report a call in progress: a local processor added with
-// nothing chosen acquires the default microphone only then, as 's
-// `_restartInputStreams` does for the default input a call has open.
+// nothing chosen acquires the default microphone only then, as the restart
+// of the input streams does for the default input a call has open.
 
 const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): MediaDeviceInfo =>
   ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;

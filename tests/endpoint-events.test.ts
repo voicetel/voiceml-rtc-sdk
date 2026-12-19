@@ -3,7 +3,7 @@ import { EndpointEvents } from '../src/endpoint-events';
 import { VERSION } from '../src/version.js';
 import { Logger } from '../src/logger';
 
-const ENDPOINT = 'https://reserved.example/v4/EndpointEvents';
+const ENDPOINT = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
 const CALL = { parameters: { CallSid: 'CA11111111111111111111111111111111' }, codec: 'opus' };
 
 function deferred<T>() {
@@ -30,7 +30,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('buffers before discovery, then posts the  feedback event with token authentication', async () => {
+it('buffers before discovery, then posts the platform feedback event with token authentication', async () => {
   const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
   vi.stubGlobal('fetch', fetch);
   const { events } = make();
@@ -225,7 +225,7 @@ it('rejects insecure endpoint metadata without sending', async () => {
   const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
   vi.stubGlobal('fetch', fetch);
   const { events } = make();
-  events.setEndpoint('http://events.example.invalid/v4/EndpointEvents');
+  events.setEndpoint('http://events.voiceml.voicetel.com/v4/EndpointEvents');
   await events.postFeedback(1, 'dropped-call', 'OUTGOING', CALL);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -250,7 +250,7 @@ it('rejects an arbitrary HTTPS origin or unexpected event path', async () => {
   const { events } = make();
   for (const endpoint of [
     'https://events.attacker.invalid/v4/EndpointEvents',
-    'https://reserved.example/v4/OtherEvents',
+    'https://events.voiceml.voicetel.com/v4/OtherEvents',
   ]) {
     events.setEndpoint(endpoint);
     await events.postFeedback(1, 'dropped-call', 'OUTGOING', CALL);
@@ -261,7 +261,7 @@ it('rejects an arbitrary HTTPS origin or unexpected event path', async () => {
 it('pins an explicit custom endpoint against setup-metadata replacement', async () => {
   const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
   vi.stubGlobal('fetch', fetch);
-  const custom = 'https://events.example.invalid/v4/EndpointEvents';
+  const custom = 'https://events.voiceml.voicetel.com/v4/EndpointEvents';
   const events = new EndpointEvents(() => 'token', new Logger('test', 'silent'), Date.now, custom);
   events.setEndpoint(ENDPOINT);
   await events.postFeedback(1, 'dropped-call', 'OUTGOING', CALL);
@@ -269,10 +269,10 @@ it('pins an explicit custom endpoint against setup-metadata replacement', async 
   expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(custom);
 
   for (const invalid of [
-    'http://events.example.invalid/v4/EndpointEvents',
-    'https://events.example.invalid/v4/OtherEvents',
-    'https://user@events.example.invalid/v4/EndpointEvents',
-    'https://events.example.invalid/v4/EndpointEvents?target=other',
+    'http://events.voiceml.voicetel.com/v4/EndpointEvents',
+    'https://events.voiceml.voicetel.com/v4/OtherEvents',
+    'https://user@events.voiceml.voicetel.com/v4/EndpointEvents',
+    'https://events.voiceml.voicetel.com/v4/EndpointEvents?target=other',
   ]) {
     expect(() => new EndpointEvents(() => 'token', new Logger('test', 'silent'), Date.now, invalid)).toThrow('endpointEventsUrl');
   }
@@ -356,7 +356,7 @@ const SAMPLE = {
   },
 };
 
-it('posts a batch of quality samples as one metrics-sample event, field-mapped as \'s', async () => {
+it('posts a batch of quality samples as one metrics-sample event, field-mapped as documented', async () => {
   const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
   vi.stubGlobal('fetch', fetch);
   const { events } = make();

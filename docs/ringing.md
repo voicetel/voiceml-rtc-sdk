@@ -1,11 +1,11 @@
 # Ringing sounds
 
 The SDK plays a ringtone for an incoming call, a sound when a call that was
-placed is connected, one when a call ends, and a tone for each digit sent, as
-'s does. The README says when, and how to turn each one off or replace
+placed is connected, one when a call ends, and a tone for each digit sent.
+The README says when, and how to turn each one off or replace
 it.
 
-**It plays no ringing for a call that is placed.** Neither does 's SDK:
+**It plays no ringing for a call that is placed:**
 the platform sends that audio, or the application plays it, as below.
 
 Sounds an application needs can be generated, so no audio files are required:
