@@ -1220,17 +1220,48 @@ describe('AudioProcessor', () => {
       expect(useInputStream).toHaveBeenCalledTimes(calls);
     });
 
-    it('rejects the acquisition, never leaving it pending, when the processor is gone by its turn', async () => {
-      const { helper, useInputStream, getUserMedia } = await makeRig(true, true);
+    it('removed while it opens: the processor is not used, and the call is handed the raw microphone', async () => {
+      const { helper, useInputStream, streams } = await makeRig(true, true);
       const p = processor();
       await helper.addProcessor(p);
 
       helper.openCallInput();
       const handed = useInputStream.mock.calls[0]![0];
-      void helper.removeProcessor(p);
+      await helper.removeProcessor(p);
 
-      await expect(handed).rejects.toBeDefined();
-      expect(getUserMedia).not.toHaveBeenCalled();
+      await expect(handed).resolves.toBe(streams[0]);
+      expect(p.createProcessedStream).not.toHaveBeenCalled();
+      expect(helper.localProcessedStream).toBeNull();
+    });
+
+    it('a release asked for while it opens lets it go once it lands', async () => {
+      const { helper, streams, clearInput } = await makeRig(true, true);
+      await helper.addProcessor(processor());
+
+      helper.openCallInput();
+      helper.releaseCallInput(() => true);
+      await settled();
+
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+      expect(clearInput).toHaveBeenCalledOnce();
+      expect(helper.inputStream).toBeNull();
+    });
+
+    it('a selection that commits while it opens takes over, and what it opened goes', async () => {
+      const { helper, streams } = await makeRig(true, true);
+      const p = processor();
+      await helper.addProcessor(p);
+
+      const selecting = helper.setInputDevice('mic');
+      helper.openCallInput();
+      await selecting;
+      await settled();
+
+      expect(helper.inputDevice).toBe(MIC);
+      const opened = streams.find((each) => each.getTracks()[0].stopped);
+      expect(opened).toBeDefined();
+      expect(streams.filter((each) => !each.getTracks()[0].stopped)).toHaveLength(1);
+      expect(p.destroyProcessedStream).toHaveBeenCalledTimes(1);
     });
 
     it('is released once the device is idle, and kept while it is not', async () => {

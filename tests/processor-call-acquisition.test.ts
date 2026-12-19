@@ -446,3 +446,56 @@ describe('the call-time microphone and the other inputs', () => {
     expect(p.destroyed).toEqual([p.made[0]]);
   });
 });
+
+describe('the call-time microphone and a selection in flight', () => {
+  it('a call placed while a selection opens waits for it, and sends the chosen microphone through the processor', async () => {
+    const { device } = makeRig();
+    await ready(device);
+    const p = processor();
+    await add(device, p);
+
+    const selection = device.audio!.setInputDevice('headset');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    const connecting = device.connect({ params: { To: 'client:bob' } });
+    await flush();
+    supply(requests[0], 'headset');
+    await selection;
+    // A microphone the call asked for meanwhile is released, not sent.
+    await flush();
+    for (const request of requests.slice(1)) supply(request, 'default');
+    const call = await connecting;
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+    await flush();
+
+    expect(device.audio!.inputDevice?.deviceId).toBe('headset');
+    expect(sent(0)).toBe('processed-0-c');
+    expect(device.audio!.localProcessedStream).toBe(p.made[0]);
+    for (const extra of p.given.slice(1)) expect(isLive(extra)).toBe(false);
+  });
+
+  it('a selection made while the call-time microphone opens takes over from it', async () => {
+    const { device } = makeRig();
+    await ready(device);
+    const p = processor();
+    await add(device, p);
+
+    const { connecting } = await pendingOutgoing(device);
+    const selection = device.audio!.setInputDevice('headset');
+    await flush();
+    supply(requests[0], 'default');
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    supply(requests[1], 'headset');
+    await selection;
+    const call = await connecting;
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+    await flush();
+
+    expect(device.audio!.inputDevice?.deviceId).toBe('headset');
+    expect(isLive(p.given[0])).toBe(false);
+    expect(sent(0)).toBe('processed-1-c');
+
+    await hangUp(call);
+    // A selection outlives its calls, as 's does.
+    expect(isLive(p.given[1])).toBe(true);
+  });
+});
