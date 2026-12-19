@@ -13,8 +13,8 @@ import { parseDigestHeader, SAMPLE_OFFER_SDP, verifyDigest } from './helpers/fak
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 describe('createCodecModifier()', () => {
-  it('puts Opus+FEC, PCMU, PCMA and G729 first and keeps the others after them', async () => {
-    expect(DEFAULT_CODEC_PREFERENCES).toEqual(['opus', 'pcmu', 'pcma', 'g729']);
+  it('puts the default preference, PCMU then Opus+FEC, first and keeps the others after them', async () => {
+    expect(DEFAULT_CODEC_PREFERENCES).toEqual(['pcmu', 'opus']);
     const input = SAMPLE_OFFER_SDP.replace(
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 106 105 13 126',
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 18 106 105 13 126',
@@ -23,7 +23,7 @@ describe('createCodecModifier()', () => {
     const result = await modify({ type: 'offer', sdp: input });
     const sdp = result.sdp ?? '';
 
-    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 18 103 9 106 105 13 126');
+    expect(sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 18 106 105 13 126');
     expect(sdp).toContain('a=fmtp:18 annexb=no');
     expect(sdp).toContain('a=rtpmap:103 ISAC/16000');
     expect(sdp).toContain('a=rtpmap:9 G722/8000');
@@ -32,7 +32,7 @@ describe('createCodecModifier()', () => {
 
   it('does not inject G729 into an SDP that did not offer it', async () => {
     const result = await createCodecModifier()({ type: 'offer', sdp: SAMPLE_OFFER_SDP });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 106 105 13 126');
   });
 
   it('retains a dynamically mapped G729 payload after PCMA', async () => {
@@ -41,7 +41,7 @@ describe('createCodecModifier()', () => {
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 96 106 105 13 126',
     ).replace('a=rtpmap:8 PCMA/8000', 'a=rtpmap:8 PCMA/8000\r\na=rtpmap:96 G729/8000');
     const result = await createCodecModifier()({ type: 'offer', sdp: input });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 96 103 9 106 105 13 126');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 96 106 105 13 126');
     expect(result.sdp).toContain('a=rtpmap:96 G729/8000');
   });
 

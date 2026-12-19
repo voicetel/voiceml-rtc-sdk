@@ -1,15 +1,16 @@
 // The audio codecs of WebRTC SDP offers and answers.
 //
-// The preferred ones come first: Opus, PCMU (G.711 u-law), PCMA (G.711 A-law),
-// and G.729 where the WebRTC implementation offers it. The others the browser
-// has follow in its own order, as with 's SDK, unless an application
-// names the only codecs it wants. CN (comfort noise) and telephone-event
-// (RFC 4733 DTMF) are no choice of codec and stay in any case. Codecs the
-// browser did not offer are never synthesized into its SDP.
+// The preferred ones come first: PCMU (G.711 u-law) and Opus, 's own
+// default order, with Opus in-band error correction requested. The others the
+// browser has follow in its own order, as with 's SDK, unless an
+// application names the only codecs it wants — `['opus', 'pcmu']` puts Opus
+// first. CN (comfort noise) and telephone-event (RFC 4733 DTMF) are no choice
+// of codec and stay in any case. Codecs the browser did not offer are never
+// synthesized into its SDP.
 
 import type { SessionDescriptionHandler, SessionDescriptionHandlerModifier } from 'sip.js' with { 'resolution-mode': 'import' };
 
-export const DEFAULT_CODEC_PREFERENCES: readonly string[] = ['opus', 'pcmu', 'pcma', 'g729'];
+export const DEFAULT_CODEC_PREFERENCES: readonly string[] = ['pcmu', 'opus'];
 
 const AUXILIARY_CODECS: readonly string[] = ['cn', 'telephone-event'];
 

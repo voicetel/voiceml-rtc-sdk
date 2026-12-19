@@ -209,12 +209,12 @@ describe('SipTransport construction and configuration', () => {
     first.disconnect();
     await flushMicrotasks();
 
-    device.updateOptions({ codecPreferences: ['pcmu', 'opus'] });
+    device.updateOptions({ codecPreferences: ['opus', 'pcmu'] });
     await device.connect({ params: { To: 'client:bob' } });
     await flushMicrotasks();
 
-    expect(registrar.sdhs[0].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 111 /m);
-    expect(registrar.sdhs[1].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 0 /m);
+    expect(registrar.sdhs[0].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 0 /m);
+    expect(registrar.sdhs[1].localDescriptions[0]).toMatch(/^m=audio \d+ RTP\/SAVPF 111 /m);
   });
 
   it('takes the updated Opus bitrate on the next call', async () => {
@@ -534,8 +534,8 @@ describe('SipTransport outgoing calls', () => {
     expect(authedInvite.requestUri).toBe(`sip:+18005550123@${DOMAIN}`);
     expect(JSON.parse(headerOf(authedInvite, 'x-voiceml-params')!)).toEqual(params);
 
-    // The SDP of the INVITE has Opus (with FEC), PCMU and PCMA first, and the others after them.
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
+    // The SDP of the INVITE has PCMU and Opus (with FEC) first, and the others after them.
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 106 105 13 126');
     expect(registrar.sdhs[0].localDescriptions[0]).toContain('useinbandfec=1');
 
     // Hang up locally -> sends BYE.
@@ -746,7 +746,7 @@ describe('SipTransport incoming calls and re-INVITE', () => {
 
     expect(call.status()).toBe('open');
     expect(acceptCount).toBe(1);
-    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49172 RTP/SAVPF 111 0 126');
+    expect(registrar.sdhs[0].localDescriptions[0]).toContain('m=audio 49172 RTP/SAVPF 0 111 126');
 
     registrar.sendRemoteBye('incoming');
     await flushMicrotasks();
