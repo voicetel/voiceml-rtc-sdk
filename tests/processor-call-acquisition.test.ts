@@ -394,3 +394,55 @@ describe('unsetInputDevice with a local processor', () => {
     expect(sent(0)).toBe('processed-1-c');
   });
 });
+
+describe('the call-time microphone and the other inputs', () => {
+  it('a fileInputStream is sent as it is: no microphone is opened and the processor is not used, as in \'s SDK', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const transport = new SipTransport({ domain: DOMAIN, transportConstructor: registrar.transportConstructor() });
+    const file = new Stream(new Track('file'));
+    const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), {
+      transport,
+      fileInputStream: file as unknown as MediaStream,
+    });
+    devices.push(device);
+    await ready(device);
+    const p = processor();
+    await add(device, p);
+
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+    await flush();
+
+    expect(requests).toHaveLength(0);
+    expect(p.given).toHaveLength(0);
+    expect(sent(0)).toBe('file-c');
+  });
+
+  it('a second call while the first holds it takes a clone, and it is released only when both have ended', async () => {
+    const { device, registrar } = makeRig({ allowIncomingWhileBusy: true });
+    await ready(device);
+    const p = processor();
+    await add(device, p);
+    const first = await outgoing(device);
+    await vi.waitFor(() => expect(first.status()).toBe('open'));
+    await device.register();
+    let second: Call | undefined;
+    device.on('incoming', (call) => (second = call));
+    registrar.sendIncomingInvite();
+    await vi.waitFor(() => expect(second).toBeDefined());
+    second!.accept();
+    await vi.waitFor(() => expect(second!.status()).toBe('open'));
+    await flush();
+
+    expect(requests).toHaveLength(1);
+    expect(sent(1)).toBe('processed-0-c');
+
+    await hangUp(first);
+    expect(isLive(p.given[0])).toBe(true);
+    expect(p.destroyed).toEqual([]);
+
+    await hangUp(second!);
+    expect(isLive(p.given[0])).toBe(false);
+    expect(p.destroyed).toEqual([p.made[0]]);
+  });
+});
