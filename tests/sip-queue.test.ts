@@ -18,7 +18,7 @@ import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
 const FUTURE_EXP = Math.floor(Date.now() / 1000) + 3600;
 const TOKEN = tokenExpiringAt(FUTURE_EXP, 'alice');
 const DOMAIN = 'client.vml.voice.tel';
-const SERVER = 'wss://edge.voiceml.voicetel.com:8089/ws';
+const SERVER = 'wss://edge.example.invalid:8089/ws';
 const CALL_SID = 'CA' + '2'.repeat(32);
 
 function makeRig(overrides: Partial<SipTransportOptions> = {}) {
