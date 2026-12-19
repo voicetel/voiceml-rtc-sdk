@@ -461,3 +461,137 @@ describe('SipTransportCall uncovered branches', () => {
     expect(() => outgoing.reject()).not.toThrow();
   });
 });
+
+describe('remote audio routing', () => {
+  interface Element {
+    paused: boolean;
+    srcObject: unknown;
+    play: () => Promise<void>;
+    pause: () => void;
+    setSinkId: (id: string) => Promise<void>;
+  }
+
+  /** A document whose created elements the test can read. */
+  function stubDocument() {
+    const elements: Element[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const el: Element = { paused: false, srcObject: null, play: async () => undefined, pause: () => undefined, setSinkId: async () => undefined };
+        elements.push(el);
+        return el;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    return elements;
+  }
+
+  const makeStream = (id: string): MediaStream => ({
+    getAudioTracks: () => [],
+    getTracks: () => [],
+    getVideoTracks: () => [],
+    getTrackById: () => null,
+    addTrack: () => undefined,
+    removeTrack: () => undefined,
+    onaddtrack: null,
+    onremovetrack: null,
+    id,
+    active: true,
+  }) as unknown as MediaStream;
+
+  async function openOutgoing(device: Device) {
+    const call = await device.connect({ params: { To: '+18005550123' } });
+    await waitForOpen(call);
+    return call;
+  }
+
+  it('does not let a stale processor result replace the raw stream after removal', async () => {
+    const { device, transport } = makeRig();
+    const elements = stubDocument();
+    const pending: Array<(stream: MediaStream) => void> = [];
+    transport.remoteStreamProcessor = () => new Promise((resolve) => pending.push(resolve));
+    const call = await openOutgoing(device);
+    await flushMicrotasks();
+    const element = elements[0];
+    const raw = element.srcObject;
+    expect(raw).not.toBeNull();
+    expect(pending).toHaveLength(1);
+
+    // The processor is removed: the raw stream is restored at once.
+    transport.remoteStreamProcessor = undefined;
+    await transport.rerouteRemote();
+    expect(element.srcObject).toBe(raw);
+
+    // The stale processed result arrives afterwards and must not take over.
+    pending[0](makeStream('stale'));
+    await flushMicrotasks();
+    expect(element.srcObject).toBe(raw);
+
+    call.disconnect();
+  });
+
+  it('keeps the replacement processor result when the replaced one resolves late', async () => {
+    const { device, transport } = makeRig();
+    const elements = stubDocument();
+    const replaced: Array<(stream: MediaStream) => void> = [];
+    transport.remoteStreamProcessor = () => new Promise((resolve) => replaced.push(resolve));
+    const call = await openOutgoing(device);
+    await flushMicrotasks();
+    expect(replaced).toHaveLength(1);
+
+    const current = makeStream('current');
+    transport.remoteStreamProcessor = () => Promise.resolve(current);
+    await transport.rerouteRemote();
+    expect(elements[0].srcObject).toBe(current);
+
+    replaced[0](makeStream('replaced'));
+    await flushMicrotasks();
+    expect(elements[0].srcObject).toBe(current);
+
+    call.disconnect();
+  });
+
+  it('does not play a processor result that arrives after the call ended', async () => {
+    const { device, transport } = makeRig();
+    const elements = stubDocument();
+    const pending: Array<(stream: MediaStream) => void> = [];
+    transport.remoteStreamProcessor = () => new Promise((resolve) => pending.push(resolve));
+    const call = await openOutgoing(device);
+    await flushMicrotasks();
+    expect(pending).toHaveLength(1);
+
+    call.disconnect();
+    await flushMicrotasks();
+    const afterEnd = elements[0].srcObject;
+    pending[0](makeStream('late'));
+    await flushMicrotasks();
+    expect(elements[0].srcObject).toBe(afterEnd);
+
+    call.disconnect();
+  });
+
+  it('keeps the extra outputs on the restored raw stream when a stale result arrives', async () => {
+    const { device, transport } = makeRig();
+    const elements = stubDocument();
+    const pending: Array<(stream: MediaStream) => void> = [];
+    transport.remoteStreamProcessor = () => new Promise((resolve) => pending.push(resolve));
+    const call = await openOutgoing(device);
+    await transport.useOutputs(['speaker', 'speaker2']);
+    await flushMicrotasks();
+    const raw = elements[0].srcObject;
+    expect(raw).not.toBeNull();
+    expect(elements[1].srcObject).not.toBeNull();
+
+    transport.remoteStreamProcessor = undefined;
+    await transport.rerouteRemote();
+    expect(elements[0].srcObject).toBe(raw);
+    expect(elements[1].srcObject).toBe(raw);
+
+    pending[0](makeStream('stale'));
+    await flushMicrotasks();
+    expect(elements[0].srcObject).toBe(raw);
+    expect(elements[1].srcObject).toBe(raw);
+
+    call.disconnect();
+  });
+});
