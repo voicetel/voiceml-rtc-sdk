@@ -8,6 +8,10 @@ import { settled } from './helpers/fake-transport.js';
 // is still running when its processor is removed, replaced or the helper is
 // destroyed must be torn down through the processor that made it, and never
 // recorded where no cleanup could reach it.
+//
+// The sinks here report a call in progress: a local processor added with
+// nothing chosen acquires the default microphone only then, as 's
+// `_restartInputStreams` does for the default input a call has open.
 
 const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): MediaDeviceInfo =>
   ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;
@@ -90,7 +94,8 @@ async function makeRig(devices: MediaDeviceInfo[] = [MIC, SPEAKER]): Promise<Rig
       heldInputs.push(await acquisition);
     },
     clearInput: async () => undefined,
-    busy: () => false,
+    // A call is up: see the note at the top.
+    busy: () => true,
     rerouteRemote: async () => undefined,
   };
   const helper = new AudioHelper(media as unknown as MediaDevices, sink);
@@ -393,7 +398,8 @@ describe('a local processor is not bypassed while the devices are unknown', () =
         heldInputs.push(await acquisition);
       },
       clearInput: async () => undefined,
-      busy: () => false,
+      // A call is up: see the note at the top.
+    busy: () => true,
     };
     const helper = new AudioHelper(media as unknown as MediaDevices, sink);
     const devicechange = (): void => listeners.forEach((listener) => listener());
@@ -636,7 +642,8 @@ describe('a lost microphone takes its processed stream with it', () => {
         heldInputs.push(await acquisition);
       },
       clearInput: async () => undefined,
-      busy: () => false,
+      // A call is up: see the note at the top.
+    busy: () => true,
     };
     const helper = new AudioHelper(media as unknown as MediaDevices, sink);
     await settled();
