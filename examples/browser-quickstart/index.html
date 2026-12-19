@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VoiceML RTC quickstart</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      #log { background: #f4f4f4; height: 14rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <h1>VoiceML RTC quickstart</h1>
+
+    <fieldset>
+      <legend>Device <strong id="device-state">not started</strong></legend>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+      <button id="signout" disabled>Sign out</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Call <strong id="call-state">none</strong></legend>
+      <label>To <input id="to" placeholder="+12025550123 or client:bob" /></label>
+      <button id="call" disabled>Call</button>
+
+      <div id="incoming" hidden>
+        Incoming call from <strong id="from"></strong>
+        <button id="accept">Accept</button>
+        <button id="reject">Reject</button>
+      </div>
+
+      <div id="in-call" hidden>
+        <button id="mute">Mute</button>
+        <button id="hangup">Hang up</button>
+        <div>
+          Keypad:
+          <button data-digit="1">1</button><button data-digit="2">2</button><button data-digit="3">3</button>
+          <button data-digit="4">4</button><button data-digit="5">5</button><button data-digit="6">6</button>
+          <button data-digit="7">7</button><button data-digit="8">8</button><button data-digit="9">9</button>
+          <button data-digit="*">*</button><button data-digit="0">0</button><button data-digit="#">#</button>
+        </div>
+      </div>
+    </fieldset>
+
+    <pre id="log"></pre>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
