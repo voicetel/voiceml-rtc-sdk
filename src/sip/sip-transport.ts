@@ -549,6 +549,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * browser has no media devices.
    */
   remoteStreamProcessor?: ((stream: MediaStream) => Promise<MediaStream>) | undefined;
+  /**
+   * The audio helper's call-time capture, set by the Device once its audio
+   * helper exists: called as a call is about to open its microphone with no
+   * stream held, so a local processor can open the default microphone
+   * through itself first, as 's calls do. What it starts is the
+   * pending input change the call's capture waits for.
+   */
+  localInputOpener?: (() => void) | undefined;
   /** Why this transport closed the socket itself. */
   private socketFault: Error | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1877,6 +1885,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const call = [...this.calls].find((each) => each.ownsSession(session));
     if (!call) {
       return Promise.reject(new Error('The call that owns this media session is gone.'));
+    }
+    if (!this.selectedInput) {
+      try {
+        this.localInputOpener?.();
+      } catch (error) {
+        this.log.warn(`The microphone could not be opened through the audio processor: ${asVoiceMLError(error).message}`);
+      }
     }
     return call.acquireInitialMedia(constraints, handler, () => this.selectedInput);
   }
