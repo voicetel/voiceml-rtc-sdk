@@ -311,7 +311,7 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
    * minted at its answer: what Call's connectToken carries. An extension
    * 's media contract does not have (its chunderw protocol carried the
    * token in the answer frame itself; ours rides the X-VoiceML-Reconnect
-   * reply header, #160).
+   * reply header).
    */
   readonly reconnectToken?: string | undefined;
 

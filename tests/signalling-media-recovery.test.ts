@@ -77,7 +77,7 @@ describe('signalling recovery with plain disconnected ICE', () => {
     const { call, ice, events, drop, restore } = await makeRig();
     ice.setIceConnectionState('disconnected');
     expect(events).toEqual(disconnectWarning());
-    // #120: without low-bytes evidence this alone is not a reconnection.
+    // Without low-bytes evidence this alone is not a reconnection.
     expect(call.status()).toBe('open');
 
     await drop();
@@ -109,7 +109,7 @@ describe('signalling recovery with plain disconnected ICE', () => {
     ice.setIceConnectionState('disconnected');
     await drop();
 
-    // #131: media recovery also cancels this deadline, but cannot complete
+    // Media recovery also cancels this deadline, but cannot complete
     // the public recovery while the signalling socket is still down.
     ice.setIceGatheringState('gathering');
     ice.setIceConnectionState('connected');
