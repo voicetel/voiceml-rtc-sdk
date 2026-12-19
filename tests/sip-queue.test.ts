@@ -3,6 +3,7 @@ import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
+import type { TransportCall } from '../src/transport.js';
 import { FakeRegistrar } from './helpers/fake-registrar.js';
 import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
 
@@ -39,6 +40,12 @@ function makeRig(overrides: Partial<SipTransportOptions> = {}) {
 }
 
 const activeDevices: Device[] = [];
+
+// The transport call behind a public Call, whose queued sends' promises are
+// what these tests watch: the public surface drops them silently.
+const transportCallOf = (call: Call): TransportCall => (call as unknown as { media: TransportCall }).media;
+
+const SETTLED = 'The call ended before what was queued while it rang could be sent.';
 
 afterEach(() => {
   while (activeDevices.length > 0) {
@@ -122,5 +129,67 @@ describe('digits and messages that arrive while a call rings', () => {
     expect(registrar.sdhs[0].dtmfSent).toHaveLength(0);
     expect(registrar.received.some((m) => !m.isResponse && m.method === 'MESSAGE')).toBe(false);
     expect(sentEvents).toHaveLength(0);
+  });
+
+  it('rejects the queued sends when a ringing outgoing call is disconnected here', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = { mode: 'ring-only', callSid: CALL_SID };
+    const call = await ringingCall(device);
+    const media = transportCallOf(call);
+
+    const digits = media.sendDigits('1');
+    const message = media.sendMessage({ content: 'confirm', messageType: 'user-defined-message' });
+    await flushMicrotasks();
+    expect(registrar.sdhs[0].dtmfSent).toHaveLength(0);
+
+    call.disconnect();
+    await expect(digits).rejects.toThrow(SETTLED);
+    await expect(message).rejects.toThrow(SETTLED);
+    expect(registrar.sdhs[0].dtmfSent).toHaveLength(0);
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'MESSAGE')).toBe(false);
+  });
+
+  it('rejects the queued sends when a ringing incoming call is rejected here', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    let incoming: Call | undefined;
+    device.on('incoming', (c) => {
+      incoming = c;
+    });
+    registrar.sendIncomingInvite({ from: '+12125550123', to: 'alice' });
+    await flushMicrotasks();
+    expect(incoming).toBeDefined();
+
+    const media = transportCallOf(incoming!);
+    const digits = media.sendDigits('1');
+    const message = media.sendMessage({ content: 'confirm', messageType: 'user-defined-message' });
+    await flushMicrotasks();
+
+    incoming!.reject();
+    await expect(digits).rejects.toThrow(SETTLED);
+    await expect(message).rejects.toThrow(SETTLED);
+    expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(false);
+  });
+
+  it('rejects the queued sends when a ringing incoming call is ignored', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+
+    let incoming: Call | undefined;
+    device.on('incoming', (c) => {
+      incoming = c;
+    });
+    registrar.sendIncomingInvite({ from: '+12125550123', to: 'alice' });
+    await flushMicrotasks();
+    expect(incoming).toBeDefined();
+
+    const media = transportCallOf(incoming!);
+    const digits = media.sendDigits('1');
+    await flushMicrotasks();
+
+    incoming!.ignore();
+    await expect(digits).rejects.toThrow(SETTLED);
+    expect(registrar.received.some((m) => !m.isResponse && (m.method === 'INFO' || m.method === 'MESSAGE'))).toBe(false);
   });
 });
