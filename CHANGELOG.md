@@ -8,6 +8,8 @@ The type declarations are compatible with 0.3.0, but seven behaviours an applica
 
 ### Changed
 
+- The package is published to npm as `@voicetel.com/voiceml-rtc`, in the same scope as the VoiceML Node SDK, `@voicetel.com/voiceml`; it was `@voicetel/voiceml-rtc-sdk`, installed from GitHub. `Device.packageName` reports the new name. The repository stays at `github.com/voicetel/voiceml-rtc-sdk`.
+- The licence is the MIT License with the Commons Clause restriction, the same as the other VoiceML SDKs, where it was the plain MIT License. `package.json` declares it as `SEE LICENSE IN LICENSE`.
 - **`messageSent` carries exactly what was given to `call.sendMessage()`**, as in 's SDK 2.19: `{ content, contentType, messageType, voiceEventSid }` and nothing else. **A `contentType` that was left out is `undefined` in the event**, where it was `application/json`; that default is now applied on the wire alone, in the body of the SIP `MESSAGE`. The 0.2.0 note that `contentType` "defaults to `application/json`" holds for the message sent, no longer for the event.
 - **`call.sendMessage()` no longer checks `contentType`**, as 's does not: a malformed or non-JSON media type is sent and returns a SID, where it threw. The type travels inside the JSON body of the SIP `MESSAGE`, never in a header.
 - **A `PreflightTest` listener that throws stops the listeners after it, and its exception propagates**, as 's does: out of `stop()` when `stop()` ended the test, and as an uncaught exception where the network or a timer ended it. Before, the other listeners still ran and the exception was reported apart. The test's status, timers and fake microphone are settled before the event, and the echo timer is armed before `connected`.
@@ -51,6 +53,7 @@ The type declarations are compatible with 0.3.0, but seven behaviours an applica
 
 ### Moving from 0.3.0
 
+- Install `@voicetel.com/voiceml-rtc` from npm and change the imports from `@voicetel/voiceml-rtc-sdk` to it. The API is the same under either name.
 - Code that reads `contentType` from `messageSent` has to treat `undefined` as `application/json`.
 - Code that relied on `sendMessage()` throwing for a bad `contentType` has to check the type itself.
 - A `PreflightTest` listener should not throw: an exception now stops the listeners after it and comes out of `stop()`, or is uncaught.

@@ -1,7 +1,7 @@
 {
-  "name": "@voicetel/voiceml-rtc-sdk",
+  "name": "@voicetel.com/voiceml-rtc",
   "version": "0.4.0",
-  "description": "VoiceML RTC SDK: browser and app voice calling over WebRTC on the VoiceML platform",
+  "description": "Official VoiceML RTC SDK for browsers and apps:  Voice SDK-compatible WebRTC calling on the VoiceML platform from VoiceTel",
   "type": "module",
   "main": "./dist/cjs/index.cjs",
   "module": "./dist/esm/index.js",
@@ -74,21 +74,26 @@
   "keywords": [
     "voiceml",
     "voicetel",
+    "compatible",
     "webrtc",
     "rtc",
     "sip",
     "voice",
+    "telephony",
     "softphone",
-    "compatible"
+    "browser"
   ],
   "author": "VoiceTel <support@voicetel.com>",
-  "license": "MIT",
-  "homepage": "https://voiceml.voicetel.com",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/voicetel/voiceml-rtc-sdk#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/voicetel/voiceml-rtc-sdk"
+    "url": "git+https://github.com/voicetel/voiceml-rtc-sdk.git"
   },
   "bugs": {
     "url": "https://github.com/voicetel/voiceml-rtc-sdk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -1405,7 +1405,7 @@ describe('the statics', () => {
   });
 
   it('give the package name and the version', () => {
-    expect(Device.packageName).toBe('@voicetel/voiceml-rtc-sdk');
+    expect(Device.packageName).toBe('@voicetel.com/voiceml-rtc');
     expect(Device.version).toBe(VERSION);
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/);
   });
