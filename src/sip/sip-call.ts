@@ -1482,6 +1482,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   reject(options?: RejectOptions): void {
+    // What was queued while the call rang is never sent: the refusal ends
+    // the call without emitClosed, so its waiters settle here instead.
+    this.settlePending();
     this.rejectStatus = options?.statusCode ?? 600;
     this.locallyEnded = true;
     this.cleanupMediaHandlers();
@@ -1494,6 +1497,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   ignore(): void {
+    // What was queued while the call rang is never sent: the call ends here
+    // without a final response and without emitClosed, so its waiters settle
+    // here instead.
+    this.settlePending();
     this.locallyEnded = true;
     this.ignored = true;
     this.cleanupMediaHandlers();
@@ -1504,6 +1511,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   disconnect(): void {
+    // What was queued while the call rang is never sent: a call ended here
+    // skips emitClosed, so its waiters settle here instead.
+    this.settlePending();
     this.locallyEnded = true;
     // A call ended here has nothing left to wait for and nothing to recover:
     // its answer deadlines and its glare recovery must not fire later. A
