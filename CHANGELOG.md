@@ -4,7 +4,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-The type declarations are compatible with 0.3.0, but four behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
+The type declarations are compatible with 0.3.0, but five behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
 
 ### Changed
 
@@ -12,6 +12,7 @@ The type declarations are compatible with 0.3.0, but four behaviours an applicat
 - **`call.sendMessage()` no longer checks `contentType`**, as 's does not: a malformed or non-JSON media type is sent and returns a SID, where it threw. The type travels inside the JSON body of the SIP `MESSAGE`, never in a header.
 - **A `PreflightTest` listener that throws stops the listeners after it, and its exception propagates**, as 's does: out of `stop()` when `stop()` ended the test, and as an uncaught exception where the network or a timer ended it. Before, the other listeners still ran and the exception was reported apart. The test's status, timers and fake microphone are settled before the event, and the echo timer is armed before `connected`.
 - **`device.updateOptions({ fileInputStream })` takes effect.** It was accepted and ignored. The calls in progress change over to clones of the new stream, all of them or none, and later calls start from it; `device.audio` is not told of it, as in 's SDK. **It throws `NotSupportedError` for a transport without `useInputStream`, and `InvalidArgumentError` for a value that is not a stream**, both before any option changes. A call that cannot change over leaves the input as it was, and the device raises `error` — 53405 `MediaConnectionFailed` unless the failure has a code of its own.
+- **A local audio processor opens the microphone when 's does.** `device.audio.addProcessor()` with nothing chosen and no call acquires nothing, and `unsetInputDevice()` releases the chosen microphone without opening the default one again, with a processor set or not. The next call opens the default microphone through the processor, so a processor added before `connect()` or `accept()` still processes the call, and that microphone is released, and its processed stream destroyed, once the device has no call left. Added during a call with nothing chosen, a processor acquires the default microphone, which becomes the selection, as before and as in 's SDK. The microphone permission prompt now comes with the first call instead of with `addProcessor()`. The difference `docs/-differences.md` kept as number 12 ("A local processor acquires the default microphone") is removed, and the one after it is now 12.
 - The  reference for the parity suites is `the reference SDK` 2.19.2. Its token-expiry timer fix resolves the difference the list in `docs/-differences.md` kept as number 10 ("Only the token in use gives `tokenWillExpire`"): both SDKs now raise the notice for the token in use alone, so the difference was removed from the list.
 
 ### Fixed
@@ -44,6 +45,7 @@ The type declarations are compatible with 0.3.0, but four behaviours an applicat
 - Code that relied on `sendMessage()` throwing for a bad `contentType` has to check the type itself.
 - A `PreflightTest` listener should not throw: an exception now stops the listeners after it and comes out of `stop()`, or is uncaught.
 - Code that passed `fileInputStream` to `updateOptions()` and expected nothing to happen now changes the input of the calls in progress. With a custom `Transport` that has no `useInputStream`, the call throws `NotSupportedError`.
+- Code that added a local processor to prompt for the microphone, or to keep it open between calls, has to call `setInputDevice()` for that: `addProcessor()` and `unsetInputDevice()` no longer open it.
 
 ## [0.3.0] - 2026-12-18
 
