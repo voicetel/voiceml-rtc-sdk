@@ -391,6 +391,8 @@ export interface RegistrarScript {
   staleRegister?: boolean | undefined;
   /** If set, reject authenticated REGISTER with this status/reason/X-Twilio-Error. */
   registerReject?: { status: number; reason: string; errorCode?: number } | undefined;
+  /** If set, the expiry the accepted REGISTER grants, whatever the request asked for. */
+  registerExpires?: string | undefined;
   /** Outgoing INVITE behaviour after auth succeeds. */
   inviteBehavior:
     | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string; endpointEvents?: string }
@@ -802,9 +804,15 @@ export class FakeRegistrar {
         return;
       }
 
-      const expires = headerOf(msg, 'expires') ?? '600';
+      const granted = this.script.registerExpires;
+      const expires = granted ?? headerOf(msg, 'expires') ?? '600';
       const contact = headerOf(msg, 'contact') ?? `<${this.lastContact}>`;
-      const contactHeader = contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
+      // A registrar that grants less than the REGISTER asked for rewrites
+      // the expires parameter of the contact; one that grants what was asked
+      // keeps the request's own.
+      const contactHeader = granted
+        ? contact.replace(/;expires=\d+/i, `;expires=${granted}`)
+        : contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
       this.bind(headerOf(msg, 'to') ?? '', contactHeader);
       this.reply(msg, 200, 'OK', [`Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
     };
