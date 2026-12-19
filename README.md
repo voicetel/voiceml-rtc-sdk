@@ -186,7 +186,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google and Cloudflare STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
-| `codecPreferences` | `['opus', 'pcmu', 'pcma', 'g729']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. G.729 is listed where WebRTC offers it, never injected |
+| `codecPreferences` | `['pcmu', 'opus']` | Audio codecs this device lists first in its SDP, in order — 's default. The others the browser has follow. The answering side selects the codec. `['opus', 'pcmu']` puts Opus, with its in-band error correction, first |
 | `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |
 | `maxAverageBitrate` | none | The average bitrate of Opus to ask the other side for at most, in bits a second: `6000` to `510000`, and any other value is ignored |
 | `dscp` | `true` | Marks the audio of calls as high priority on the network, 's option of the same name: the DSCP marking of the media packets, in the browsers that do it. `updateOptions({ dscp })` changes it for the calls from now on |
@@ -340,7 +340,7 @@ These are the differences a migration is most likely to meet. **[Differences fro
 | `updateOptions({ fileInputStream })` gives the stream to later calls only | It changes the calls in progress over to it as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. As with 's, `device.audio` is not told of the stream |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
-| `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, default Opus, PCMU, PCMA, G.729 |
+| `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, the same default; `['opus', 'pcmu']` puts Opus first, with its in-band error correction |
 | A hangup made while the signalling connection is lost is not sent | It is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends |
 | Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
 
@@ -377,11 +377,12 @@ The ringtone is played on `device.audio.ringtoneDevices` and the others on `spea
 
 ### Codecs
 
-VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.2 does, set
-`codecPreferences`:
+The default codec order is 's: PCMU first, then Opus, with the others
+the browser has following in its own order. To put Opus first — with its
+in-band error correction — set `codecPreferences`:
 
 ```ts
-const device = new Device(token, { codecPreferences: ['pcmu', 'opus'] });
+const device = new Device(token, { codecPreferences: ['opus', 'pcmu'] });
 ```
 
 Both `codecPreferences` and `maxAverageBitrate` are also options of the
