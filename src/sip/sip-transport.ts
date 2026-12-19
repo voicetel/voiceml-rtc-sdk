@@ -1202,14 +1202,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         return call;
       }
       // The Device has no Call to report yet. End the transport call silently
-      // and give the promise the same failure instead of scheduling events.
+      // and give the promise the same failure instead of scheduling events. A
+      // raw error the call did not map itself keeps the signalling failure
+      // connect() has always rejected with.
       this.calls.delete(call);
       call.release();
       queueMicrotask(() => {
         this.useWaitingToken();
         this.onPushRegistrationChange();
       });
-      throw failure;
+      throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
     }
   }
 
