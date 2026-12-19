@@ -5,7 +5,7 @@
 // and is covered with the tests of input ownership.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Device } from '../src/device';
+import { Device, type UpdateDeviceOptions } from '../src/device';
 import { FakeTransport, tokenExpiringAt } from './helpers/fake-transport';
 
 const devices: Device[] = [];
@@ -57,5 +57,112 @@ describe('the Device option fileInputStream', () => {
 
   it('leaves alone a transport that cannot hold an input', () => {
     expect(() => devices.push(new Device(token(), { transport: new FakeTransport(), fileInputStream: {} as MediaStream }))).not.toThrow();
+  });
+});
+
+describe('updateOptions({ fileInputStream })', () => {
+  it('hands the new stream to the transport at once, with no constraint', async () => {
+    const first = {} as MediaStream;
+    const second = {} as MediaStream;
+    const { transport, held, constraints } = holding();
+    const device = new Device(token(), { transport, fileInputStream: first });
+    devices.push(device);
+    await settled();
+
+    device.updateOptions({ fileInputStream: second });
+    await settled();
+
+    expect(held).toEqual([first, second]);
+    expect(constraints).toEqual([{}, {}]);
+  });
+
+  it('gives a device created without one its first stream', async () => {
+    const stream = {} as MediaStream;
+    const { transport, held } = holding();
+    const device = new Device(token(), { transport });
+    devices.push(device);
+
+    device.updateOptions({ fileInputStream: stream });
+    await settled();
+
+    expect(held).toEqual([stream]);
+  });
+
+  it('asks nothing of the transport when the option is left out', async () => {
+    const { transport, held } = holding();
+    const device = new Device(token(), { transport });
+    devices.push(device);
+
+    device.updateOptions({ logLevel: 'silent' });
+    // A plain JavaScript caller may spell an omitted option out.
+    device.updateOptions({ fileInputStream: undefined } as unknown as UpdateDeviceOptions);
+    await settled();
+
+    expect(held).toEqual([]);
+  });
+
+  it('throws NotSupportedError for a transport that cannot hold an input, and changes nothing', () => {
+    const transport = new FakeTransport();
+    const update = vi.fn();
+    Object.assign(transport, { updateOptions: update });
+    const device = new Device(token(), { transport });
+    devices.push(device);
+
+    expect(() => device.updateOptions({ fileInputStream: {} as MediaStream, dscp: false }))
+      .toThrow(expect.objectContaining({ name: 'NotSupportedError' }));
+    // The update is all or nothing: the other options were not passed on.
+    expect(update).not.toHaveBeenCalled();
+    device.updateOptions({ dscp: false });
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it('throws InvalidArgumentError for a value that is not a stream', () => {
+    const { transport, held } = holding();
+    const device = new Device(token(), { transport });
+    devices.push(device);
+
+    expect(() => device.updateOptions({ fileInputStream: null as unknown as MediaStream }))
+      .toThrow(expect.objectContaining({ name: 'InvalidArgumentError' }));
+    expect(() => device.updateOptions({ fileInputStream: 'tone' as unknown as MediaStream }))
+      .toThrow(expect.objectContaining({ name: 'InvalidArgumentError' }));
+    expect(held).toEqual([]);
+  });
+
+  it('raises a failure to change over as the device error', async () => {
+    const transport = new FakeTransport();
+    Object.assign(transport, {
+      useInputStream: vi.fn(async () => {
+        throw new Error('the call could not change over');
+      }),
+    });
+    const device = new Device(token(), { transport });
+    devices.push(device);
+    const errors: unknown[] = [];
+    device.on('error', (error) => errors.push(error));
+
+    device.updateOptions({ fileInputStream: {} as MediaStream });
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+
+    expect(errors[0]).toMatchObject({ code: 53405 });
+  });
+
+  it('raises nothing for a failure that settles after destroy', async () => {
+    let fail = (_error: unknown): void => undefined;
+    const transport = new FakeTransport();
+    Object.assign(transport, {
+      useInputStream: vi.fn(() => new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      })),
+    });
+    const device = new Device(token(), { transport });
+    const errors: unknown[] = [];
+    device.on('error', (error) => errors.push(error));
+
+    device.updateOptions({ fileInputStream: {} as MediaStream });
+    device.destroy();
+    fail(new Error('too late'));
+    await settled();
+
+    expect(errors).toEqual([]);
   });
 });
