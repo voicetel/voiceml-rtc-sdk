@@ -1,4 +1,4 @@
-// The devices a kind of audio is played on: the collection 's
+// The devices a kind of audio is played on: the collection
 // `speakerDevices` and `ringtoneDevices` are, member for member — `get()`,
 // `set()`, `delete()` and `test()`, with the same failures and the same
 // fallbacks. What a change of the set does is the helper's to decide: it is
@@ -24,8 +24,8 @@ export class OutputDeviceCollection {
 
   /**
    * Takes a device out. When none is left, the default device or the first
-   * one there is takes the place of the one taken out, as in 's
-   * collection. Says whether the device was in use. Nothing can await a
+   * one there is takes the place of the one taken out. Says whether the
+   * device was in use. Nothing can await a
    * synchronous method: the change is made fire-and-forget, and a failure
    * is only warned about.
    */
@@ -76,7 +76,7 @@ export class OutputDeviceCollection {
   }
 
   /**
-   * The devices in use. The set itself, as  gives it: a later change
+   * The devices in use. The set itself: a later change
    * is visible through the set already handed out.
    */
   get(): Set<MediaDeviceInfo> {
@@ -86,7 +86,7 @@ export class OutputDeviceCollection {
   /**
    * Replaces the devices in use. The change is made first and the new set
    * takes effect only once it succeeds: when it fails, the set in force
-   * stays, as in 's collection. Rejects when the browser gives no
+   * stays. Rejects when the browser gives no
    * choice of speaker, when no device is given, and when there is no such
    * device.
    */
@@ -126,8 +126,8 @@ export class OutputDeviceCollection {
 
   /**
    * Plays a tone on every device in use, to tell them apart. With no URL of
-   * its own it plays a tone built here: 's SDK plays a file from its
-   * CDN, and testing a speaker needs no network.
+   * its own it plays a tone built here, and testing a speaker needs no
+   * network.
    */
   test(soundUrl: string = testTone()): Promise<void> {
     if (!this.isSupported) {
@@ -140,8 +140,8 @@ export class OutputDeviceCollection {
     return Promise.all(
       [...this.active.values()].map((device) =>
         // Chrome M72 needs the element to have started loading before a
-        // sink is chosen for it (chromium issue 930876), as 's SDK
-        // found: the sink is set once the media can play. A URL that never
+        // sink is chosen for it (chromium issue 930876): the sink is set
+        // once the media can play. A URL that never
         // becomes playable — a dead application-given one — fails the test
         // instead of hanging it: the load error rejects, and the built-in
         // tone cannot produce one.

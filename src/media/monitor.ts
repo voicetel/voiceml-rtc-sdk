@@ -2,9 +2,9 @@
 // and a warning when a measure crosses its threshold.
 //
 // The measures, the thresholds and the moments they are raised and cleared
-// at are those of 's Voice SDK 2.19. The warning names are 's
+// at are the platform's contract. The warning names are the
 // public ones: bare — `high-rtt`, `low-mos`, `constant-audio-input-level`
-// and the rest — as its Call._reemitWarning builds them. The group prefix
+// and the rest. The group prefix
 // (`network-quality-` or `audio-level-`) names only the Insights event
 // group, never the raised event.
 
@@ -20,7 +20,7 @@ export interface MediaMonitorEvents {
   warning: (name: string, data: WarningData) => void;
   warningCleared: (name: string, data: WarningData) => void;
   /**
-   * A constant output level, for the publisher alone: 's Call
+   * A constant output level, for the publisher alone: the Call
    * publishes it at INFO and never raises it as a Call event.
    */
   constantOutput: (name: string, data: WarningData) => void;
@@ -40,7 +40,7 @@ export interface MediaMonitorSource {
 const SAMPLE_INTERVAL_MS = 1_000;
 const VOLUME_INTERVAL_MS = 50;
 // The first seconds of a call are uneven, and say nothing about the rest.
-//  counts them from the making of the Call, not from when its media
+// They count from the making of the Call, not from when its media
 // opens: a call that rings for a long time has its warnings ready at the
 // answer. The monitor is made with the call, so its making is the Call's.
 const WARNINGS_AFTER_MS = 5_000;
@@ -82,8 +82,8 @@ const RULES: readonly Rule[] = [
   { measure: 'rtt', threshold: { name: 'max', value: 400 }, ...usual },
 ];
 
-// 's public warning names, built the way its Call._reemitWarning
-// builds them: a group for the measure (`network-quality-` unless it is an
+// The public warning names, built the documented way: a group for the
+// measure (`network-quality-` unless it is an
 // audio level), a prefix from the kind of threshold, and the name of the
 // measure. A measure with two thresholds gets a name of its own for each.
 const WARNING_NAMES: Readonly<Record<string, string>> = {
@@ -108,8 +108,8 @@ const WARNING_PREFIXES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The group and name of a warning, as 's Call._reemitWarning builds
- * them: the Insights group (`network-quality` unless the measure is an audio
+ * The group and name of a warning, built the documented way: the Insights
+ * group (`network-quality` unless the measure is an audio
  * level) and the public name (`high-rtt`), with a measure that has two
  * thresholds named separately. The group names only the published event.
  */
@@ -164,7 +164,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
 
   /**
    * Measures the volumes of these streams from now on, before the samples
-   * start.  begins polling when the remote media arrives, which for a
+   * start. Polling begins when the remote media arrives, which for a
    * call that is still ringing is its early media.
    */
   startVolumes(local: MediaStream | undefined, remote: MediaStream | undefined): void {
@@ -192,8 +192,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
 
   /**
    * Whether a warning is raised right now and not cleared yet. The name is
-   * the public one, as `warning` carries it. 's Call asks its monitor
-   * the same question (`hasActiveWarning`) to tell a disconnected ICE
+   * the public one, as `warning` carries it. The Call asks its monitor
+   * the same question to tell a disconnected ICE
    * connectivity that has lost its media from one that has not.
    */
   hasActiveWarning(name: string): boolean {
@@ -283,8 +283,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       Math.max(0, stats[total] - (last?.totals[total] ?? 0));
     const percentLost = (lost: number, received: number): number =>
       lost + received > 0 ? (lost / (lost + received)) * 100 : 0;
-    // The fraction of everything the call has received so far, as 
-    // reports it: 100 while nothing has arrived at all.
+    // The fraction of everything the call has received so far, as the
+    // samples report it: 100 while nothing has arrived at all.
     const totalPercentLost = (lost: number, received: number): number =>
       lost + received > 0 ? (lost / (lost + received)) * 100 : 100;
 
@@ -358,8 +358,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
   }
 
   // The output level is measured into the samples, but a constant one is
-  // not warned about publicly:  keeps its constant output level to its
-  // own logs (it publishes the event and never raises it).
+  // not warned about publicly: the constant output level is kept to the
+  // SDK's own logs (it publishes the event and never raises it).
   private checkConstantLevels(): void {
     if (this.source?.isMuted?.()) {
       // What was heard before does not count towards what follows.
@@ -367,7 +367,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     } else {
       this.checkConstantLevel(this.inputSeconds, false);
     }
-    // The output side is for the publisher alone: 's Call publishes
+    // The output side is for the publisher alone: the Call publishes
     // its constant output level and never raises it as a Call event.
     this.checkConstantLevel(this.outputSeconds, true);
   }
