@@ -2,6 +2,12 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Browser bundles with sip.js inside, for a `<script>` tag or a CDN: `dist/browser/voiceml-rtc.min.js` (an IIFE that sets the global `VoiceML`) and `dist/browser/voiceml-rtc.esm.min.js` (an ES module, also the `./browser` export), each with a source map and the licence notices of the SDK and of sip.js. The `unpkg` and `jsdelivr` fields name the IIFE. The package entry is unchanged and still takes `sip.js` as a peer dependency. See [docs/browser-bundle.md](docs/browser-bundle.md).
+
 ## [0.4.0] - 2026-12-19
 
 The type declarations are compatible with 0.3.0, but seven behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
