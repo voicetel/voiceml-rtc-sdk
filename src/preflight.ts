@@ -1,8 +1,8 @@
-// The preflight test: what 's Device.runPreflight() is. The test call
-// is a normal outgoing call to the token's application - the application's
-// TwiML governs its course, and nothing on the wire marks it. A call the
-// application declines does not fail the test: the test
-// completes with an empty report, as 's does.
+// The preflight test: what Device.runPreflight() runs. The test call is a
+// normal outgoing call to the token's application - the application's TwiML
+// governs its course, and nothing on the wire marks it. A call the
+// application declines does not fail the test: the test completes with an
+// empty report.
 
 import { harvestIceStats } from './media/stats.js';
 import type { HarvestedIceStats, PreflightIceCandidate } from './media/stats.js';
@@ -17,14 +17,14 @@ import type { Call } from './call.js';
 import type { LogLevel } from './logger.js';
 import type { CallSample, WarningData } from './types.js';
 
-/** How long a test with a fake microphone runs before it ends itself, as 's does. */
+/** How long a test with a fake microphone runs before it ends itself. */
 const ECHO_TEST_DURATION_MS = 20_000;
 
 /**
- * What a fake microphone plays: a tone of the SDK's own, keyed so that a noise
- * suppressor does not take it for background noise. 's is a file from
- * its CDN; this one is made here, so nothing is fetched and no other server
- * hears of the test.
+ * What a fake microphone plays: a tone of the SDK's own, keyed so that a
+ * noise suppressor does not take it for background noise. It is made here
+ * rather than fetched from a CDN, so nothing is fetched and no other
+ * server hears of the test.
  */
 const FAKE_MIC_TONES: readonly Tone[] = [
   { frequencies: [350, 440], seconds: 0.25 },
@@ -87,16 +87,16 @@ function makeFakeMic(): FakeMic {
 }
 
 /**
- * What a preflight test is started with. 's option names, and the
- * additions VoiceML needs: `deviceOptions` carries what the Device the test
- * drives is created with, and `deviceFactory` builds that Device - a test
- * gives a fake, as 's option of the same name is.
+ * What a preflight test is started with: the option names, and the
+ * additions VoiceML needs. `deviceOptions` carries what the Device the
+ * test drives is created with, and `deviceFactory` builds that Device - a
+ * test gives a fake.
  */
 export interface PreflightTestOptions {
   /** The preferred audio codecs, most wanted first. The default is Opus first, as the SDK's is. */
   codecPreferences?: readonly string[];
   /**
-   * 's edge names have no VoiceML meaning - the platform's DNS answers
+   * The edge names have no VoiceML meaning - the platform's DNS answers
    * with the nearest node - so the value is accepted and not used.
    */
   edge?: string;
@@ -122,7 +122,7 @@ export interface PreflightTestOptions {
   deviceFactory?: (token: string, options: DeviceOptions) => Device;
 }
 
-/** The quality of a test call, as  reports it: of the mean opinion score. */
+/** The quality of a test call, of the mean opinion score. */
 export const PreflightCallQuality = {
   Excellent: 'excellent',
   Great: 'great',
@@ -155,7 +155,7 @@ export interface PreflightNetworkTiming {
   peerConnection?: PreflightTiming;
 }
 
-/** A warning of the test call, as 's report has it. */
+/** A warning of the test call. */
 export interface PreflightWarning {
   name: string;
   description: string;
@@ -170,13 +170,13 @@ export interface PreflightSpan {
   min: number;
 }
 
-/** The whole report of a completed test, as 's is, of what was measured. */
+/** The whole report of a completed test, of what was measured. */
 export interface PreflightReport {
   /** The call's Sid, when it was answered. */
   callSid: string | undefined;
   /** The call quality, of the mean opinion score. Absent without one. */
   callQuality?: PreflightCallQuality;
-  /** The ICE candidates the browser reported, with 's field spellings. */
+  /** The ICE candidates the browser reported, with the usual field spellings. */
   iceCandidateStats: PreflightIceCandidate[];
   /** Whether a candidate of the selected pair is a relay. Absent when no pair was selected. */
   isTurnRequired?: boolean;
@@ -186,7 +186,7 @@ export interface PreflightReport {
   samples: PreflightSample[];
   /** The selected pair, when the browser had chosen one. */
   selectedIceCandidatePairStats?: NonNullable<HarvestedIceStats['selectedIceCandidatePairStats']>;
-  /** The edge  reports. VoiceML has none: the platform's DNS chose the node. */
+  /** The edge a report names. VoiceML has none: the platform's DNS chose the node. */
   edge?: string;
   /** The `edge` the test was given, which is not used. */
   selectedEdge?: string;
@@ -229,16 +229,16 @@ export type PreflightTestStatus = (typeof PreflightTestStatus)[keyof typeof Pref
  * measures it. Returned by Device.runPreflight() at once, in `connecting`
  * state; it ends itself in `completed` or `failed`.
  *
- * Its listeners are an application's, as those of 's test are: what one
+ * Its listeners are an application's, as those of the test are: what one
  * throws stops the listeners after it and reaches whoever raised the event.
  * That is the caller of stop() when stop() ends the test. Where the network
  * or a timer ends it, nobody waits on it, and the exception is reported as
- * one that nothing caught, as 's `completed` is from its timer. The
- * test has finished its own change before it raises an event: its status, its
- * timers and the fake microphone are settled whatever a listener throws.
+ * one that nothing caught, as `completed` is from its timer. The test has
+ * finished its own change before it raises an event: its status, its timers
+ * and the fake microphone are settled whatever a listener throws.
  */
 export class PreflightTest extends PublicEmitter<PreflightEvents> {
-  /** The names of the events, as 's reference has them. */
+  /** The names of the events. */
   static readonly Events = {
     Connected: 'connected',
     Completed: 'completed',
@@ -297,8 +297,8 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
 
   /** The Sid of the test call, once it was answered. */
   get callSid(): string | undefined {
-    // 's SDK learns it with the answer. Ours has it earlier, and gives
-    // it then, so that a call that was declined has none in either.
+    // It is learned with the answer, and given as soon as it is; a call
+    // that was declined has none either way.
     return this.connectedOnce ? this.call?.parameters.CallSid : undefined;
   }
 
@@ -332,8 +332,9 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
       made = factory(token, deviceOptions);
     } catch (error) {
       this.releaseFakeMic();
-      //  returns the test and raises `failed` on a later tick, so that the
-      // consumer can capture the event: its _initDevice catches on purpose.
+      // The test is returned and `failed` is raised on a later tick, so that
+      // the consumer can capture the event: the setup failure is caught on
+      // purpose.
       const refusal = error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error));
       setTimeout(() => detached(() => this.finishFailed(refusal)), 0);
       return;
@@ -375,8 +376,8 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   /**
    * The fake microphone, made before the device and given to it as its input
    * from its first call on: no microphone is opened and nothing is asked of
-   * the user, as with 's fileInputStream. A browser without an
-   * AudioContext refuses the test here, as 's does.
+   * the user, as with a fileInputStream. A browser without an AudioContext
+   * refuses the test here.
    */
   private armFakeMic(deviceOptions: DeviceOptions): void {
     if (!this.options.fakeMicInput) {
@@ -399,9 +400,8 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 
   /**
-   * 's test is silent: the sounds of the device are off while the fake
-   * microphone is in use. Its test also mutes what the call plays, through
-   * what it keeps private; here the far side is heard.
+   * The test is silent: the sounds of the device are off while the fake
+   * microphone is in use. The far side is heard.
    */
   private silenceTheDevice(): void {
     const { device } = this;
@@ -413,8 +413,8 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 
   /**
-   * Stops the test and raises `failed` with a CallCancelledError, as
-   * 's does, once the device is down.
+   * Stops the test and raises `failed` with a CallCancelledError, once the
+   * device is down.
    */
   stop(): void {
     if (this.stopped || this.currentState === PreflightTestStatus.Completed || this.currentState === PreflightTestStatus.Failed) {
@@ -468,12 +468,12 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     this.call.on('accept', () => this.onCallAccepted());
     this.call.on('disconnect', () => this.onCallDisconnected());
     // A fault of the call - a declined call above all - does not fail the
-    // test: the test completes with an empty report, as 's does. What
-    // fails a test is a fault of the device.
+    // test: the test completes with an empty report. What fails a test is a
+    // fault of the device.
     this.call.on('sample', sample => {
-      // The statistics are ready at the first sample, as 's reads them:
-      // at the answer the candidates are few and no pair is chosen yet. They
-      // are read again while no pair has been seen.
+      // The statistics are ready at the first sample: at the answer the
+      // candidates are few and no pair is chosen yet. They are read again
+      // while no pair has been seen.
       if (this.iceStats?.selectedIceCandidatePairStats == null) {
         void this.harvestIce();
       }
@@ -555,13 +555,13 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 
   /**
-   * Times the media stages of the connection as 's test times them: the
-   * peer connection from `connecting` to `connected`, the ICE from `checking`
-   * to `connected`, and the DTLS handshake from the ICE being through to the
-   * connection being up. A connection begins in `new`, which no event says,
-   * and the browsers give the DTLS no event of its own. What is already under
-   * way as the test begins to watch is measured from here; what was over
-   * before is left out, not made up.
+   * Times the media stages of the connection: the peer connection from
+   * `connecting` to `connected`, the ICE from `checking` to `connected`, and
+   * the DTLS handshake from the ICE being through to the connection being
+   * up. A connection begins in `new`, which no event says, and the browsers
+   * give the DTLS no event of its own. What is already under way as the
+   * test begins to watch is measured from here; what was over before is
+   * left out, not made up.
    */
   private watchPeerConnection(connection: RTCPeerConnection | undefined): void {
     if (connection === undefined) {
@@ -588,7 +588,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 
   // The offer is out when the call has been placed. Its answer makes the state
-  // stable, which is where 's test stops the time.
+  // stable, which is where the test stops the time.
   private measureSignaling(connection: RTCPeerConnection): void {
     const timing = this.signalingTiming;
     if (timing === undefined || timing.end !== undefined || connection.signalingState !== 'stable') {
@@ -640,7 +640,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
 
   private onUnregistered(): void {
     // A connection that the platform closes in good order unregisters the
-    // device without an error, and the call goes on. 's test looks for
+    // device without an error, and the call goes on. The test looks for
     // this only once its call is over.
     if (this.placed && !this.callOver && this.deviceError === undefined) {
       return;
@@ -657,7 +657,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 
   private deliverVerdict(): void {
-    //  delivers its verdict after the device has gone offline, and a
+    // The verdict is delivered after the device has gone offline, and a
     // device error is what tells a failure from a completion.
     if (this.deviceError !== undefined) {
       this.finishFailed(this.deviceError);
@@ -739,7 +739,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   }
 }
 
-// 's statistics: from the first sample with a score on, the averages to
+// The statistics: from the first sample with a score on, the averages to
 // five digits, and none at all without a score.
 function statisticsOf(all: PreflightSample[]): PreflightReport['stats'] {
   const first = all.findIndex(({ mos }) => mos !== null && mos > 0);
@@ -762,8 +762,8 @@ function statisticsOf(all: PreflightSample[]): PreflightReport['stats'] {
   };
 }
 
-// 's own boundaries, gap quirks included: a score of 4.05 or 3.65
-// matches no range of its and reads degraded.
+// The boundaries, gap quirks included: a score of 4.05 or 3.65 matches no
+// range and reads degraded.
 function callQualityOf(mos: number): PreflightCallQuality {
   if (mos > 4.2) return PreflightCallQuality.Excellent;
   if (mos >= 4.1 && mos <= 4.2) return PreflightCallQuality.Great;
