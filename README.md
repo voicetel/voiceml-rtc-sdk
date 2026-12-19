@@ -338,6 +338,7 @@ These are the differences a migration is most likely to meet. **[Differences fro
 | --- | --- |
 | `call.status()` says `open` as soon as a lost signalling connection is back, though the media is still lost | It says `reconnecting` until both are back: nobody can hear anything before that. `reconnecting` and `reconnected` are raised as by 's |
 | `updateOptions({ fileInputStream })` gives the stream to later calls only | It changes the calls in progress over to it as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. As with 's, `device.audio` is not told of the stream |
+| With `fileInputStream` set, `setInputDevice()` changes current calls but later calls use the file stream again | The microphone selection replaces file input for later calls too. Call `updateOptions({ fileInputStream })` again to return to file input |
 | `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
 | `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
 | `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, the same default; `['opus', 'pcmu']` puts Opus first, with its in-band error correction |
