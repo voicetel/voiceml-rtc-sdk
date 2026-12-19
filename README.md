@@ -64,12 +64,24 @@ Git installs require repository access and lifecycle scripts enabled: `prepare` 
 
 ### Requirements
 
-- **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`). Live browser checks cover Chromium, Firefox and Safari on macOS; [what is not checked in Safari](docs/sip-transport.md#safari-validation), and Safari on iOS, is listed apart. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
+- **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`), on one of the [minimum runtime versions](docs/runtime-support.md) below or newer. The package is ES2022 with no polyfills. Live browser checks cover Chromium, Firefox and Safari on macOS; [what is not checked in Safari](docs/sip-transport.md#safari-validation), and Safari on iOS, is listed apart. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
 - **Network:** WSS for signalling and, by default, direct outbound UDP media to the platform's public rtpengine addresses. VoiceML neither hosts TURN nor enables it by default. A TCP-only or otherwise UDP-restricted network needs an application-supplied, validated relay through `sip.iceServers`; STUN alone discovers candidates and does not relay audio.
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
 - **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `0.21.2`, exactly: the SDK relies on internals of this version.
 - **Server credential:** a VoiceML access token minted on your backend.
+
+| Runtime | Oldest supported |
+| --- | --- |
+| Chrome | 103 |
+| Edge | 103 |
+| Firefox | 100 |
+| Safari (macOS) | 16.0 |
+| Safari and WKWebView (iOS, iPadOS) | iOS 16.0 |
+| Android System WebView | 103 |
+| Electron | 20 |
+
+On iOS, every browser and WKWebView (Capacitor included) runs the system WebKit, so the minimum there is the iOS version. On Android it is the System WebView version. CI checks the built package against these versions ([how](docs/runtime-support.md#the-gate)).
 
 ## 🏁 Quickstart
 
@@ -160,7 +172,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO` |
-| `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. `messageSent` carries the full message after acceptance. `contentType` defaults to `application/json` |
+| `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. After acceptance, `messageSent` carries exactly `{ content, contentType, messageType, voiceEventSid }`: the first three as the application passed them, with the generated `voiceEventSid`. An omitted `contentType` stays `undefined` there and defaults to `application/json` only on the wire |
 | `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously || `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
 | `parameters`, `customParameters`, `direction`, `codec`, `callerInfo` | accessor | Call metadata, custom parameters, negotiated codec, and caller verification |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
@@ -305,7 +317,7 @@ const call = await device.connect({ params: { To: '+12025550123' } });
 call.on('error', (error) => console.error(error));
 ```
 
-The comparison below is with the type declarations of `the reference SDK` 2.19.1.
+The comparison below is with the type declarations of `the reference SDK` 2.19.2.
 
 ### What matches
 
@@ -364,7 +376,7 @@ The ringtone is played on `device.audio.ringtoneDevices` and the others on `spea
 
 ### Codecs
 
-VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.1 does, set
+VoiceML prefers Opus. To put PCMU first, as  Voice SDK 2.19.2 does, set
 `codecPreferences`:
 
 ```ts

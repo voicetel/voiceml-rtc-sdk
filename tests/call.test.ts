@@ -672,7 +672,7 @@ describe('sendDigits()', () => {
 });
 
 describe('sendMessage()', () => {
-  it('defaults the media type for both the transport and the sent event', async () => {
+  it('defaults the media type on the transport only, leaving it absent in the sent event, as  does', async () => {
     const { call, media, args } = open();
     const sid = call.sendMessage({ content: {}, messageType: 'user-defined-message' });
     expect(media.messages[0].contentType).toBe('application/json');
@@ -680,7 +680,17 @@ describe('sendMessage()', () => {
     expect(args('messageSent')).toEqual([]);
 
     await settled();
-    expect(args('messageSent')[0]).toEqual(media.messages[0]);
+    expect(args('messageSent')[0]).toStrictEqual({
+      content: {}, contentType: undefined, messageType: 'user-defined-message', voiceEventSid: sid,
+    });
+  });
+
+  it('repeats only the message fields in the sent event, as  does', async () => {
+    const { call, args } = open();
+    const sid = call.sendMessage({ ...message(), extra: 1 } as CallMessage);
+
+    await settled();
+    expect(args('messageSent')[0]).toStrictEqual({ ...message(), voiceEventSid: sid });
   });
 
   it.each(['', 'plain', 'text/', 'text/plain\r\nX-Test: yes', 'text/plain; charset=', 'text/plain; x="a\tb"'])(
