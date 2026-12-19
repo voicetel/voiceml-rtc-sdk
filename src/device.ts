@@ -358,7 +358,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
   static readonly SoundName = SoundName;
 
   /** The name of this package. */
-  static readonly packageName = '@voicetel/voiceml-rtc-sdk';
+  static readonly packageName = '@voicetel.com/voiceml-rtc';
 
   /** The version of this package. */
   static readonly version = VERSION;

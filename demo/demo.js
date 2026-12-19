@@ -3,7 +3,7 @@
 // The token is read from its field when it is used. It is not stored and
 // not logged.
 
-import { Device, isVoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+import { Device, isVoiceMLError } from '@voicetel.com/voiceml-rtc';
 
 const $ = (id) => document.getElementById(id);
 
