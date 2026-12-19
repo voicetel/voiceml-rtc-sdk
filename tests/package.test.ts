@@ -192,8 +192,8 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
   let dir: string;
 
   beforeAll(() => {
-    dir = mkdtempSync(join(tmpdir(), 'voiceml-rtc-sdk-'));
-    const installed = join(dir, 'node_modules', '@voicetel', 'voiceml-rtc-sdk');
+    dir = mkdtempSync(join(tmpdir(), 'voiceml-rtc-'));
+    const installed = join(dir, 'node_modules', '@voicetel.com', 'voiceml-rtc');
     mkdirSync(installed, { recursive: true });
     symlinkSync(resolve(root, 'node_modules', 'sip.js'), join(dir, 'node_modules', 'sip.js'), 'dir');
 
@@ -224,7 +224,7 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
       files: ['main.ts'],
     }));
     writeFileSync(join(project, 'main.ts'), `
-      import { Device, ErrorCode, type Call, type SipTransportOptions, type VoiceMLError } from '@voicetel/voiceml-rtc-sdk';
+      import { Device, ErrorCode, type Call, type SipTransportOptions, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
 
       const sip: SipTransportOptions = { domain: 'example.vml.voice.tel' };
       const device = new Device('token', { sip });

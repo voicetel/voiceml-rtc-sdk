@@ -35,10 +35,10 @@ jobs:
           cd "$(mktemp -d)"
           npm init -y
           npm install "$source" sip.js@0.21.2
-          node --input-type=module -e "import { Device } from '@voicetel/voiceml-rtc-sdk'; if (!Device.version) process.exit(1)"
-          node -e "if (!require('@voicetel/voiceml-rtc-sdk').Device.version) process.exit(1)"
-          test -s node_modules/@voicetel/voiceml-rtc-sdk/dist/types/index.d.ts
-          test -s node_modules/@voicetel/voiceml-rtc-sdk/dist/cjs/index.d.cts
+          node --input-type=module -e "import { Device } from '@voicetel.com/voiceml-rtc'; if (!Device.version) process.exit(1)"
+          node -e "if (!require('@voicetel.com/voiceml-rtc').Device.version) process.exit(1)"
+          test -s node_modules/@voicetel.com/voiceml-rtc/dist/types/index.d.ts
+          test -s node_modules/@voicetel.com/voiceml-rtc/dist/cjs/index.d.cts
       - name: Lint
         run: npm run lint
       - name: Typecheck
