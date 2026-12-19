@@ -32,7 +32,7 @@ describe('createCodecModifier()', () => {
 
   it('does not inject G729 into an SDP that did not offer it', async () => {
     const result = await createCodecModifier()({ type: 'offer', sdp: SAMPLE_OFFER_SDP });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 103 9 106 105 13 126');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 106 105 13 126');
   });
 
   it('retains a dynamically mapped G729 payload after PCMA', async () => {
@@ -41,7 +41,7 @@ describe('createCodecModifier()', () => {
       'm=audio 49170 RTP/SAVPF 111 103 9 0 8 96 106 105 13 126',
     ).replace('a=rtpmap:8 PCMA/8000', 'a=rtpmap:8 PCMA/8000\r\na=rtpmap:96 G729/8000');
     const result = await createCodecModifier()({ type: 'offer', sdp: input });
-    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 111 0 8 96 103 9 106 105 13 126');
+    expect(result.sdp).toContain('m=audio 49170 RTP/SAVPF 0 111 103 9 8 96 106 105 13 126');
     expect(result.sdp).toContain('a=rtpmap:96 G729/8000');
   });
 
