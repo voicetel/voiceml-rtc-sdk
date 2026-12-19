@@ -115,8 +115,8 @@ function canObserveIceRestart(): boolean {
 const ANSWER_TIMEOUT_MS = 10_000;
 const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 
-/** The INVITE header a manual reconnect's credential rides (#160, #568):
- * the platform's delivery, its replies, and the reconnect INVITE itself. */
+/** The INVITE header a manual reconnect's credential rides: the platform's
+ * delivery, its replies, and the reconnect INVITE itself. */
 export const RECONNECT_HEADER = 'X-VoiceML-Reconnect';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
 const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
@@ -752,7 +752,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /** The reconnect credential the platform delivered with this call: on its
-   * incoming INVITE, or minted fresh on the call's answer . Call's
+   * incoming INVITE, or minted fresh on the call's answer. Call's
    * connectToken getter reads it. */
   get reconnectToken(): string | undefined {
     return this.deliveredReconnect;

@@ -4,7 +4,7 @@
 // The events an object raises are a closed set, declared as a map from
 // event name to listener: a listener for an event the object never raises,
 // a misspelt one included, does not compile. That is the one difference
-// from the EventEmitter interface 's Device and Call present, whose
+// from the EventEmitter interface the Device and Call present, whose
 // methods this follows (on, off, once, addListener, removeListener,
 // removeAllListeners, prependListener, prependOnceListener, emit,
 // eventNames, listeners, rawListeners, listenerCount, getMaxListeners,
@@ -16,7 +16,7 @@
 //
 // What becomes of an exception a listener throws is where the two differ.
 //
-// - PublicEmitter does as the EventEmitter of 's SDK (events 3.3.0): the
+// - PublicEmitter does as the events package does: the
 //   exception stops the listeners after it and reaches the caller of emit, and
 //   an `error` that nobody listens for is thrown. So the SDK changes its own
 //   state before it raises an event, or finishes the change whatever is thrown
@@ -24,7 +24,7 @@
 // - Emitter keeps it from the caller, which is a transport in the middle of a
 //   change of state: the other listeners run, and the exception is reported as
 //   one that nothing caught, so that the console and window.onerror have it.
-//   In 's SDK such an exception leaves through the handler of the
+//   Such an exception leaves through the handler of the
 //   WebSocket, and is reported the same.
 
 /**
@@ -344,7 +344,7 @@ export class Emitter<Events extends { [K in keyof Events]: AnyListener }> {
 }
 
 /**
- * The emitter an application holds, as the EventEmitter of 's SDK is.
+ * The emitter an application holds.
  */
 export class PublicEmitter<Events extends { [K in keyof Events]: AnyListener }> extends Emitter<Events> {
   /**

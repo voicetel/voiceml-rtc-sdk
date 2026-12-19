@@ -8,7 +8,7 @@
 // what each method does in each status, and which event announces each
 // change. The transport underneath reports what happens on the wire
 // (ringing, answered, ended) and carries the media; it does not decide
-// what those mean. Every rule here is the behaviour of 's own Call.
+// what those mean. Every rule here is the behaviour of a compatible Call.
 
 import type { VoiceMLError } from './errors.js';
 import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError } from './errors.js';
@@ -68,20 +68,18 @@ export interface CallEvents {
   sample: (sample: CallSample) => void;
   /**
    * The input and output volumes: about twenty times a second from when the
-   * remote media arrives — early media included — as 's does.
+   * remote media arrives — early media included.
    */
   volume: (inputVolume: number, outputVolume: number) => void;
   /**
    * A quality measure crossed a threshold, or the ICE connectivity was
-   * lost. The warning of a lost connectivity carries no data, as 's
-   * does not.
+   * lost. The warning of a lost connectivity carries no data.
    */
   warning: (warningName: string, warningData?: WarningData | undefined) => void;
   /**
    * A quality measure is back within its threshold, or the ICE connectivity
    * is back. The clearing of a quality warning carries `null` as its second
-   * argument, as 's does; the clearing of a lost connectivity carries
-   * none, as 's carries none.
+   * argument; the clearing of a lost connectivity carries none.
    */
   'warning-cleared': (warningName: string, warningData?: WarningData | null) => void;
 }
@@ -91,23 +89,23 @@ export interface CallEvents {
 const CAN_DISCONNECT: readonly CallStatus[] = ['connecting', 'ringing', 'open', 'reconnecting'];
 
 // Whether what ended a call was its media, here, and not the far side.
-// 's SDK closes a call whose media failed and then says why. What the
+// The SDK closes a call whose media failed and then says why. What the
 // far side ended a call with is told first.
 function isMediaFailure(error: VoiceMLError | undefined): boolean {
   return error !== undefined && (isMicrophoneError(error) || error.code === ErrorCode.MediaConnectionFailed);
 }
 
 export class Call extends PublicEmitter<CallEvents> {
-  /** The statuses a call passes through, as .Call.State has them. */
+  /** The statuses a call passes through. */
   static readonly State = CallStatus;
 
-  /** The ways a call can go, as .Call.CallDirection has them. */
+  /** The ways a call can go. */
   static readonly CallDirection = CallDirection;
 
-  /** The codecs a call can settle on, as .Call.Codec names them. */
+  /** The codecs a call can settle on. */
   static readonly Codec = { Opus: 'opus', PCMU: 'pcmu' } as const;
 
-  /** The media failures of a call, as .Call.MediaFailure names them. */
+  /** The media failures of a call. */
   static readonly MediaFailure = {
     ConnectionDisconnected: 'ConnectionDisconnected',
     ConnectionFailed: 'ConnectionFailed',
@@ -115,10 +113,10 @@ export class Call extends PublicEmitter<CallEvents> {
     LowBytes: 'LowBytes',
   } as const;
 
-  /** Why ICE gathering failed, as .Call.IceGatheringFailureReason names it. */
+  /** Why ICE gathering failed. */
   static readonly IceGatheringFailureReason = { None: 'none', Timeout: 'timeout' } as const;
 
-  /** The issues a call can be rated for, as .Call.FeedbackIssue names them. */
+  /** The issues a call can be rated for. */
   static readonly FeedbackIssue = {
     AudioLatency: 'audio-latency',
     ChoppyAudio: 'choppy-audio',
@@ -128,7 +126,7 @@ export class Call extends PublicEmitter<CallEvents> {
     OneWayAudio: 'one-way-audio',
   } as const;
 
-  /** The scores and reverse mappings of 's numeric FeedbackScore enum. */
+  /** The scores and their reverse mappings. */
   static readonly FeedbackScore = {
     1: 'One', 2: 'Two', 3: 'Three', 4: 'Four', 5: 'Five',
     One: 1, Two: 2, Three: 3, Four: 4, Five: 5,
@@ -157,7 +155,7 @@ export class Call extends PublicEmitter<CallEvents> {
     this.statusValue = status;
     this.codecValue = media.codec;
 
-    // As 's Call, this listens for its own errors: one that the
+    // The Call listens for its own errors: one that the
     // application does not listen for is not thrown.
     this.on('error', () => undefined);
 
@@ -170,9 +168,9 @@ export class Call extends PublicEmitter<CallEvents> {
     media.on('sample', (sample) => this.onSample(sample));
     media.on('volume', (inputVolume, outputVolume) => this.relay('volume', inputVolume, outputVolume));
     // The arguments pass through exactly as the transport raised them:
-    // 's shapes are in them — (name, data) for a quality warning,
-    // (name, null) for its clearing, and (name) alone for the lost ICE
-    // connectivity and its clearing.
+    // the documented shapes are in them — (name, data) for a quality
+    // warning, (name, null) for its clearing, and (name) alone for the lost
+    // ICE connectivity and its clearing.
     media.on('warning', (...args) => this.relay('warning', ...args));
     media.on('warningCleared', (...args) => this.relay('warning-cleared', ...args));
     media.on('audio', (audio) => this.relay('audio', audio));
@@ -307,7 +305,7 @@ export class Call extends PublicEmitter<CallEvents> {
   /**
    * Reports call-quality feedback. No score means the user declined. Invalid
    * values throw at once; publication failures are logged by the transport and
-   * do not reject this Promise, as 's publisher does.
+   * do not reject this Promise.
    */
   postFeedback(score?: FeedbackScore | null, issue?: FeedbackIssue | null): Promise<void> {
     if (score === undefined || score === null) {
@@ -383,9 +381,9 @@ export class Call extends PublicEmitter<CallEvents> {
       throw new InvalidStateError('Could not send CallMessage; Call has no CallSid');
     }
 
-    // As 's does, messageSent repeats exactly these four fields as the
+    // messageSent repeats exactly these four fields as the
     // application gave them: an absent `contentType` stays undefined there.
-    // Only the wire defaults it, as 's signalling does. It is not
+    // Only the wire defaults it. It is not
     // checked: it travels inside the JSON body of the SIP MESSAGE, never in a
     // header, so any value is safe on the wire.
     const sid = voiceEventSid();
@@ -437,7 +435,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
   /**
    * The codec the media settled on: for example "opus", "pcmu", "pcma" or
-   * "g729". Empty until it has, as 's is.
+   * "g729". Empty until it has.
    */
   get codec(): Codec {
     return this.codecValue ?? this.media.codec ?? '';
@@ -453,7 +451,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
   /**
    * The call's peer connection, where the media has one. A preflight test
-   * reads the ICE statistics of the call through it. An extension 's
+   * reads the ICE statistics of the call through it. An extension the base
    * Call does not have.
    */
   getPeerConnection(): RTCPeerConnection | undefined {
@@ -462,12 +460,12 @@ export class Call extends PublicEmitter<CallEvents> {
 
   /**
    * The token another Device's connect() takes this call over with: the
-   * manual reconnect of 's Voice SDK. The envelope is 's exact
+   * manual reconnect the platform supports. The envelope is the exact
    * composition - btoa(encodeURIComponent(JSON.stringify({customParameters,
    * parameters, signalingReconnectToken}))) - carrying this call's own
    * parameters, its custom parameters, and the reconnect credential the
    * platform delivered with it or minted at its answer. undefined when the
-   * call has no credential or no CallSid, as 's is.
+   * call has no credential or no CallSid.
    */
   get connectToken(): string | undefined {
     return encodeConnectToken(this.media);
@@ -476,7 +474,7 @@ export class Call extends PublicEmitter<CallEvents> {
   /**
    * Replaces the audio this device sends with the stream given, once the
    * call's media is up. The fake microphone input of a preflight test uses
-   * it. An extension 's Call does not have.
+   * it. An extension the base Call does not have.
    */
   async setLocalStream(stream: MediaStream): Promise<void> {
     await this.media.setLocalStream?.(stream);
@@ -533,7 +531,7 @@ export class Call extends PublicEmitter<CallEvents> {
   // call that was answered is disconnected, after the error that ended it
   // when there was one — except the media failing here for good, marked as
   // such or known by its code, which disconnects first and tells after, as
-  // 's MEDIA_DISCONNECT_ERROR does.
+  // the media-disconnect order does.
   private onRemoteEnd(end: TransportCallEnd): void {
     if (this.statusValue === 'closed') {
       return;
@@ -594,7 +592,7 @@ export class Call extends PublicEmitter<CallEvents> {
       return;
     }
 
-    // 's call is open after its listeners have run, not before. One of
+    // A call is open after its listeners have run, not before. One of
     // them may have ended it.
     runAll(
       () => this.emit('reconnected'),
@@ -619,7 +617,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
   // Keeps a transport send's promise inside the SDK. Completion and failure
   // are events, never a promise the application has to handle. As with the
-  // signalling listeners  removes on disconnect, a closed call has no
+  // signalling listeners removed on disconnect, a closed call has no
   // late completion to report.
   private async send(operation: (media: TransportCall) => Promise<void>, onSuccess?: () => void): Promise<void> {
     if (this.statusValue === 'closed') {

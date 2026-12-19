@@ -1,7 +1,7 @@
 // The preflight test's contract: what 's Device.runPreflight() is, of
-// the live-captured mechanics (voiceml-rtc-sdk #172) - a normal outgoing
-// call to the token's application that is measured, where a declined call
-// completes the test with an empty report rather than failing it.
+// the live-captured mechanics - a normal outgoing call to the token's
+// application that is measured, where a declined call completes the test
+// with an empty report rather than failing it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -363,7 +363,7 @@ describe('a preflight test', () => {
     expect(events).toEqual(['completed']);
     expect(failures).toEqual([]);
     expect(test.status).toBe('completed');
-    // The empty report of #172: no Sid, no samples, no pair.
+    // The empty report: no Sid, no samples, no pair.
     expect(reports[0].callSid).toBeUndefined();
     expect(reports[0].samples).toEqual([]);
     expect(reports[0].totals).toBeUndefined();
