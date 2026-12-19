@@ -126,10 +126,6 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 - Without regard to the registration: `unregister()` and a connection that is
   down do not stop it.
 
-One difference is deliberate ([why](-differences.md#10-only-the-token-in-use-gives-notice)). 's SDK keeps the timer of a token that was
-replaced, gives its notice all the same, and then may not give that of the new
-one. Here only the token in use has a notice.
-
 ### Placing and answering
 
 As in `the reference SDK` 2.19.2 (`Device.connect`, `isBusy`, `beforeAccept`),
