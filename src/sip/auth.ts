@@ -58,7 +58,7 @@ export function resolveTokenCredentials(token: string, defaultDomain: string): S
   if (!claims) {
     throw voiceMLError(ErrorCode.AccessTokenInvalidVoice, 'The access token cannot be read.');
   }
-  // 's platform says 20101 of a token that grants nobody anything. An
+  // The platform says 20101 of a token that grants nobody anything. An
   // identity that is there and malformed is another matter.
   if (identity === undefined) throw voiceMLError(ErrorCode.AccessTokenInvalidVoice);
   if (!isClientIdentity(identity)) throw voiceMLError(ErrorCode.InvalidClientName);
@@ -201,7 +201,7 @@ function namedError(header: string | undefined, detail: string): VoiceMLError | 
 
 /**
  * A fault of the token itself. The signalling has numbers of its own for an
- * invalid and an expired one, 31204 and 31205. 's Device raises the
+ * invalid and an expired one, 31204 and 31205. The Device raises the
  * general ones in their place.
  */
 function tokenFault(code: number): VoiceMLError | undefined {
@@ -216,7 +216,7 @@ function tokenFault(code: number): VoiceMLError | undefined {
 
 /**
  * Maps a SIP failure response (and optional `X-Twilio-Error` header) into a
- * VoiceMLError carrying the matching -compatible numeric code.
+ * VoiceMLError carrying the matching numeric code.
  */
 export function mapSipResponseError(
   statusCode: number,
@@ -245,12 +245,12 @@ const CALL_DESTINATION_CODES: ReadonlySet<number> = new Set([
 
 /**
  * Maps the refusal of a REGISTER or of an unregister. The call-destination
- * codes speak of a call's callee, and a registration has no callee: 
- * reports a failed registration with the codes of its signalling stream too,
+ * codes speak of a call's callee, and a registration has no callee: a failed
+ * registration is reported with the codes of its signalling stream too,
  * never the 314xx codes of a call destination. Such a refusal is therefore
  * reported as 53000, with the message still naming the SIP status. The
  * faults of authorization, of the token, of rate and of timeout keep their
- * precise codes: those are registration-scoped in  as well.
+ * precise codes.
  */
 export function mapRegisterResponseError(
   statusCode: number,

@@ -1,13 +1,13 @@
-// The errors the SDK raises, in the shape of the errors 's Voice SDKs
-// raise: a numeric code, the name of the fault, a description of what it
+// The errors the SDK raises, in the shape of the platform's error
+// vocabulary: a numeric code, the name of the fault, a description of what it
 // means, an explanation of when it is seen, the likely causes and the
 // remedies.
 //
-// The codes and names are 's, so that code written to handle one of
-// its errors handles ours without change. The descriptions here are our
-// own words for the same faults, but for 20101 and 20104: the platform gives
-// these as 's does, and they read exactly as 's SDK has them, name
-// included, for code and tests that compare the message.
+// The codes and names are fixed, so that code written to handle one of
+// the platform's errors handles ours without change. The descriptions here
+// are our own words for the same faults, but for 20101 and 20104: the
+// platform gives these as the reference SDK does, and they read exactly as
+// documented, name included, for code and tests that compare the message.
 
 /**
  * What an error is: everything a handler may want to know, and all that
@@ -139,7 +139,7 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
     code: 31005,
     name: 'ConnectionError',
     description: 'The connection to the signaling server closed unexpectedly.',
-    // 's own words, which name no socket. Its SDK raises this of a
+    // The reference wording, which names no socket. The SDK raises this of a
     // connection it did not close, and so does this where sip.js reports one.
     explanation: 'A connection error occurred during the call',
     causes: ['The network dropped.', 'The signaling server restarted or closed the connection.'],
@@ -427,7 +427,7 @@ const definitions: Record<KnownErrorCode, ErrorDefinition> = {
 };
 
 /**
- * An error of the SDK, with the shape of 's.
+ * An error of the SDK.
  */
 export class VoiceMLError extends Error {
   readonly code: number;
@@ -464,7 +464,7 @@ export class ClientRejectionError extends VoiceMLError {
 
 // The three below are faults of the code that calls the SDK, not of a call or
 // a connection. They are thrown, or reject a promise, and no `error` event
-// carries them. As in 's SDK they are plain errors: no code, and the
+// carries them. They are plain errors: no code, and the
 // message as it is.
 
 /**
@@ -539,8 +539,8 @@ export function asVoiceMLError(error: unknown, fallbackCode: number = ErrorCode.
 }
 
 /**
- * Maps the failure of the initial microphone acquisition itself, the way
- * 's SDK maps it: a permission denial — by name, or by the legacy
+ * Maps the failure of the initial microphone acquisition itself: a
+ * permission denial — by name, or by the legacy
  * code 31208 an older SDK's error carries — to 31401, and every other
  * rejection to 31402, with the browser's error kept as the originalError.
  * Only the acquisition goes through it: a failure of the offer, the
@@ -552,7 +552,7 @@ export function asCaptureError(error: unknown): VoiceMLError {
   }
 
   // Read by name and by the legacy code: some browsers give errors that
-  // are not DOMExceptions, and 's SDK counts a code of 31208 as a
+  // are not DOMExceptions, and the SDK counts a code of 31208 as a
   // permission denial whichever name carries it.
   const record =
     typeof error === 'object' && error !== null ? (error as { name?: unknown; code?: unknown }) : {};

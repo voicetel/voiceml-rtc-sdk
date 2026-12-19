@@ -66,7 +66,7 @@ interface StatsEntry {
 
 /**
  * An ICE candidate as the preflight report carries it: the browser's own
- * entry, with 's field spellings (`local-candidate` and
+ * entry, with the field spellings (`local-candidate` and
  * `remote-candidate` types among them).
  */
 export interface PreflightIceCandidate {
@@ -89,7 +89,7 @@ export interface PreflightIceCandidate {
   usernameFragment: string | undefined;
 }
 
-/** The ICE statistics of a peer connection, in 's preflight report shape. */
+/** The ICE statistics of a peer connection, in the preflight report shape. */
 export interface HarvestedIceStats {
   iceCandidateStats: PreflightIceCandidate[];
   selectedIceCandidatePairStats: { localCandidate: PreflightIceCandidate; remoteCandidate: PreflightIceCandidate } | null;
@@ -261,7 +261,7 @@ function roundTrip(
   return pair?.currentRoundTripTime === undefined ? undefined : pair.currentRoundTripTime * SECOND;
 }
 
-// The addresses of the pair of ICE in use, as 's samples carry them:
+// The addresses of the pair of ICE in use, as the samples carry them:
 // the transport last reported names the pair it selected, and the pair names
 // its two candidates. Where the browser has chosen no pair yet, a sample
 // carries no addresses at all. `ip` is the deprecated spelling of `address`.

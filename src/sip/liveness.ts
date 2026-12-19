@@ -4,8 +4,8 @@
 // gone: after a sleep, a change of network, or a NAT that forgot the
 // connection. Nothing arrives on it, calls included, and nothing says so.
 //
-// 's platform sends a heartbeat, and its SDK gives up a socket on which
-// nothing came for 15 seconds. This platform sends none, so it is asked, once
+// The platform sends no heartbeat, so the SDK gives up a socket on which
+// nothing came for 15 seconds. This platform is asked instead, once
 // nothing has come for a while and whenever the page wakes, and a socket on
 // which nothing comes back is given up. With the usual interval that is the
 // same 15 seconds. Whatever arrives counts as a sign of life.

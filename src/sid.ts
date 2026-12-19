@@ -2,14 +2,14 @@
 // the application can name it back.
 
 // voiceEventSid makes the identifier of a message sent during a call: "KX"
-// and 32 hex digits, the shape 's REST resources and SDK events share
-// (live capture 2026-12-14).
+// and 32 hex digits, the shape the platform's REST resources and SDK events
+// share.
 export function voiceEventSid(): string {
   return `KX${hex(16)}`;
 }
 
-// outboundConnectionId makes the client-minted temporary identifier 
-// uses before a call has its CA CallSid: TJS plus a dashed, version-4 UUID.
+// outboundConnectionId makes the client-minted temporary identifier used
+// before a call has its CA CallSid: TJS plus a dashed, version-4 UUID.
 export function outboundConnectionId(): string {
   const uuid = hex(16).split('');
   uuid[12] = '4';

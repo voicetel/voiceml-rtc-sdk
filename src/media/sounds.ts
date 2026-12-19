@@ -1,4 +1,4 @@
-// The sounds a device plays, at the moments 's SDK plays them: a
+// The sounds a device plays, at the documented moments: a
 // ringtone for an incoming call, one sound when a call that was placed is
 // connected and another when a call ends, and a tone for each digit sent.
 //
@@ -8,7 +8,7 @@
 import { wavUrl } from './tones.js';
 import type { Tone } from './tones.js';
 
-/** The names of the sounds, as 's Device.SoundName has them. */
+/** The names of the sounds. */
 export const SoundName = {
   Incoming: 'incoming',
   Outgoing: 'outgoing',
@@ -64,7 +64,7 @@ function builtIn(name: BuiltIn): string {
   return url;
 }
 
-/** 's limits, for a file of the application's that goes on for longer. */
+/** The limits, for a file of the application's that goes on for longer. */
 const MAX_MS = 3_000;
 const MAX_DIGIT_MS = 1_000;
 
@@ -177,7 +177,7 @@ class Sound {
 
 type DigitName = Exclude<SoundName, BuiltIn>;
 
-/** The pairs 's SDK plays: close to a telephone's, and not mistaken for one when a microphone hears them. */
+/** The pairs the SDK plays: close to a telephone's, and not mistaken for one when a microphone hears them. */
 const DIGIT_TONES: Record<DigitName, readonly [number, number]> = {
   dtmf0: [1360, 960],
   dtmf1: [1230, 720],
@@ -331,7 +331,7 @@ export class Sounds {
     this.sounds.get(name)?.stop();
   }
 
-  /** Plays a tone for each digit, at 's pace. A `w` is a pause. */
+  /** Plays a tone for each digit, at the documented pace. A `w` is a pause. */
   playDigits(digits: string): void {
     if (this.destroyed) {
       return;

@@ -1,6 +1,6 @@
 // The SDK's log: one line per message, at the level set for the device.
 //
-// The levels are 's, by number and by name, and the default is the
+// The levels are fixed, by number and by name, and the default is the
 // same: errors only. Every message goes to the browser's console through
 // the method of its level, so that a console can filter by it.
 
@@ -108,7 +108,7 @@ export class Logger {
   }
 
   // The static side of this class is the SDK's shared logger, the place the
-  // root `Logger` export of 's package is: an application sets the
+  // root `Logger` export is: an application sets the
   // level of the whole SDK through it, and logs under the [VoiceML] prefix.
   // Every Device that was given no logLevel of its own follows this level.
 
