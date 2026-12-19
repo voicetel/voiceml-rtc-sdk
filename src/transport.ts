@@ -46,7 +46,7 @@ export interface TransportEvents extends Pick<PushWakeEvents, 'incomingPush' | '
 
 /**
  * The options a transport takes at runtime, for later calls: the subset of
- * 's Device options that concern the call's media and signalling.
+ * the Device options that concern the call's media and signalling.
  */
 export interface TransportUpdateOptions {
   appName?: string | undefined;
@@ -150,7 +150,7 @@ export interface Transport extends Emitter<TransportEvents> {
    * Plays each call's remote audio through the audio helper's remote
    * processor now in force, or back to the raw stream when none is. The
    * helper calls it when a remote processor is added or removed; it is not
-   * an application API, as 's observer events are not.
+   * an application API.
    */
   rerouteRemote?(): Promise<void>;
 
@@ -198,8 +198,8 @@ export interface Transport extends Emitter<TransportEvents> {
  * - `cancel`: the caller gave up on a call this device had not answered.
  * - `hangup`: the call ended after it was answered, with the error that
  *   ended it when one did: declined, busy, not answered, failed.
- *   `localMediaFailure` marks the media failing here for good — 's
- *   `MEDIA_DISCONNECT_ERROR` — whose error the `Call` raises after
+ *   `localMediaFailure` marks the media failing here for good, whose error
+ *   the `Call` raises after
  *   `disconnect`, unlike one the far side sent. The code alone cannot say
  *   this: a far-side timeout carries 31003 too, and is told first.
  */
@@ -228,8 +228,8 @@ export interface TransportCallEvents {
   /**
    * A quality measure is back within its threshold, or the ICE connectivity
    * is back. The clearing of a quality warning carries `null` as its second
-   * argument, as 's does; the clearing of a lost connectivity carries
-   * no second argument, as 's does not.
+   * argument; the clearing of a lost connectivity carries
+   * no second argument.
    */
   warningCleared: (name: string, data?: WarningData | null) => void;
   /** A sample of the call's media. */
@@ -309,9 +309,8 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   /**
    * The reconnect credential the platform delivered with this call, or
    * minted at its answer: what Call's connectToken carries. An extension
-   * 's media contract does not have (its chunderw protocol carried the
-   * token in the answer frame itself; ours rides the X-VoiceML-Reconnect
-   * reply header).
+   * the base media contract does not have: the token rides the
+   * X-VoiceML-Reconnect reply header.
    */
   readonly reconnectToken?: string | undefined;
 

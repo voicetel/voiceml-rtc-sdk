@@ -38,7 +38,7 @@ const SIP_STATE = {
   Terminated: 'Terminated',
 } as const;
 
-/** How many quality samples one metrics-sample event carries, as 's METRICS_BATCH_SIZE. */
+/** How many quality samples one metrics-sample event carries. */
 const METRICS_BATCH_SIZE = 10;
 
 /**
@@ -60,24 +60,24 @@ const REJECT_RESPONSES = {
 const ICE_RESTART_TIMEOUT_MS = 10_000;
 /**
  * How long a media reconnection may run, from its first `reconnecting`,
- * before the call ends. 's budget: `BACKOFF_CONFIG.max` in its call.ts,
- * which its `_onMediaFailure` checks at the end of every ICE cycle.
+ * before the call ends: the backoff budget's maximum, checked at the end
+ * of every ICE cycle.
  */
 const MEDIA_RECONNECT_BUDGET_MS = 30_000;
-/** 's `ICE_GATHERING_TIMEOUT` (its rtc/peerconnection.ts). */
+/** The ICE gathering timeout. */
 const ICE_GATHERING_TIMEOUT_MS = 15_000;
-/** 's `BACKOFF_CONFIG` for media reconnect retries. */
+/** The backoff config for media reconnect retries. */
 const MEDIA_BACKOFF = { min: 1, factor: 1.1, jitter: 0.5, max: 30_000 } as const;
 /**
- * The warnings that tell 's SDK the media has actually stopped: its
- * `LowBytes` trigger, which is what turns a disconnected ICE connectivity
- * into an ICE restart.
+ * The warnings that say the media has actually stopped: the low-bytes
+ * trigger, which is what turns a disconnected ICE connectivity into an
+ * ICE restart.
  */
 const LOW_BYTES_WARNINGS = ['low-bytes-received', 'low-bytes-sent'];
 
 /**
- * 's retry delay (its backoff.ts): `min * factor^attempts`, moved by
- * up to half of itself either way by the jitter, and capped.
+ * The retry delay: `min * factor^attempts`, moved by up to half of itself
+ * either way by the jitter, and capped.
  */
 function mediaBackoffMs(attempts: number): number {
   let ms = MEDIA_BACKOFF.min * Math.pow(MEDIA_BACKOFF.factor, attempts);
@@ -97,11 +97,11 @@ function trackedMediaState(state: string): 'connected' | 'disconnected' | 'faile
 }
 
 /**
- * Whether the completion of an ICE restart can be observed, which 's
- * SDK grants only to Chrome (its `isChrome`): the other browsers do not
- * update their connection states after a restart, so it treats a failure on
- * them as final rather than retry what it cannot see finish. Where there is
- * no browser at all — a test rig — the states are as honest as Chrome's.
+ * Whether the completion of an ICE restart can be observed, which the SDK
+ * grants only to Chrome: the other browsers do not update their connection
+ * states after a restart, so it treats a failure on them as final rather
+ * than retry what it cannot see finish. Where there is no browser at all —
+ * a test rig — the states are as honest as Chrome's.
  */
 function canObserveIceRestart(): boolean {
   const ua = (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent;
@@ -148,7 +148,7 @@ export interface SipCallMediaConfig {
   readonly discoverEvents?: (url: string) => void;
   /** Publishes feedback with this call's metadata. */
   readonly postFeedback?: (score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection, call: SipTransportCall) => Promise<void>;
-  /** Whether the call marks its audio as high priority on the network ('s `dscp`, on by default). */
+  /** Whether the call marks its audio as high priority on the network (the `dscp` option, on by default). */
   readonly dscp?: () => boolean;
   /** Runs the call's remote stream through the helper's remote processor, when one is set. */
   readonly processRemote?: (stream: MediaStream) => Promise<MediaStream>;
@@ -237,7 +237,7 @@ export function extractCustomParameters(headers: Record<string, Array<{ raw: str
 }
 
 // The headers the platform names a call with, on every INVITE to a client.
-// They are 's, as on a call to any SIP endpoint.
+// They are the platform's, as on a call to any SIP endpoint.
 const CALL_SID_HEADER = 'X-Twilio-CallSid';
 const ACCOUNT_SID_HEADER = 'X-Twilio-AccountSid';
 const VERSTAT_HEADER = 'X-Twilio-VerStat';
@@ -333,7 +333,7 @@ function sentAudio(sdh: MediaCapableSdh | undefined): MediaStreamTrack[] {
 type PrioritySendParameters = RTCRtpSendParameters & { priority?: RTCPriorityType | undefined };
 
 /**
- * Marks the audio a call sends as high priority, 's `dscp` marking:
+ * Marks the audio a call sends as high priority, the `dscp` marking:
  * `priority` high on the sender's parameters and on every encoding of them,
  * which is how Chrome turns it into the DSCP marking of the media packets.
  */
@@ -359,8 +359,8 @@ function markSenderPriority(sender: RTCRtpSender): void {
 
 /**
  * The parameters of an audio sender that can be marked, or undefined: a
- * sender of anything else, one without the parameters API — left alone, as
- * 's is — or one whose parameters have nothing to raise.
+ * sender of anything else, one without the parameters API — left alone —
+ * or one whose parameters have nothing to raise.
  */
 function markableParams(sender: RTCRtpSender): PrioritySendParameters | undefined {
   if (sender.track?.kind !== 'audio') {
@@ -512,21 +512,20 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Whether an offer of ours is unanswered. A dialog has one at a time. */
   private offerPending = false;
   private iceRestartPending = false;
-  /** When the present media reconnection began; 's retry budget counts from it. */
+  /** When the present media reconnection began; the retry budget counts from it. */
   private mediaReconnectStart = 0;
-  /** How many restart retries have run; it feeds 's backoff. */
+  /** How many restart retries have run; it feeds the backoff. */
   private restartAttempts = 0;
   /**
    * The one media state the browser's two inputs (`connectionState` and
-   * `iceConnectionState`) last agreed on, deduplicated the way 's
-   * `PeerConnection._onMediaConnectionStateChange` does: only connected,
+   * `iceConnectionState`) last agreed on, deduplicated: only connected,
    * disconnected and failed count, and a repeat changes nothing.
    */
   private lastMediaState: 'connected' | 'disconnected' | 'failed' | undefined;
   /**
    * Whether the connectivity warning is clear: nothing is waiting to be
    * cleared until a warning is raised on a disconnection, or a
-   * reconnection begins —  clears the warning after a failure that
+   * reconnection begins — the warning is cleared after a failure that
    * never raised it, too.
    */
   private iceWarningCleared = true;
@@ -544,7 +543,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private onGatheringChange: (() => void) | undefined;
   private onCandidate: ((event?: RTCPeerConnectionIceEvent) => void) | undefined;
   private onRemoteTrack: (() => void) | undefined;
-  /** An outgoing call plays once ringing or the answer has been reported, as 's does. */
+  /** An outgoing call plays once ringing or the answer has been reported. */
   private playbackAllowed = false;
   private audioElement: HTMLAudioElement | undefined;
   private stopPlayback: (() => void) | undefined;
@@ -564,9 +563,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remoteRoute = 0;
   /** Digits and messages that arrived while the call rang, sent once it opens. */
   private readonly pending: Array<{ run: () => Promise<void>; reject: (error: VoiceMLError) => void }> = [];
-  /** The latest input volume, for the samples being batched, as 's _latestInputVolume. */
+  /** The latest input volume, for the samples being batched. */
   private latestInputVolume = 0;
-  /** The latest output volume, for the samples being batched, as 's _latestOutputVolume. */
+  /** The latest output volume, for the samples being batched. */
   private latestOutputVolume = 0;
   /** The quality samples not yet published, sent ten at a time and the rest at the end. */
   private readonly metricSamples: MetricsSample[] = [];
@@ -613,7 +612,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.emit('volume', input, output);
     });
     this.monitor.on('warning', (name, data) => {
-      // 's LowBytes trigger: a low-bytes warning is the evidence that
+      // The low-bytes trigger: a low-bytes warning is the evidence that
       // starts a restart of a disconnected ICE connectivity.
       if (LOW_BYTES_WARNINGS.includes(name)) {
         this.onLowBytesWarning();
@@ -621,10 +620,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.publishWarning(data, false);
       this.emit('warning', name, data);
     });
-    // 's listeners get (name, null) for the clearing of a quality
-    // warning: its second argument is the data of a raising, and null of a
-    // clearing. The connectivity clear below stays single-argument, as
-    // 's is.
+    // The listeners get (name, null) for the clearing of a quality warning:
+    // the second argument is the data of a raising, and null of a clearing.
+    // The connectivity clear below stays single-argument, as it is.
     this.monitor.on('warningCleared', (name, data) => {
       this.publishWarning(data, true);
       this.emit('warningCleared', name, null);
@@ -689,7 +687,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.wanted.rtcConfiguration;
   }
 
-  /** How this call captures if it starts now. As with 's, no constraint for the audio is none of its own. */
+  /** How this call captures if it starts now: no constraint for the audio is none of its own. */
   captureOptions(): SessionDescriptionHandlerOptions & { constraints?: MediaStreamConstraints } {
     const usual = this.mediaConfig.sdhOptions();
     const audio = this.wanted.rtcConstraints?.audio;
@@ -717,7 +715,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     handler: SessionDescriptionHandler,
     held?: () => MediaStream | undefined,
   ): Promise<MediaStream> {
-    //  maps every failure of the initial acquisition itself, and
+    // The SDK maps every failure of the initial acquisition itself, and
     // only of it: a permission name — or the legacy code 31208 — to
     // 31401, and anything else the microphone refused with to 31402,
     // keeping the browser's error as the original. A failure that arrives
@@ -744,8 +742,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /** Sets the reconnect the INVITE carries. The transport calls this after
    * the Device validated the connectToken; the INVITE's extra header reads it.
-   * As 's, the call has the parameters of the one it takes over until
-   * the platform names it. */
+   * The call has the parameters of the one it takes over until the platform
+   * names it. */
   setReconnect({ parameters, signalingReconnectToken }: ConnectTokenEnvelope): void {
     this.reconnectValue = `${parameters.CallSid}:${signalingReconnectToken}`;
     Object.assign(this.parameters, parameters);
@@ -925,10 +923,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * The transport has no socket, or could not open another. As with 's
-   * SDK the call is reconnecting at once, whatever its media does, and says
-   * so again for each attempt that fails. A call that is not answered yet has
-   * no dialog to restore, and is left as it is.
+   * The transport has no socket, or could not open another. The call is
+   * reconnecting at once, whatever its media does, and says so again for
+   * each attempt that fails. A call that is not answered yet has no dialog
+   * to restore, and is left as it is.
    */
   signallingLost(): void {
     if (this.hasEnded() || !this.openEmitted || String(this.session?.state) !== SIP_STATE.Established) {
@@ -1004,9 +1002,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * triggers join the same restart.
    *
    * Media that is lost has until the retry budget runs out to return, or the
-   * call ends. A call whose media is connected is not restarted — as in
-   * 's SDK, which never restarts healthy media; what a recovery that
-   * is still pending waits for is finished instead.
+   * call ends. A call whose media is connected is not restarted — the SDK
+   * never restarts healthy media; what a recovery that is still pending
+   * waits for is finished instead.
    */
   restartIce(): Promise<void> {
     if (
@@ -1032,9 +1030,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * Enters the reconnecting state, the way 's `_onMediaFailure` does
-   * when one of its triggers passes: the budget and the backoff both count
-   * from here.
+   * Enters the reconnecting state, when one of its triggers passes: the
+   * budget and the backoff both count from here.
    */
   private beginMediaReconnect(message: string): void {
     this.reconnectingMedia = true;
@@ -1076,10 +1073,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * 's retry: an ICE cycle that ends while a reconnection is running
-   * is retried with backoff, until the budget that began at the first
-   * `reconnecting` runs out. The call then ends the way 's ends when
-   * its retries are exceeded — its `MEDIA_DISCONNECT_ERROR`, code 31003.
+   * The retry: an ICE cycle that ends while a reconnection is running is
+   * retried with backoff, until the budget that began at the first
+   * `reconnecting` runs out. The call then ends the way it ends when the
+   * retries are exceeded — a media disconnect error, code 31003.
    */
   private retryOrGiveUp(): void {
     clearTimeout(this.iceRestartTimer);
@@ -1104,9 +1101,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /**
    * The unified media state path. Both of the browser's inputs feed it, and
-   * it deduplicates them, the way 's `PeerConnection` feeds both
-   * `connectionState` and `iceConnectionState` to its
-   * `_onMediaConnectionStateChange`.
+   * it deduplicates them: `connectionState` and `iceConnectionState` both
+   * reach the one handler.
    */
   private onMediaState(state: string): void {
     const mapped = trackedMediaState(state);
@@ -1123,8 +1119,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (mapped === 'failed') {
       this.onMediaFailed();
     } else if (mapped === 'disconnected') {
-      //  warns of the lost connectivity on the transition itself,
-      // with no data, whichever way it began.
+      // The warning of the lost connectivity is raised on the transition
+      // itself, with no data, whichever way it began.
       this.iceWarningCleared = false;
       this.publishIceWarning(true);
       this.emit('warning', 'ice-connectivity-lost');
@@ -1135,8 +1131,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private onMediaDisconnected(): void {
-    //  emits `reconnecting` only when a restart actually begins, and
-    // restarts a disconnected connectivity only with evidence that the
+    // `reconnecting` is emitted only when a restart actually begins, and a
+    // disconnected connectivity is restarted only with evidence that the
     // media has actually stopped: a low-bytes warning in force. Without it
     // the call stays open and waits — the connectivity returns, or the
     // browser fails it, which does start a restart, or the statistics
@@ -1147,10 +1143,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private onMediaFailed(): void {
-    //  treats a failure as final in every browser but Chrome: the
+    // A failure is treated as final in every browser but Chrome: the
     // others do not update their connection states after an ICE restart, so
     // it cannot tell whether one finished, and does not retry what it
-    // cannot see. Its fatal branch is code 31003 with the call ended.
+    // cannot see. The fatal branch is code 31003 with the call ended.
     if (!canObserveIceRestart()) {
       this.fail(
         voiceMLError(ErrorCode.ConnectionTimeout, 'The connection with the platform was interrupted.'),
@@ -1159,7 +1155,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     if (this.reconnectingMedia) {
-      // The end of an ICE cycle during a reconnection:  retries with
+      // The end of an ICE cycle during a reconnection: it is retried with
       // backoff until the budget runs out.
       this.retryOrGiveUp();
       return;
@@ -1169,7 +1165,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private onLowBytesWarning(): void {
-    // 's LowBytes failure counts only while the ICE connectivity is
+    // The low-bytes failure counts only while the ICE connectivity is
     // disconnected, and only when no restart is on the way already.
     if (
       this.hasEnded() ||
@@ -1206,9 +1202,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * 's IceGatheringFailed: gathering that times out, or completes
-   * without a candidate, ends an ICE cycle the way a failure does. Before the
-   * answer there is no dialog to restart, so remember it for emitOpen().
+   * Gathering that times out, or completes without a candidate, ends an
+   * ICE cycle the way a failure does. Before the answer there is no dialog
+   * to restart, so remember it for emitOpen().
    */
   private onGatheringFailure(): void {
     if (this.hasEnded()) {
@@ -1432,7 +1428,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     if (!this.iceWarningCleared) {
       this.iceWarningCleared = true;
-      //  clears the warning on the recovery — on the recovery of a
+      // The warning is cleared on the recovery — on the recovery of a
       // disconnection that never became a reconnection, and after a
       // failure that never raised it.
       this.publishIceWarning(false);
@@ -1469,7 +1465,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   // Ends the call at both ends, for a reason found here. A fatal failure of
   // the media on this side travels marked as one, so the Call ends it the
-  // way  ends its MEDIA_DISCONNECT_ERROR: disconnect, then error.
+  // way a media disconnect error ends: disconnect, then error.
   private fail(error: VoiceMLError, localMediaFailure?: boolean): void {
     if (this.hasEnded()) {
       return;
@@ -1482,10 +1478,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * Ends the call whose initial microphone acquisition failed, as 's
-   * 2.19.2 ends one: the call closes with `disconnect`, then the error. The
-   * transport resolves connect() with the call and invokes this in its own
-   * turn, once the Device has exposed the call.
+   * Ends the call whose initial microphone acquisition failed: the call
+   * closes with `disconnect`, then the error. The transport resolves
+   * connect() with the call and invokes this in its own turn, once the
+   * Device has exposed the call.
    */
   failInitialInput(error: VoiceMLError): void {
     this.fail(error);
@@ -1621,8 +1617,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send DTMF: the signalling connection is gone.');
     }
 
-    // The call is still ringing. 's platform takes the digits at
-    // once; this one takes them with the answer. They are kept for it.
+    // The call is still ringing. Digits are taken with the answer, not at
+    // once. They are kept for it.
     await new Promise<void>((resolve, reject) => {
       this.pending.push({
         reject,
@@ -1674,9 +1670,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send a message: the signalling connection is gone.');
     }
 
-    // The call is still ringing. 's platform takes the message at
-    // once; this one takes it with the answer. It is kept for it, and the
-    // promise settles when the platform has taken the sent message.
+    // The call is still ringing. The message is taken with the answer, not
+    // at once. It is kept for it, and
+    // the promise settles when the platform has taken the sent message.
     await new Promise<void>((resolve, reject) => {
       this.pending.push({
         reject,
@@ -1729,7 +1725,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.outgoing ? 'OUTGOING' : 'INCOMING';
   }
 
-  /** Publishes the queued samples as one metrics-sample event, as 's batches. */
+  /** Publishes the queued samples as one metrics-sample event. */
   private publishMetrics(): Promise<void> {
     const batch = this.metricSamples.splice(0);
     if (batch.length === 0) {
@@ -1738,10 +1734,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.mediaConfig.postMetrics?.(batch, this.direction(), this) ?? Promise.resolve();
   }
 
-  /** Publishes a quality warning, exactly as 's Call._emitWarning. */
+  /** Publishes a quality warning. */
   private publishWarning(data: WarningData, wasCleared: boolean): void {
     const { group, name } = insightsWarning(data);
-    //  ignores constant input while the call is muted (expected).
+    // Constant input is ignored while the call is muted (expected).
     if (name === 'constant-audio-input-level' && this.muted) {
       return;
     }
@@ -1765,7 +1761,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     );
   }
 
-  /** Publishes the lost or restored ICE connectivity, as 's media handler does. */
+  /** Publishes the lost or restored ICE connectivity. */
   private publishIceWarning(raised: boolean): void {
     void this.mediaConfig.postQualityEvent?.(
       raised ? 'WARN' : 'INFO',
@@ -1964,16 +1960,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.lastMediaState = undefined;
       this.onRemoteTrack = () => this.wireMediaHandlers();
       pc.addEventListener('track', this.onRemoteTrack);
-      //  feeds both of the browser's inputs — connectionState and
-      // iceConnectionState — through one deduplicated path, each with the
-      // state its event is about. Chromium changes one after the other, so
-      // the other one can still be the old state, and not a new change.
+      // Both of the browser's inputs — connectionState and
+      // iceConnectionState — go through one deduplicated path, each with
+      // the state its event is about. Chromium changes one after the
+      // other, so the other one can still be the old state, and not a new
+      // change.
       this.onIceStateChange = () => this.onMediaState(String(pc.iceConnectionState));
       this.onPeerStateChange = () => this.onMediaState(String(pc.connectionState));
       pc.addEventListener('iceconnectionstatechange', this.onIceStateChange);
       pc.addEventListener('connectionstatechange', this.onPeerStateChange);
-      // 's gathering timeout and its no-candidates check, which end
-      // an ICE cycle the way a failure does.
+      // The gathering timeout and the no-candidates check, which end an
+      // ICE cycle the way a failure does.
       this.onGatheringChange = () => this.onGatheringStateChange(pc);
       pc.addEventListener('icegatheringstatechange', this.onGatheringChange);
       this.onCandidate = (event) => {
@@ -1988,8 +1985,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
     const remote = sdh.remoteMediaStream;
     this.wireAudio(remote);
-    //  starts measuring the volumes when the remote media arrives,
-    // which for an outgoing call is while it still rings.
+    // The volumes are measured from when the remote media arrives, which
+    // for an outgoing call is while it still rings.
     if (!this.hasEnded() && remote && remote.getAudioTracks().length > 0) {
       this.monitor.startVolumes(sdh.localMediaStream, remote);
     }
@@ -2010,11 +2007,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.remoteStream = stream;
     this.remotePlayback = stream;
     this.outputIds = [...deviceIds];
-    //  reports the element before asking it to play.
+    // The element is reported before it is asked to play.
     this.emit('audio', el);
     // The remote processor, when one is set, takes over what is played: the
-    // element the application got stays the one in use, as 's
-    // setAudioSource swaps its stream.
+    // element the application got stays the one in use, with its stream
+    // swapped.
     void this.routeRemote();
     if (this.audioElement === el && !this.hasEnded()) {
       this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
@@ -2026,7 +2023,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /**
    * Plays the remote stream through the remote processor, when one is set,
-   * on every output of the call: what 's single _masterAudio feeds.
+   * on every output of the call, all of them fed the same audio.
    */
   private async routeRemote(): Promise<void> {
     const remote = this.remoteStream;
@@ -2042,8 +2039,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     } catch {
       // A failing processor plays the raw stream. Only one remote processor
       // is set at a time, so what played before it is raw or a removed
-      // processor's stream that is already destroyed, as 's remove
-      // handler goes back to raw before a new processor is added.
+      // processor's stream that is already destroyed, as a removal goes
+      // back to raw before a new processor is added.
       playback = remote;
     }
     // A newer route was asked meanwhile — the processor was removed or
@@ -2139,7 +2136,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * Changes over to the stream an application selection holds. The call
    * takes a clone of it, the way it takes its own acquisition: closing the
    * call stops what the call holds, and never the chosen microphone itself,
-   * which outlives its calls as 's does.
+   * which outlives its calls.
    */
   async openHeldInput(stream: MediaStream): Promise<OpenedInput> {
     return this.openStream(() => {
@@ -2220,9 +2217,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   /**
-   * Routes the call's elements to these devices, as 's peer connection
-   * diffs them: a device that stays keeps its element untouched. What it
-   * made and took out is recorded in `changed`, for the way back.
+   * Routes the call's elements to these devices, by diffing them: a device
+   * that stays keeps its element untouched. What it made and took out is
+   * recorded in `changed`, for the way back.
    */
   private async applyOutputs(
     el: HTMLAudioElement,
@@ -2272,7 +2269,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   // A speaker beyond the first gets an element of its own playing the same
-  // media: how 's calls split their audio over several devices.
+  // media: how the calls split their audio over several devices.
   private async addExtra(deviceId: string): Promise<void> {
     const remote = this.remotePlayback ?? this.remoteStream;
     if (!remote || typeof document === 'undefined' || typeof document.createElement !== 'function') {
@@ -2292,7 +2289,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     const entry = { element, stop: (): void => undefined };
     this.extraOutputs.set(deviceId, entry);
-    //  reports the element before asking it to play.
+    // The element is reported before it is asked to play.
     this.emit('audio', element);
     if (this.extraOutputs.get(deviceId) === entry && !this.hasEnded()) {
       entry.stop = startPlayback(element, '', (error) => this.emit('error', error));
@@ -2408,8 +2405,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.initialInput.close();
     this.recoveryPending = false;
     this.monitor.stop();
-    // The end of the media is the end of the samples: the rest is published,
-    // as 's media handler close does.
+    // The end of the media is the end of the samples: the rest is
+    // published, as a close of the media handler does.
     void this.publishMetrics();
     this.clearIceRestart();
     this.cleanupIceListener();
