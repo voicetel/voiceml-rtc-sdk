@@ -611,3 +611,116 @@ describe('a lost microphone takes its processed stream with it', () => {
     expect(heldInputs.at(-1)).toBe(p.made.at(-1));
   });
 });
+
+describe('remote processed streams are owned per call', () => {
+  it('sequential calls: each call\'s end destroys exactly its own processed stream', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const first = stream('call-1') as unknown as MediaStream;
+    const second = stream('call-2') as unknown as MediaStream;
+
+    const one = await helper.processRemoteStream(first);
+    helper.retainRemoteStreams([]);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(one);
+    expect(live(one)).toBe(false);
+    expect(helper.remoteProcessedStream).toBeNull();
+
+    const two = await helper.processRemoteStream(second);
+    expect(helper.remoteProcessedStream).toBe(two);
+    helper.retainRemoteStreams([]);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(two);
+    expect(p.destroyProcessedStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('overlapping calls: the older call\'s end leaves the newer call\'s stream alone', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const first = stream('call-1') as unknown as MediaStream;
+    const second = stream('call-2') as unknown as MediaStream;
+    const one = await helper.processRemoteStream(first);
+    const two = await helper.processRemoteStream(second);
+    expect(helper.remoteProcessedStream).toBe(two);
+
+    helper.retainRemoteStreams([second]);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(one);
+    expect(p.destroyProcessedStream).not.toHaveBeenCalledWith(two);
+    expect(live(one)).toBe(false);
+    expect(live(two)).toBe(true);
+    expect(helper.remoteProcessedStream).toBe(two);
+  });
+
+  it('overlapping calls: the newer call\'s end leaves the older one\'s, which is reported again', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const first = stream('call-1') as unknown as MediaStream;
+    const second = stream('call-2') as unknown as MediaStream;
+    const one = await helper.processRemoteStream(first);
+    const two = await helper.processRemoteStream(second);
+
+    helper.retainRemoteStreams([first]);
+
+    expect(live(two)).toBe(false);
+    expect(live(one)).toBe(true);
+    expect(helper.remoteProcessedStream).toBe(one);
+  });
+
+  it('a call that ends while its processing runs gets the late result destroyed', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const raw = stream('call-1') as unknown as MediaStream;
+    const release = p.holdNext();
+    const played = helper.processRemoteStream(raw);
+    await settled();
+
+    helper.retainRemoteStreams([]);
+    release();
+
+    expect(await played).toBe(raw);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(helper.remoteProcessedStream).toBeNull();
+  });
+
+  it('processing the same call again replaces and destroys its earlier stream', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const raw = stream('call-1') as unknown as MediaStream;
+    const first = await helper.processRemoteStream(raw);
+
+    const again = await helper.processRemoteStream(raw);
+
+    expect(again).not.toBe(first);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(first);
+    expect(live(again)).toBe(true);
+    expect(helper.remoteProcessedStream).toBe(again);
+  });
+
+  it('removing the processor and destroy() reach every call\'s stream, not only the last', async () => {
+    const { helper } = await makeRig();
+    const p = processor('remote');
+    await helper.addProcessor(p, true);
+    const one = await helper.processRemoteStream(stream('call-1') as unknown as MediaStream);
+    const two = await helper.processRemoteStream(stream('call-2') as unknown as MediaStream);
+
+    await helper.removeProcessor(p, true);
+
+    expect(live(one)).toBe(false);
+    expect(live(two)).toBe(false);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(one);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(two);
+
+    const q = processor('again');
+    await helper.addProcessor(q, true);
+    const three = await helper.processRemoteStream(stream('call-3') as unknown as MediaStream);
+    const four = await helper.processRemoteStream(stream('call-4') as unknown as MediaStream);
+    helper.destroy();
+    expect(live(three)).toBe(false);
+    expect(live(four)).toBe(false);
+  });
+});
