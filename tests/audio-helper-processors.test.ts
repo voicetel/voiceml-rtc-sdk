@@ -281,6 +281,24 @@ describe('local processor creation is owned by its generation', () => {
     expect(live(p.made[0]!)).toBe(false);
     expect(helper.localProcessedStream).toBeNull();
   });
+
+  it('a sink that never consumes the acquisition: the late processed stream is destroyed through its processor', async () => {
+    const { helper, streams } = await makeRig();
+    const sinkHelper = helper as unknown as { sink: AudioSink };
+    // Resolves without ever looking at the acquisition, so take() runs
+    // before the creation lands and gets nothing to hand out.
+    sinkHelper.sink.useInputStream = async () => undefined;
+    const p = processor('p');
+
+    await helper.addProcessor(p);
+    await settled();
+
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).toBe(streams[0]);
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(p.made[0]);
+    expect(live(p.made[0]!)).toBe(false);
+    expect(live(streams[0]!)).toBe(true);
+  });
 });
 
 describe('remote processor creation is owned by its generation', () => {
