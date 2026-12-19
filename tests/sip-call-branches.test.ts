@@ -559,6 +559,9 @@ describe('remote audio routing', () => {
     const call = await openOutgoing(device);
     await flushMicrotasks();
     expect(pending).toHaveLength(1);
+    const media = (transport as unknown as {
+      calls: Set<{ remotePlayback?: MediaStream | undefined }>;
+    }).calls.values().next().value!;
 
     call.disconnect();
     await flushMicrotasks();
@@ -566,6 +569,9 @@ describe('remote audio routing', () => {
     pending[0](makeStream('late'));
     await flushMicrotasks();
     expect(elements[0].srcObject).toBe(afterEnd);
+    // The element is cleared by any disconnect, with or without the route
+    // guard. The playback state is what proves the late result did not land.
+    expect(media.remotePlayback).toBeUndefined();
 
     call.disconnect();
   });

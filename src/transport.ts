@@ -131,10 +131,14 @@ export interface Transport extends Emitter<TransportEvents> {
    * given clones too. The acquisition is a promise: a call that starts
    * while it runs waits for the selection instead of opening a microphone
    * of its own. The stream belongs to the caller: what a call stops as it
-   * ends is its own clone, never the stream itself. A transport without it
-   * takes selections as useInput constraints, acquired per call.
+   * ends is its own clone, never the stream itself. Without constraints —
+   * a stream that is no microphone, such as a fileInputStream — the
+   * constraints in force stay for a microphone opened later. Input changes
+   * are made in the order they are asked for, the last one staying. A
+   * transport without it takes selections as useInput constraints,
+   * acquired per call.
    */
-  useInputStream?(acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints): Promise<void>;
+  useInputStream?(acquisition: Promise<MediaStream>, constraints?: MediaTrackConstraints): Promise<void>;
 
   /**
    * Forgets the held stream: later calls capture afresh, with these
