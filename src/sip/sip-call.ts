@@ -559,6 +559,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remoteStream: MediaStream | undefined;
   /** What the remote stream is played as: it, or the remote processor's version of it. */
   private remotePlayback: MediaStream | undefined;
+  /** Bumped by every reroute: a route that began earlier must not commit after a newer one. */
+  private remoteRoute = 0;
   /** The latest input volume, for the samples being batched, as 's _latestInputVolume. */
   private latestInputVolume = 0;
   /** The latest output volume, for the samples being batched, as 's _latestOutputVolume. */
@@ -1876,6 +1878,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!remote) {
       return;
     }
+    const route = this.remoteRoute;
     let playback: MediaStream;
     try {
       playback = (await this.mediaConfig.processRemote?.(remote)) ?? remote;
@@ -1883,7 +1886,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // As 's: a failing processor leaves what is played as it is.
       return;
     }
-    if (this.hasEnded()) {
+    // A newer route was asked meanwhile — the processor was removed or
+    // replaced, or the call ended. That route owns what is played; this
+    // stale result must not take over, or the removed processor's stream
+    // would play on with nobody to release it.
+    if (route !== this.remoteRoute || this.hasEnded()) {
       return;
     }
     this.remotePlayback = playback;
@@ -1892,6 +1899,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /** The remote processor was added or removed: what is played follows it. */
   async rerouteRemoteAudio(): Promise<void> {
+    this.remoteRoute += 1;
     if (this.audioElement && this.remoteStream) {
       await this.routeRemoteTo(this.audioElement);
     }
