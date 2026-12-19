@@ -73,11 +73,17 @@ describe('a call that cannot be placed', () => {
     expect(registrar.connectCount).toBe(0);
   });
 
-  it('rejects when initial microphone acquisition is refused', async () => {
+  it('resolves the call, which ends with disconnect then 31401, when initial microphone acquisition is refused', async () => {
     const { device, registrar } = await connected();
     registrar.sdhOfferError = new DOMException('Permission denied', 'NotAllowedError');
 
-    await refused(device, { To: '+15550001111' }, ErrorCode.MicrophonePermissionDenied);
+    const heard: string[] = [];
+    const call = await device.connect({ params: { To: '+15550001111' } });
+    call.on('error', (error) => heard.push(String(error.code)));
+    call.on('disconnect', () => heard.push('disconnect'));
+    await settled();
+    expect(heard).toEqual(['disconnect', '31401']);
+    expect(call.status()).toBe('closed');
     expect(registrar.received.some((message) => message.method === 'INVITE')).toBe(false);
     expect(registrar.sdhs[0].closed).toBe(true);
   });
