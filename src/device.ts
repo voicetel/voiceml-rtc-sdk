@@ -136,8 +136,11 @@ export interface DeviceOptions {
    * call leaves the stream to the application. A selection made afterwards
    * with `device.audio.setInputDevice` replaces it, and `device.audio` is not
    * told of the stream: its `inputDevice` and `inputStream` stay what was
-   * selected there, as in 's SDK. A custom `transport` decides what it
-   * does with it.
+   * selected there, as in 's SDK. A local processor of
+   * `device.audio.addProcessor` does not apply to it, as 's does not:
+   * the stream is the call's input as it is. The constraints of
+   * `setAudioConstraints` stay in force for a microphone opened later. A
+   * custom `transport` decides what it does with it.
    *
    * `updateOptions({ fileInputStream })` replaces the input of the calls in
    * progress, all of them or none, as well as of later calls. It throws
@@ -447,7 +450,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (options.fileInputStream) {
       // No microphone is opened for a call of this device: each takes a clone
       // of the stream, as it does of a microphone chosen with setInputDevice.
-      void this.transport.useInputStream?.(Promise.resolve(options.fileInputStream), {}).catch(() => undefined);
+      void this.transport.useInputStream?.(Promise.resolve(options.fileInputStream)).catch(() => undefined);
     }
     this.tokenValue = token;
     this.options = {
@@ -852,7 +855,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * `error`, since updateOptions has returned by then.
    */
   private useFileInputStream(stream: MediaStream): void {
-    this.transport.useInputStream!(Promise.resolve(stream), {}).catch((error: unknown) => {
+    this.transport.useInputStream!(Promise.resolve(stream)).catch((error: unknown) => {
       if (this.inState('destroyed')) {
         return;
       }
