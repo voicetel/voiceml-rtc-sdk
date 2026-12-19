@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VoiceML RTC over Cloudflare TURN</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+      input { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      #log { background: #f4f4f4; height: 16rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; }
+    </style>
+  </head>
+  <body>
+    <h1>VoiceML RTC over Cloudflare TURN</h1>
+    <p>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+      <button id="check-relay" disabled>Check the relay</button>
+    </p>
+    <p>
+      <label>To <input id="to" placeholder="+12025550123 or client:bob" /></label>
+      <label><input type="checkbox" id="force-relay" /> Relay only (test)</label>
+    </p>
+    <p>
+      <button id="call" disabled>Call</button>
+      <button id="answer" disabled>Answer</button>
+      <button id="hangup" disabled>Hang up</button>
+    </p>
+    <pre id="log"></pre>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

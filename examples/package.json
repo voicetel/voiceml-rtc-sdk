@@ -6,6 +6,7 @@
   "workspaces": [
     "token-server",
     "browser-quickstart",
+    "cloudflare-turn",
     "react",
     "-migration",
     "electron",
