@@ -1,9 +1,9 @@
-// The values a call and a device carry, in the terms 's references
-// use. Each set of states is one constant object, and its type is read
-// from it, so the two cannot differ.
+// The values a call and a device carry, in the terms the platform's
+// references use. Each set of states is one constant object, and its type is
+// read from it, so the two cannot differ.
 
 /**
- * The statuses a call passes through, as .Call.State has them.
+ * The statuses a call passes through.
  *
  * - `pending`: the call is incoming and has not been accepted.
  * - `connecting`: the call was accepted by, or placed from, this device, and its media is being set up.
@@ -24,7 +24,7 @@ export const CallStatus = {
 export type CallStatus = (typeof CallStatus)[keyof typeof CallStatus];
 
 /**
- * The ways a call can go, as .Call.CallDirection has them: one
+ * The ways a call can go: one
  * placed from this device, or one placed to it.
  */
 export const CallDirection = { Incoming: 'INCOMING', Outgoing: 'OUTGOING' } as const;
@@ -32,7 +32,7 @@ export const CallDirection = { Incoming: 'INCOMING', Outgoing: 'OUTGOING' } as c
 export type CallDirection = (typeof CallDirection)[keyof typeof CallDirection];
 
 /**
- * The states of a device, as .Device.State has them.
+ * The states of a device.
  *
  * - `unregistered`: not registered, and cannot take calls.
  * - `registering`: registering, to take calls.
@@ -53,13 +53,13 @@ export type DeviceState = (typeof DeviceState)[keyof typeof DeviceState];
  */
 export type Codec = string;
 
-/** The score a user gives a call, as 's FeedbackScore values. */
+/** The score a user gives a call. */
 export type FeedbackScore = 1 | 2 | 3 | 4 | 5;
 
-/** The primary issue a user reports, as 's FeedbackIssue values. */
+/** The primary issue a user reports. */
 export type FeedbackIssue = 'one-way-audio' | 'choppy-audio' | 'dropped-call' | 'audio-latency' | 'noisy-call' | 'echo';
 
-/** Runtime numeric-enum member names  also accepts as feedback scores. */
+/** The numeric-enum member names, also accepted as feedback scores. */
 export type FeedbackScoreName = 'One' | 'Two' | 'Three' | 'Four' | 'Five';
 
 /** The numeric score or, at runtime, its numeric-enum member name. */
@@ -136,7 +136,7 @@ export interface CallerInfo {
 }
 
 /**
- * How the media of one call is set up, as 's Call.AcceptOptions: what
+ * How the media of one call is set up: what
  * call.accept() takes, and device.connect() besides its own options.
  */
 export interface AcceptOptions {
@@ -161,7 +161,7 @@ export type RejectStatusCode = 486 | 603 | 503;
 /**
  * What `call.reject()` takes, a VoiceML addition: the SIP response the
  * decline is answered with. A bare `reject()` answers 600 Busy Everywhere,
- * which 's platform also reports when a client declines; the explicit
+ * which the platform also reports when a client declines; the explicit
  * `statusCode` lets the application pick the 4xx it wants.
  */
 export interface RejectOptions {

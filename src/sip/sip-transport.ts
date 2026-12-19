@@ -1179,7 +1179,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     // A manual reconnect's connectToken: the Device has already validated it
     // synchronously; the INVITE carries the redeem string the platform's
-    // redemption reads (#568, #160).
+    // redemption reads.
     const reconnect = connectTokenOf(options);
     if (reconnect) {
       call.setReconnect(reconnect);

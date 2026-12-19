@@ -1,6 +1,6 @@
 # 📞 VoiceML RTC SDK
 
-The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a  Voice SDK–compatible `Device` and `Call` API.
+The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a strongly typed `Device` and `Call` API.
 
 ![Version](https://img.shields.io/badge/version-0.4.0-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
@@ -19,7 +19,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - [Authentication](#-authentication)
 - [API Overview](#-api-overview)
 - [Error Handling](#-error-handling)
-- [Migration from the reference SDK](#-migration-from-twiliovoice-sdk)
+- [Migration](#-migration)
 - [Related Projects](#-related-projects)
 - [Development](#-development)
 - [API Documentation](#-api-documentation)
@@ -34,15 +34,15 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Closed typed event emitter.** Misspelled event names on `Device` and `Call` fail at compile time.
 - **Dual package distribution** — ships ESM and CommonJS builds in one package, each with its own type declarations.
 
-### 📞 Compatible Voice Surface
+### 📞 The Voice Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
 - **Exact state machines** — `Device` (`unregistered`, `registering`, `registered`, `destroyed`) and `Call` (`pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`) enforce legal transitions and event ordering independently of the transport.
-- **-compatible error codes** — `VoiceMLError` carries 's numeric codes (`20104`, `31002`, `31103`, `31201`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
+- **The platform's error codes** — `VoiceMLError` carries the numeric codes (`20104`, `31002`, `31103`, `31201`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
 
 ### 🔁 Production-Grade SIP-over-WSS Transport
 - **Built on `sip.js` 0.21.2** (peer dependency) — lazy-loaded on first `register()` or `connect()`, so constructing a `Device` opens no socket.
 - **Access-token authentication** — authenticates SIP digest challenges with a short-lived server-minted VoiceML access token (`token="<JWT>"`), never a SIP password in the browser.
-- **Media resilience** — 's codec order (PCMU, then Opus with in-band FEC), configurable STUN/TURN ICE servers, ICE restart on media loss, RFC 4733 DTMF with SIP `INFO` fallback, and in-dialog SIP `MESSAGE`.
+- **Media resilience** — the codec order PCMU first, then Opus with in-band FEC, configurable STUN/TURN ICE servers, ICE restart on media loss, RFC 4733 DTMF with SIP `INFO` fallback, and in-dialog SIP `MESSAGE`.
 - **Automatic recovery** — jittered exponential-backoff reconnection, browser `online` and `visibilitychange` wake recovery, bounded auth retries, and credential-redacted diagnostic logging.
 - **Pluggable `Transport` seam** — swap in a mock transport for tests or provide a custom transport implementation.
 
@@ -153,7 +153,7 @@ The TURN key never reaches the browser. [examples/cloudflare-turn](examples/clou
 
 ### 1. Mint an access token on your server
 
-The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in 's access-token format, signed with an API key's secret. With Node and no dependencies:
+The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. With Node and no dependencies:
 
 ```js
 import { createHmac, randomUUID } from 'node:crypto';
@@ -230,8 +230,7 @@ await device.register();
 // parameters). An early failure rejects here, before any Call is exposed —
 // except a microphone the browser refused, which is the call's own failure:
 // connect() still resolves, and the call ends with `disconnect`, then
-// `error` 31401. With no network, this waits until there is one, as
-// 's does.
+// `error` 31401. With no network, this waits until there is one.
 const outgoing = await device.connect({
   params: { To: '+12025550123', accountRef: 'order-42' },
 });
@@ -284,7 +283,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
 | `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
-| `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls, as 's is; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
+| `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
 
 ### `Call`
@@ -309,14 +308,14 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
 | `iceServers` | Public Google and Cloudflare STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
-| `codecPreferences` | `['pcmu', 'opus']` | Audio codecs this device lists first in its SDP, in order — 's default. The others the browser has follow. The answering side selects the codec. `['opus', 'pcmu']` puts Opus, with its in-band error correction, first |
+| `codecPreferences` | `['pcmu', 'opus']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. `['opus', 'pcmu']` puts Opus, with its in-band error correction, first |
 | `codecs` | all the browser has | The only audio codecs to offer and to answer with, in the order of `codecPreferences`. CN and `telephone-event` stay |
 | `maxAverageBitrate` | none | The average bitrate of Opus to ask the other side for at most, in bits a second: `6000` to `510000`, and any other value is ignored |
-| `dscp` | `true` | Marks the audio of calls as high priority on the network, 's option of the same name: the DSCP marking of the media packets, in the browsers that do it. `updateOptions({ dscp })` changes it for the calls from now on |
+| `dscp` | `true` | Marks the audio of calls as high priority on the network: the DSCP marking of the media packets, in the browsers that do it. `updateOptions({ dscp })` changes it for the calls from now on |
 | `registerExpires` | `600` | SIP `REGISTER` expiry interval in seconds |
 | `reconnectMinMs` / `reconnectMaxMs` | `100` / `20000` | Exponential backoff bounds in milliseconds |
 | `reconnectJitter` | `true` | Makes each reconnect delay up to 40 percent longer or shorter |
-| `maxCallSignalingTimeoutMs` | `0` | For how long after its signalling connection drops a call has it retried at least once a second. Also an option of the `Device`, as in 's SDK |
+| `maxCallSignalingTimeoutMs` | `0` | For how long after its signalling connection drops a call has it retried at least once a second. Also an option of the `Device` |
 | `keepAliveIntervalMs` | `10000` | After how long without a message the signalling connection is checked. One on which nothing arrives for 5 more seconds is opened again. `0` leaves only the checks when the browser comes online or the page is shown |
 | `dtmfPauseMs` | `500` | Duration of each `w` pause in `sendDigits()` |
 | `credentials` | `resolveTokenCredentials` | Custom access-token-to-SIP-credentials resolver |
@@ -345,13 +344,13 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 
 ## 🚨 Error Handling
 
-Every transport, authorization, and media failure is a `VoiceMLError` with 's numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. The SDK raises these itself:
+Every transport, authorization, and media failure is a `VoiceMLError` with the platform's numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. The SDK raises these itself:
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
 | `20101` | `AccessTokenInvalidVoice` | The access token cannot be read or grants no identity, or the platform could not validate it |
 | `20104` | `AccessTokenExpiredVoice` | The access token has expired. Registration stops until `updateToken()` |
-| `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know. Also the first of the two errors of a connection that cannot be opened, as in 's SDK |
+| `31000` | `UnknownError` | No more precise code applies: for example a ringing `client:` call that was rejected, or a platform code the SDK does not know. Also the first of the two errors of a connection that cannot be opened |
 | `31002` | `ConnectionDeclined` | Call declined or destination unavailable (`410`, `480`, `600`) |
 | `31003` | `ConnectionTimeout` | Signaling or answer timed out (`408`, `504`), the media connection was interrupted in a browser that cannot show an ICE restart finish, or the 30 seconds' ICE retry budget ran out |
 | `31005` | `SignalingConnectionClosed` | The WebSocket signaling connection broke, or could not be opened: `31000` comes just before it then |
@@ -368,9 +367,9 @@ Every transport, authorization, and media failure is a `VoiceMLError` with 's nu
 | `31480` | `TemporarilyUnavailable` | The destination cannot take the call now (`503`) |
 | `31486` | `BusyHere` | The destination declined with busy (`486`) |
 | `31603` | `Decline` | The destination declined the call (`603`) |
-| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`), or a request had no answer in 10 seconds. A refused `register()` or `unregister()` reports it too when the registrar answers with a call-destination status (`404`, `410`, `480`, `486`, `600`, `603`, `503`): the destination codes above belong to the call path, as  reports a failed registration with signalling codes |
+| `53000` | `SignalingConnectionError` | The platform could not serve a request (`500`, `502`), or a request had no answer in 10 seconds. A refused `register()` or `unregister()` reports it too when the registrar answers with a call-destination status (`404`, `410`, `480`, `486`, `600`, `603`, `503`): the destination codes above belong to the call path |
 | `53001` | `SignalingConnectionDisconnected` | Given with a call's `reconnecting`: its signalling connection was lost, or could not be reopened. The audio goes on meanwhile |
-| `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key; 's SDK only logs it) or cannot read the call's statistics |
+| `53405` | `MediaConnectionFailed` | Media connection failed: an offer on a call in progress found the call gone from the platform (`481`, `408`), or was refused while the media had failed. Also raised, without ending the call, when the browser refuses to play the remote audio (a `PlaybackError`; it is tried again on the next click or key) or cannot read the call's statistics |
 
 These come only from the platform, which names the code in its answer:
 
@@ -390,7 +389,7 @@ These come only from the platform, which names the code in its answer:
 | `31212` | `PayloadSizeExceeded` | The message is larger than the platform takes |
 | `31400` | `BadRequest` | The platform could not read the request |
 
-The signalling has numbers of its own for two faults of a token. As in 's SDK, the errors you get carry the general code instead, so do not check for these:
+The signalling has numbers of its own for two faults of a token. The errors you get carry the general code instead, so do not check for these:
 
 | Code | `ErrorCode` constant | Raised as |
 | --- | --- | --- |
@@ -423,76 +422,59 @@ call.on('error', (err: VoiceMLError) => {
 });
 ```
 
-Misuse of the API is different: a call the code should not have made throws, or rejects with, `InvalidStateError`, `InvalidArgumentError` or `NotSupportedError`. As in 's SDK these are plain errors with a `name` and a `message`, no `code`, and no `error` event.
+Misuse of the API is different: a call the code should not have made throws, or rejects with, `InvalidStateError`, `InvalidArgumentError` or `NotSupportedError`. These are plain errors with a `name` and a `message`, no `code`, and no `error` event.
 
-## 🔁 Migration from `the reference SDK`
+## 🔁 Migration
 
 Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
 
-The promise boundaries match 's: `register()` and `unregister()` reject
+The promise boundaries: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
 `connect()` rejects an initial input or INVITE setup failure before
 returning a Call. Neither `register()` nor `connect()` gives up on a connection
 that cannot be opened: each attempt the network fails raises `error` twice (31000 and
 31005), and they go on once the network is back. A socket that is accepted and never
-speaks is given up after 5 seconds and tried again without an error, as 's SDK does. After it resolves, later call failures use the Call `error`
+speaks is given up after 5 seconds and tried again without an error. After it resolves, later call failures use the Call `error`
 and `disconnect` events, so both promise handling and event handling belong in
 the migrated code.
 
 ```ts
-// Before: 
-import { Device } from 'the reference SDK';
-
-const device = new Device(Token, { logLevel: 'warn' });
-await device.register();
-// Early setup rejects the promise; no Call is returned.
-const call = await device.connect({ params: { To: '+12025550123' } });
-// Failures after that boundary arrive on the returned Call.
-call.on('error', (error) => console.error(error));
-```
-
-```ts
-// After: VoiceML
 import { Device } from '@voicetel.com/voiceml-rtc';
 
 const device = new Device(voicemlToken, { logLevel: 'warn' });
 await device.register();
-// The same early-setup rejection boundary applies here.
+// Early setup rejects the promise; no Call is returned.
 const call = await device.connect({ params: { To: '+12025550123' } });
 call.on('error', (error) => console.error(error));
 ```
 
-The comparison below is with the type declarations of `the reference SDK` 2.19.2.
-
-### What matches
+### The contract
 
 - Every event of `Device` and `Call`, with its arguments, and every state of both.
 - What becomes of an exception in a listener, and of an `error` that nobody listens for; which errors are raised on the `Device` and which on the `Call`; and whether `error` comes before `disconnect` or after it. See [Events and exceptions](docs/state-machines.md#events-and-exceptions).
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - `new Device(token)`, with nothing else to configure.
 - The methods and accessors of both, except for those in the next two tables.
-- The default call-quality events  publishes: the per-second sample batches (`quality-metrics-samples`), the network and audio quality warnings and their clearings, and the lost ICE connectivity. They go to the platform's EndpointEvents endpoint, as `postFeedback` does.
+- The default call-quality events: the per-second sample batches (`quality-metrics-samples`), the network and audio quality warnings and their clearings, and the lost ICE connectivity. They go to the platform's EndpointEvents endpoint, as `postFeedback` does.
 - The `allowIncomingWhileBusy`, `closeProtection`, `dscp`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
 
-### What differs
+### Notes for migration
 
-These are the differences a migration is most likely to meet. **[Differences from 's Voice SDK](docs/-differences.md) is the whole list, with the reason for each and what to check.**
+These are the behaviours a migration is most likely to meet:
 
-|  | This SDK |
-| --- | --- |
-| `call.status()` says `open` as soon as a lost signalling connection is back, though the media is still lost | It says `reconnecting` until both are back: nobody can hear anything before that. `reconnecting` and `reconnected` are raised as by 's |
-| `updateOptions({ fileInputStream })` gives the stream to later calls only | It changes the calls in progress over to it as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. As with 's, `device.audio` is not told of the stream |
-| With `fileInputStream` set, `setInputDevice()` changes current calls but later calls use the file stream again | The microphone selection replaces file input for later calls too. Call `updateOptions({ fileInputStream })` again to return to file input |
-| `edge` picks a region | The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others |
-| `rtcConfiguration` of a call is the whole configuration of its `RTCPeerConnection` | It goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio |
-| `codecPreferences`, default PCMU then Opus | `sip.codecPreferences`, the same default; `['opus', 'pcmu']` puts Opus first, with its in-band error correction |
-| A hangup made while the signalling connection is lost is not sent | It is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends |
-| Errors are subclasses of `the reference error class` | Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode` |
+- A call whose signalling connection is back reports `reconnecting` until the media is back too: nobody can hear anything before that. `reconnecting` and `reconnected` follow the media as well as the signalling.
+- `updateOptions({ fileInputStream })` changes the calls in progress over to the new stream as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. `device.audio` is not told of the stream.
+- With `fileInputStream` set, the microphone selection replaces file input for later calls too. Call `updateOptions({ fileInputStream })` again to return to file input.
+- The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others.
+- A call's `rtcConfiguration` goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio.
+- The codec default is PCMU then Opus (`sip.codecPreferences`); `['opus', 'pcmu']` puts Opus first, with its in-band error correction.
+- A hangup made while the signalling connection is lost is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends.
+- Errors are `VoiceMLError`. Use `isVoiceMLError()` and compare `code` with `ErrorCode`.
 
 ### What is absent
 
-From JavaScript, an option that is not supported is ignored without a warning. In TypeScript each is a compile error. The `Device` options are left out on purpose; see [What is absent](docs/-differences.md#what-is-absent).
+From JavaScript, an option that is not supported is ignored without a warning. In TypeScript each is a compile error. The `Device` options are left out on purpose.
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
@@ -502,7 +484,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 ### Sounds
 
-The SDK plays sounds at the moments 's does, and all of them are on from the beginning:
+The SDK plays sounds, and all of them are on from the beginning:
 
 | Sound | Played | Turn off with |
 | --- | --- | --- |
@@ -511,9 +493,9 @@ The SDK plays sounds at the moments 's does, and all of them are on from the beg
 | Ended | Once, when a call ends. Not when it was cancelled, rejected or ignored | `device.audio.disconnect(false)` |
 | Digits | A short tone for each digit of `sendDigits()` | `device.audio.digits(false)` |
 
-**In an application for Android or iOS, turn the ringtone off.** The system rings there, and the two would play at once. **An application whose dialpad plays its own tones** — the Salesforce dialpad does — should call `device.audio.digits(false)`, or the agent hears every digit twice. The toggle is a VoiceML addition: 's SDK has no way to turn these tones off, so code that leaves it alone keeps them on. Only the tones are affected; the digits still reach the wire.
+**In an application for Android or iOS, turn the ringtone off.** The system rings there, and the two would play at once. **An application whose dialpad plays its own tones** — the Salesforce dialpad does — should call `device.audio.digits(false)`, or the agent hears every digit twice. The toggle is a VoiceML addition: code that leaves it alone keeps the tones on. Only the tones are affected; the digits still reach the wire.
 
-The sounds are not 's recordings. They are made in the SDK, so nothing is loaded from a network. To play your own, give their URLs:
+The sounds are not recordings. They are made in the SDK, so nothing is loaded from a network. To play your own, give their URLs:
 
 ```ts
 const device = new Device(token, { sounds: { incoming: '/sounds/ring.mp3' } });
@@ -523,7 +505,7 @@ The ringtone is played on `device.audio.ringtoneDevices` and the others on `spea
 
 ### Codecs
 
-The default codec order is 's: PCMU first, then Opus, with the others
+The default codec order is PCMU first, then Opus, with the others
 the browser has following in its own order. To put Opus first — with its
 in-band error correction — set `codecPreferences`:
 
@@ -532,7 +514,7 @@ const device = new Device(token, { codecPreferences: ['opus', 'pcmu'] });
 ```
 
 Both `codecPreferences` and `maxAverageBitrate` are also options of the
-`Device` itself, as in 's SDK, and so is `dscp`.
+`Device` itself, and so is `dscp`.
 
 This is the order in which this device lists its codecs, and the others the
 browser has follow. It does not decide the codec of the call: the side that
@@ -554,7 +536,7 @@ An immediate `486` reports `31486 BusyHere`, and an immediate `600` reports
 
 ### The decline's status
 
-A bare `reject()` answers `600 Busy Everywhere`, as 's platform does
+A bare `reject()` answers `600 Busy Everywhere`, as the platform does
 when a client declines. A `6xx` is relayed to the caller at once; a `4xx`
 waits for every branch of a forked call to finish, which can leave the caller
 ringing for tens of seconds. The optional `statusCode` — a VoiceML addition —
@@ -615,13 +597,10 @@ npm run demo
 
 - `npm run build` writes ESM to `dist/esm` with its declarations in `dist/types`, and CommonJS with its declarations to `dist/cjs`. The source maps contain the source.
 - `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also loads the built package with native ESM `import` and CommonJS `require`, and compiles TypeScript projects of each kind against the packed tarball. `npm run check:exports` checks the same resolution with `@arethetypeswrong/cli`.
-- Set `VOICEML_SERVER_DIR` to a trusted checkout of the VoiceML server to run [Voice contract tests](docs/voice-parity.md) automatically after `npm test`. `npm run test:voice -- --twilio` also compares selected live  responses with the recorded goldens.
-- `npm run test:rtc` runs [browser SDK comparisons](docs/rtc-parity.md) against the captured  Voice SDK reference. Install Chromium first with `npx playwright-core install chromium`. Live comparisons require explicit flags.
 - `npm run demo` builds the package and serves a demo page at `http://localhost:8080/demo/` (override the port with `PORT`) that registers a device and places or takes calls.
 
 ## 📖 API Documentation
 
-- **Differences from 's SDK:** [docs/-differences.md](docs/-differences.md)
 - **State machines:** [docs/state-machines.md](docs/state-machines.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
 - **Push wake:** [docs/push.md](docs/push.md)

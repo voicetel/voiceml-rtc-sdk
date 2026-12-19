@@ -194,7 +194,7 @@ describe('SipTransportCall uncovered branches', () => {
     expect(errors[0].code).toBe(ErrorCode.MediaConnectionFailed);
   });
 
-  // Approved difference (#168, owner decision 2026-12-16):  delivers DTMF
+  // Approved difference:  delivers DTMF
   // and messages during ringback; this SDK refuses both until the dialog is
   // Established. The platform delivers no digits before the answer yet,
   // and sip.js 0.21.2 refuses an in-dialog MESSAGE on an

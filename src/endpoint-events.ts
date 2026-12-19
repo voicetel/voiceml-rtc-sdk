@@ -1,4 +1,4 @@
-// EndpointEvents publication, following 's event shape and outbox
+// EndpointEvents publication, following the platform's event shape and outbox
 // boundaries: call feedback, the per-second quality samples and the quality
 // warnings a call raises. This is deliberately not a general application
 // event API: only a Call's own events can create entries here.
@@ -20,7 +20,7 @@ interface FeedbackCall {
   readonly outboundConnectionId?: string | undefined;
 }
 
-/** A per-second quality sample with the volumes of its second, as  batches them. */
+/** A per-second quality sample with the volumes of its second. */
 export interface MetricsSample extends CallSample {
   /** The input volume in force when the sample was taken. */
   inputVolume?: number | undefined;
@@ -89,7 +89,7 @@ function feedbackEntry(
   );
 }
 
-/** 's `_defaultPayload(connection)`: what every call event carries. */
+/** What every call event carries. */
 function defaultPayload(direction: CallDirection, call: FeedbackCall, dscp: boolean): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     aggressive_nomination: false,
@@ -101,14 +101,14 @@ function defaultPayload(direction: CallDirection, call: FeedbackCall, dscp: bool
     direction,
   };
   const callSid = call.parameters.CallSid;
-  // As : a temporary identifier is not a CallSid on the wire.
+  // A temporary identifier is not a CallSid on the wire.
   if (callSid && !callSid.startsWith('TJ')) payload.call_sid = callSid;
   if (call.outboundConnectionId) payload.temp_call_sid = call.outboundConnectionId;
   if (call.codec) payload.audio_codec = call.codec;
   return payload;
 }
 
-/** A general event envelope, the shape 's publisher posts. */
+/** A general event envelope, the shape the platform's publisher accepts. */
 function eventEntry(
   level: 'INFO' | 'WARN',
   group: string,
@@ -130,7 +130,7 @@ function eventEntry(
   };
 }
 
-/** 's `formatMetric`: the wire shape of one quality sample. */
+/** The wire shape of one quality sample. */
 function formatMetric(sample: MetricsSample): Record<string, unknown> {
   return {
     audio_codec: sample.codecName,
@@ -242,7 +242,7 @@ export class EndpointEvents {
     }
   }
 
-  /** Learns 's /v4/EndpointEvents URL from authenticated setup metadata. */
+  /** Learns the /v4/EndpointEvents URL from authenticated setup metadata. */
   setEndpoint(value: string): void {
     if (this.destroyed) return;
     // Without an explicit custom endpoint, only VoiceML's hosted API zone is
@@ -266,23 +266,23 @@ export class EndpointEvents {
     metadata: Readonly<Record<string, string>> = this.publisherMetadata,
   ): Promise<void> {
     if (this.destroyed) return Promise.resolve();
-    // Non-error events without either call identifier are dropped, as 's
-    // publisher does. Never publish an uncorrelated event just because an
-    // endpoint happened to be discovered through REGISTER first.
+    // Non-error events without either call identifier are dropped, as the
+    // publisher contract has it. Never publish an uncorrelated event just
+    // because an endpoint happened to be discovered through REGISTER first.
     if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
     this.entries.push(feedbackEntry(score, issue, direction, call, this.now(), this.generation, metadata, this.dscpOf()));
     this.enforceBounds();
 
     // A direct send resolves after its first attempt. Anything behind another
-    // send or retry is buffered and resolves immediately, as 's outbox.
+    // send or retry is buffered and resolves immediately.
     if (!this.endpoint || this.sending || this.retryTimer) return Promise.resolve();
     return this.sendNext();
   }
 
   /**
-   * Posts a batch of per-second quality samples, as 's
-   * quality-metrics-samples/metrics-sample: one event whose payload is the
-   * batch, each sample field-mapped as 's formatMetric and merged with
+   * Posts a batch of per-second quality samples, as the
+   * quality-metrics-samples/metrics-sample event: one event whose payload is
+   * the batch, each sample field-mapped to the wire shape and merged with
    * the call's identity.
    */
   postMetrics(
@@ -293,7 +293,7 @@ export class EndpointEvents {
   ): Promise<void> {
     if (this.destroyed || samples.length === 0) return Promise.resolve();
     // Non-error events without either call identifier are dropped, as
-    // 's publisher does.
+    // the publisher contract has it.
     if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
     const payload = samples.map(formatMetric).map((sample) => ({ ...sample, ...this.metricFields(direction, call) }));
     this.entries.push(eventEntry(
@@ -304,7 +304,7 @@ export class EndpointEvents {
     return this.sendNext();
   }
 
-  /** The call's identity, merged into every sample of a batch, as 's _createMetricPayload. */
+  /** The call's identity, merged into every sample of a batch. */
   private metricFields(direction: CallDirection, call: FeedbackCall): Record<string, unknown> {
     const callSid = call.parameters.CallSid;
     return {
@@ -316,7 +316,7 @@ export class EndpointEvents {
   }
 
   /**
-   * Posts one call-quality event, as 's publisher.post: the payload
+   * Posts one call-quality event: the payload
    * merges over the call's default payload.
    */
   postQualityEvent(
@@ -393,7 +393,7 @@ export class EndpointEvents {
       });
       if (response.ok) {
         // A response is not delivered until its body has completed. A reset or
-        // timeout while reading it is therefore retryable, like 's request.
+        // timeout while reading it is therefore retryable.
         await response.text();
         return { kind: 'accepted' };
       }
@@ -419,7 +419,7 @@ export class EndpointEvents {
       return;
     }
     // The destroy drain has its own terminal logging. An ordinary in-flight
-    // result after destroy is ignored, as 's outbox does.
+    // result after destroy is ignored.
     if (this.destroyed) return;
     if (outcome.kind === 'drop') {
       this.logFailure(outcome);
