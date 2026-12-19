@@ -4,9 +4,43 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+The type declarations are compatible with 0.3.0, but four behaviours an application can see have changed: they are in bold below, and [Moving from 0.3.0](#moving-from-030) says what to check.
+
 ### Changed
 
+- **`messageSent` carries exactly what was given to `call.sendMessage()`**, as in 's SDK 2.19: `{ content, contentType, messageType, voiceEventSid }` and nothing else. **A `contentType` that was left out is `undefined` in the event**, where it was `application/json`; that default is now applied on the wire alone, in the body of the SIP `MESSAGE`. The 0.2.0 note that `contentType` "defaults to `application/json`" holds for the message sent, no longer for the event.
+- **`call.sendMessage()` no longer checks `contentType`**, as 's does not: a malformed or non-JSON media type is sent and returns a SID, where it threw. The type travels inside the JSON body of the SIP `MESSAGE`, never in a header.
+- **A `PreflightTest` listener that throws stops the listeners after it, and its exception propagates**, as 's does: out of `stop()` when `stop()` ended the test, and as an uncaught exception where the network or a timer ended it. Before, the other listeners still ran and the exception was reported apart. The test's status, timers and fake microphone are settled before the event, and the echo timer is armed before `connected`.
+- **`device.updateOptions({ fileInputStream })` takes effect.** It was accepted and ignored. The calls in progress change over to clones of the new stream, all of them or none, and later calls start from it; `device.audio` is not told of it, as in 's SDK. **It throws `NotSupportedError` for a transport without `useInputStream`, and `InvalidArgumentError` for a value that is not a stream**, both before any option changes. A call that cannot change over leaves the input as it was, and the device raises `error` — 53405 `MediaConnectionFailed` unless the failure has a code of its own.
 - The  reference for the parity suites is `the reference SDK` 2.19.2. Its token-expiry timer fix resolves the difference the list in `docs/-differences.md` kept as number 10 ("Only the token in use gives `tokenWillExpire`"): both SDKs now raise the notice for the token in use alone, so the difference was removed from the list.
+
+### Fixed
+
+- A final `3xx` redirect is a refusal everywhere, and no longer leaves a request pending: `unregister()` rejects with the mapped error; an in-dialog `MESSAGE`, and the SIP `INFO` fallback of `sendDigits()`, report it at once instead of after the ten-second unanswered-request deadline; and a call whose recovery re-INVITE or ICE-restart re-INVITE is redirected ends, instead of being left reconnecting.
+- A `register()` started while an `unregister()` is finishing — from inside the first `unregistered` event included — is kept: the old unregister's completion no longer marks the newer registration `unregistered`, nor removes one that is still being set up.
+- A device that stays `registered` after a refused `unregister()` refreshes its registration before the binding the registrar granted expires. The refresh counted from the lifetime the `REGISTER` asked for, so a registrar that granted 60 seconds of a requested 600 left the device unreachable for most of each interval.
+- The audio processors of `device.audio` are safe against late results:
+  - A processed stream is kept with the processor that made it. One whose creation is still running when its processor is removed or replaced, or `device.audio` destroyed, is torn down through that processor, and the calls get the raw stream, where before it was stored where no cleanup could reach it.
+  - A remote processor's result that arrives after it was removed or replaced, or after its call ended, no longer replaces the stream the call plays.
+  - Each call owns its processed remote stream: a newer processing of the same call destroys the older one, and a call's is destroyed when that call ends, and no longer only when the processor is removed. `device.audio.retainRemoteStreams()`, which `Device` calls, does it.
+  - A local processor added before the microphones are known — straight after `new Device()`, or before permission is given — acquires through the processor once one is listed, and no longer leaves the calls on raw audio.
+  - A microphone in use that is taken out releases the processed stream with the raw one: `inputStream` reports nothing, its tracks stop and the volume measurement ends. With no other microphone, a local processor in force acquires through the next one that is plugged in.
+  - A processed local stream that lands after the call it was made for has taken its input, or given it up, is destroyed through its processor, and no longer left running with no consumer.
+- A codec restriction (`sip.codecs`) whose codecs the browser does not offer leaves the offer as the browser made it. Before, the audio line was left with comfort noise and `telephone-event` alone, an offer no peer can play.
+- The reconnect credential in the `X-VoiceML-Reconnect` header of a takeover INVITE, and of the replies that carry a new one, is taken out of every logged line, as `Authorization` is. At `trace` it was logged verbatim.
+
+### Added
+
+- Declared minimum runtimes: Chrome and Edge 103, Firefox 100, Safari 16.0, iOS and iPadOS 16.0 (Safari and WKWebView, Capacitor included), Android System WebView 103 and Electron 20, with the features behind each in `docs/runtime-support.md`. The package is ES2022 with no polyfills, and CI checks the syntax and the built-ins of `dist/esm`, `dist/cjs` and `sip.js` against these versions.
+- Release gates: `npm publish` runs the local gate (lint, type check, unit tests, build, the offline parity differentials and the export checks) first; `docs/release.md` is the checklist that ties the live lanes to the commit released; a `v*` tag runs the strict live call gate and the platform matrix again on that commit; and every pull request runs the offline parity in a real Chromium.
+- `CHANGELOG.md` is shipped in the package.
+
+### Moving from 0.3.0
+
+- Code that reads `contentType` from `messageSent` has to treat `undefined` as `application/json`.
+- Code that relied on `sendMessage()` throwing for a bad `contentType` has to check the type itself.
+- A `PreflightTest` listener should not throw: an exception now stops the listeners after it and comes out of `stop()`, or is uncaught.
+- Code that passed `fileInputStream` to `updateOptions()` and expected nothing to happen now changes the input of the calls in progress. With a custom `Transport` that has no `useInputStream`, the call throws `NotSupportedError`.
 
 ## [0.3.0] - 2026-12-18
 
