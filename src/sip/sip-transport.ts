@@ -77,7 +77,7 @@ export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 const DEFAULT_REGISTER_EXPIRES = 600;
-// The backoff of 's SDK: 0.1 s, doubled each time up to 20 s, and each
+// The backoff: 0.1 s, doubled each time up to 20 s, and each
 // delay up to 40 percent longer or shorter.
 const DEFAULT_RECONNECT_MIN_MS = 100;
 const DEFAULT_RECONNECT_MAX_MS = 20_000;
@@ -142,7 +142,7 @@ export interface SipTransportOptions {
 
   /**
    * Preferred audio codecs in priority order. The others the browser has
-   * follow. Defaults to `['pcmu', 'opus']`, 's own order; pass
+   * follow. Defaults to `['pcmu', 'opus']`; pass
    * `['opus', 'pcmu']` to put Opus first.
    */
   codecPreferences?: readonly string[] | undefined;
@@ -161,8 +161,8 @@ export interface SipTransportOptions {
   maxAverageBitrate?: number | undefined;
 
   /**
-   * Marks the audio of calls as high priority on the network, 's
-   * `dscp` option. Defaults to `true`, as 's does.
+   * Marks the audio of calls as high priority on the network: the
+   * `dscp` option. Defaults to `true`.
    */
   dscp?: boolean | undefined;
 
@@ -276,7 +276,7 @@ function durationOrZero(options: DurationOptions, name: DurationOption, usual: n
 }
 
 /**
- * Whether a connection broke, for which 's SDK raises an error, and was
+ * Whether a connection broke, for which the SDK raises an error, and was
  * not closed by the platform in good order, for which it raises none. sip.js
  * gives the WebSocket's close code in the text alone.
  */
@@ -343,7 +343,7 @@ function isWaiting(registerer: Registerer): boolean {
 
 /**
  * The registration lifetime the registrar granted, from the Contact header of
- * its accepted answer (`<sip:…>;expires=60`, as  writes it). Undefined
+ * its accepted answer (`<sip:…>;expires=60`). Undefined
  * when the answer carries none.
  */
 export function grantedExpiryFrom(contact: string | undefined): number | undefined {
@@ -477,7 +477,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly calls = new Set<SipTransportCall>();
   /** Why the socket could not be opened, until the calls have been told. */
   private unopened: VoiceMLError | undefined;
-  /** Attempts the SDK gave up itself. They raise no error, as 's SDK raises none. */
+  /** Attempts the SDK gave up itself. They raise no error. */
   private readonly silentFailures = new WeakSet<VoiceMLError>();
   /** What calls could not send while signalling was down, oldest first. */
   private unsent: Array<{ send: () => void; until: number; termination?: boolean }> = [];
@@ -554,7 +554,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
    * The audio helper's call-time capture, set by the Device once its audio
    * helper exists: called as a call is about to open its microphone with no
    * stream held, so a local processor can open the default microphone
-   * through itself first, as 's calls do. What it starts is the
+   * through itself first. What it starts is the
    * pending input change the call's capture waits for.
    */
   localInputOpener?: (() => void) | undefined;
@@ -764,7 +764,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /**
    * Changes the options of later calls without recreating the transport: the
    * codec order, the Opus bitrate asked for, and how long a call retries its
-   * signalling. Calls in progress keep what they were made with, as 's.
+   * signalling. Calls in progress keep what they were made with.
    */
   updateOptions(options: TransportUpdateOptions): void {
     this.events.setMetadata(options);
@@ -1019,8 +1019,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   // A WebSocket that cannot be opened raises an `error` and then a `close`,
-  // and 's SDK raises an error for each: 31000, and then 31005. A socket
-  // the SDK gave up itself is another matter: 's SDK says nothing of it.
+  // and the SDK raises an error for each: 31000, and then 31005. A socket
+  // the SDK gave up itself is another matter: the SDK says nothing of it.
   private emitFailure(error: VoiceMLError): void {
     if (this.silentFailures.has(error)) {
       return;
@@ -1194,10 +1194,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     } catch (error) {
       const failure = asVoiceMLError(error);
       if (isMicrophoneError(failure)) {
-        // 's 2.19.2 resolves connect() with the Call whose microphone
-        // was refused: the call ends — disconnect, then the error — once the
-        // Device has exposed it. The next turn, so the Device's own
-        // continuation attaches the public Call first.
+        // The 2.19.2 reference resolves connect() with the Call whose
+        // microphone was refused: the call ends — disconnect, then the
+        // error — once the Device has exposed it. The next turn, so the
+        // Device's own continuation attaches the public Call first.
         setTimeout(() => call.failInitialInput(failure), 0);
         return call;
       }
@@ -1443,7 +1443,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
-  // As with 's SDK, a call is told of each attempt to open the socket
+  // A call is told of each attempt to open the socket
   // again that fails, after the device's error.
   private reportUnopened(error: VoiceMLError): void {
     if (error === this.unopened) {
@@ -1733,8 +1733,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
-  // Connects, and waits for a connection that cannot be opened yet, as
-  // 's SDK does for register() and connect(). Each attempt the network
+  // Connects, and waits for a connection that cannot be opened yet, as the
+  // register() and connect() methods wait. Each attempt the network
   // fails raises its error, each one the SDK gives up itself raises none, and
   // the next follows the backoff. What the platform refuses, and what ends
   // the transport, are thrown.
@@ -1910,7 +1910,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // Makes the media handler of a call, with what the application gave for this
   // one over what every call has. A configuration the browser refuses is
-  // reported as 's SDK does.
+  // reported the documented way.
   private makeHandler(
     factory: SessionDescriptionHandlerFactory,
     session: Session,
@@ -2298,7 +2298,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // A signaling socket that closed, or could not be opened, as an error of the
   // SDK: one that already is, as it is; what sip.js says of it, a 31005 in the
-  // words of 's SDK, which name no socket, with the words of sip.js kept
+  // documented wording, which names no socket, with the words of sip.js kept
   // as the cause.
   private lostSocket(error: unknown): VoiceMLError {
     return isVoiceMLError(error) ? error : voiceMLError(ErrorCode.SignalingConnectionClosed, undefined, error);
@@ -2329,7 +2329,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // register() fails with the same error, for its caller to report.
     const told = this.registerCalls > 0 && abandoned !== undefined && this.registerPromise === undefined;
 
-    // In the order of 's SDK: what happened, and then what it means.
+    // In the documented order: what happened, and then what it means.
     if (broken && !told) {
       this.emit('error', this.lostSocket(error));
     }
@@ -2337,7 +2337,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.callsLoseSignalling();
     this.registrationEnded();
     // The device is unregistered with its socket, which is what unregister()
-    // waits for, as 's does. sip.js would say so after 32 seconds.
+    // waits for. sip.js would say so after 32 seconds.
     this.settleUnregister?.();
     this.scheduleReconnect();
   }
