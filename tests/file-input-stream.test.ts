@@ -29,6 +29,12 @@ function holding(): { transport: FakeTransport; held: MediaStream[]; constraints
   return { transport, held, constraints };
 }
 
+/** An object with what a call uses of a MediaStream. */
+function streamLike(): MediaStream {
+  const stream = { getAudioTracks: () => [], clone: () => stream };
+  return stream as unknown as MediaStream;
+}
+
 async function settled(): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) {
     await Promise.resolve();
@@ -62,8 +68,8 @@ describe('the Device option fileInputStream', () => {
 
 describe('updateOptions({ fileInputStream })', () => {
   it('hands the new stream to the transport at once, with no constraint', async () => {
-    const first = {} as MediaStream;
-    const second = {} as MediaStream;
+    const first = streamLike();
+    const second = streamLike();
     const { transport, held, constraints } = holding();
     const device = new Device(token(), { transport, fileInputStream: first });
     devices.push(device);
@@ -77,7 +83,7 @@ describe('updateOptions({ fileInputStream })', () => {
   });
 
   it('gives a device created without one its first stream', async () => {
-    const stream = {} as MediaStream;
+    const stream = streamLike();
     const { transport, held } = holding();
     const device = new Device(token(), { transport });
     devices.push(device);
@@ -108,7 +114,7 @@ describe('updateOptions({ fileInputStream })', () => {
     const device = new Device(token(), { transport });
     devices.push(device);
 
-    expect(() => device.updateOptions({ fileInputStream: {} as MediaStream, dscp: false }))
+    expect(() => device.updateOptions({ fileInputStream: streamLike(), dscp: false }))
       .toThrow(expect.objectContaining({ name: 'NotSupportedError' }));
     // The update is all or nothing: the other options were not passed on.
     expect(update).not.toHaveBeenCalled();
@@ -140,7 +146,7 @@ describe('updateOptions({ fileInputStream })', () => {
     const errors: unknown[] = [];
     device.on('error', (error) => errors.push(error));
 
-    device.updateOptions({ fileInputStream: {} as MediaStream });
+    device.updateOptions({ fileInputStream: streamLike() });
     await vi.waitFor(() => expect(errors).toHaveLength(1));
 
     expect(errors[0]).toMatchObject({ code: 53405 });
@@ -158,11 +164,71 @@ describe('updateOptions({ fileInputStream })', () => {
     const errors: unknown[] = [];
     device.on('error', (error) => errors.push(error));
 
-    device.updateOptions({ fileInputStream: {} as MediaStream });
+    device.updateOptions({ fileInputStream: streamLike() });
     device.destroy();
     fail(new Error('too late'));
     await settled();
 
     expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ['an empty object', {}],
+    ['null', null],
+    ['false', false],
+    ['zero', 0],
+    ['an empty string', ''],
+    ['an object with no clone', { getAudioTracks: () => [] }],
+    ['an object with no getAudioTracks', { clone: () => ({}) }],
+    ['an object whose methods are not functions', { getAudioTracks: [], clone: true }],
+  ])('throws InvalidArgumentError for %s, and changes none of the other options', (_name, value) => {
+    const { transport, held } = holding();
+    const update = vi.fn();
+    Object.assign(transport, { updateOptions: update });
+    const device = new Device(token(), { transport });
+    devices.push(device);
+
+    expect(() => device.updateOptions({
+      fileInputStream: value as unknown as MediaStream,
+      dscp: false,
+      allowIncomingWhileBusy: true,
+      closeProtection: true,
+    })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError' }));
+
+    expect(update).not.toHaveBeenCalled();
+    expect(held).toEqual([]);
+  });
+
+  it('takes a stream-like object together with the other options', async () => {
+    const { transport, held } = holding();
+    const update = vi.fn();
+    Object.assign(transport, { updateOptions: update });
+    const device = new Device(token(), { transport });
+    devices.push(device);
+    const stream = streamLike();
+
+    device.updateOptions({ fileInputStream: stream, dscp: false });
+    await settled();
+
+    expect(held).toEqual([stream]);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it('takes an instance of MediaStream where there is one', async () => {
+    class StubMediaStream {}
+    vi.stubGlobal('MediaStream', StubMediaStream);
+    try {
+      const { transport, held } = holding();
+      const device = new Device(token(), { transport });
+      devices.push(device);
+      const stream = new StubMediaStream() as MediaStream;
+
+      device.updateOptions({ fileInputStream: stream });
+      await settled();
+
+      expect(held).toEqual([stream]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
