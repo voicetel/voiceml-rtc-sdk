@@ -3,12 +3,12 @@
 The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a  Voice SDK–compatible `Device` and `Call` API.
 
 ![Version](https://img.shields.io/badge/version-0.4.0-blue)
-![Node](https://img.shields.io/badge/node-%E2%89%A520.19-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
-[![CI](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml)
+![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
+![Browsers](https://img.shields.io/badge/browsers-Chrome%20%7C%20Edge%20%7C%20Firefox%20%7C%20Safari-blue)
 ![Typed](https://img.shields.io/badge/typed-strict-blue)
+[![CI](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/voicetel/voiceml-rtc-sdk/actions/workflows/ci.yml)
 
-> **Status:** `0.4.0`: the seven behaviour changes over 0.3.0 ( parity for messages, preflight listeners, `fileInputStream`, processor acquisition, the  codec default and the ringing send queue) plus the reliability fixes. Not yet published to npm; install from this repository. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## 📚 Table of Contents
 
@@ -42,53 +42,69 @@ The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https:/
 ### 🔁 Production-Grade SIP-over-WSS Transport
 - **Built on `sip.js` 0.21.2** (peer dependency) — lazy-loaded on first `register()` or `connect()`, so constructing a `Device` opens no socket.
 - **Access-token authentication** — authenticates SIP digest challenges with a short-lived server-minted VoiceML access token (`token="<JWT>"`), never a SIP password in the browser.
-- **Media resilience** — Opus-first codec policy with in-band FEC plus PCMU/PCMA fallback, configurable STUN/TURN ICE servers, ICE restart on media loss, RFC 4733 DTMF with SIP `INFO` fallback, and in-dialog SIP `MESSAGE`.
+- **Media resilience** — 's codec order (PCMU, then Opus with in-band FEC), configurable STUN/TURN ICE servers, ICE restart on media loss, RFC 4733 DTMF with SIP `INFO` fallback, and in-dialog SIP `MESSAGE`.
 - **Automatic recovery** — jittered exponential-backoff reconnection, browser `online` and `visibilitychange` wake recovery, bounded auth retries, and credential-redacted diagnostic logging.
 - **Pluggable `Transport` seam** — swap in a mock transport for tests or provide a custom transport implementation.
+
+### 🎧 Audio, Preflight and Push
+- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds.
+- **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
+- **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
 
 ### 🧪 Tested Offline
 - Full unit and integration test suite running against an in-memory fake SIP registrar, fake WebSocket, and headless WebRTC session description handler — zero network sockets and zero browser binaries required.
 
 ### 📦 Clean Distribution
-- Zero bundled runtime dependencies (`sip.js 0.21.2` as the sole peer dependency).
-- Built with `tsc`; packs only `dist/`, `README.md`, `CHANGELOG.md`, `LICENSE`, and `package.json`.
+- Zero bundled runtime dependencies in the npm package (`sip.js 0.21.2` as the sole peer dependency).
+- A ready-to-load browser bundle with `sip.js` included, for a `<script>` tag.
+- ESM and CommonJS builds with their declarations, built with `tsc`.
 
 ## 🚀 Installation
 
-While the package is unpublished on npm, install directly from GitHub alongside the `sip.js` peer dependency. Pin a released tag, not moving `main`, so the install cannot change what it ships.
+From npm, with the `sip.js` peer dependency:
 
 ```bash
-npm install git+https://github.com/voicetel/voiceml-rtc-sdk.git#v0.4.0 sip.js@0.21.2
+npm install @voicetel.com/voiceml-rtc sip.js@0.21.2
+# or
+pnpm add @voicetel.com/voiceml-rtc sip.js@0.21.2
+# or
+yarn add @voicetel.com/voiceml-rtc sip.js@0.21.2
 ```
 
-Git installs require repository access and lifecycle scripts enabled: `prepare` builds the JavaScript and TypeScript declarations from source. If your package manager blocks dependency builds, run `npm ci` and `npm pack` in a trusted checkout of the same tag and install the resulting `.tgz` alongside `sip.js@0.21.2` in your application.
+Both `import` and `require` work:
 
-### From a CDN
+```js
+const { Device } = require('@voicetel.com/voiceml-rtc');
+```
 
-For a page with no package manager or bundler, the package ships a ready-to-load bundle with sip.js inside. A classic `<script>` sets the global `VoiceML`, which has the same exports as the package (`VoiceML.Device`, `VoiceML.Call`, the errors, `VoiceML.VERSION` and the rest). The CDN URLs serve the files of the npm package, so they work once that version is published there. Pin the version in production, and add [Subresource Integrity](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity) when the page should refuse a changed file:
+### CDN script tag
+
+Without a bundler, load the browser build, which includes `sip.js`, and use the global `VoiceML`:
 
 ```html
 <script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js"></script>
 <script>
   const device = new VoiceML.Device(token);
-  device.register();
 </script>
 ```
 
-The same file is on unpkg (`https://unpkg.com/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js`). An ES module bundle sits next to it, for `<script type="module">`:
+Pin the version, as above, so the page cannot change under you. See [docs/browser-bundle.md](docs/browser-bundle.md).
 
-```html
-<script type="module">
-  import { Device } from 'https://unpkg.com/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.esm.min.js';
-</script>
+### GitHub Packages
+
+The same build is published to GitHub Packages under the owner scope, as `@voicetel/voiceml-rtc`:
+
+```bash
+echo "@voicetel:registry=https://npm.pkg.github.com" >> .npmrc
+npm install @voicetel/voiceml-rtc sip.js@0.21.2
 ```
 
-From the package, that bundle is the `./browser` export, for a tool that should take the SDK with sip.js already inside: `import { Device } from '@voicetel.com/voiceml-rtc/browser'`. [docs/browser-bundle.md](docs/browser-bundle.md) has the details, and [`examples/cdn-script-tag`](examples/cdn-script-tag) is a runnable page.
+GitHub Packages needs a GitHub token with `read:packages` even for public packages. Import it as `@voicetel/voiceml-rtc`; the API is the same.
 
 ### Requirements
 
 - **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`), on one of the [minimum runtime versions](docs/runtime-support.md) below or newer. The package is ES2022 with no polyfills. Live browser checks cover Chromium, Firefox and Safari on macOS; [what is not checked in Safari](docs/sip-transport.md#safari-validation), and Safari on iOS, is listed apart. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
-- **Network:** WSS for signalling and, by default, direct outbound UDP media to the platform's public rtpengine addresses. VoiceML neither hosts TURN nor enables it by default. A TCP-only or otherwise UDP-restricted network needs an application-supplied, validated relay through `sip.iceServers`; STUN alone discovers candidates and does not relay audio.
+- **Network:** WSS for signalling, and outbound UDP from the client to the platform's media servers for the audio. See [Network and TURN](#network-and-turn).
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
 - **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `0.21.2`, exactly: the SDK relies on internals of this version.
@@ -106,7 +122,74 @@ From the package, that bundle is the `./browser` export, for a tool that should 
 
 On iOS, every browser and WKWebView (Capacitor included) runs the system WebKit, so the minimum there is the iOS version. On Android it is the System WebView version. CI checks the built package against these versions ([how](docs/runtime-support.md#the-gate)).
 
+### Network and TURN
+
+VoiceML hosts no TURN relay. A call needs outbound UDP from the client to the platform's media servers. On a network that blocks UDP, the application has to supply its own TURN relay through `iceServers`; STUN only discovers addresses and carries no audio.
+
+By default the SDK uses Google's and Cloudflare's public STUN servers, `stun:stun.l.google.com:19302` and `stun:stun.cloudflare.com:3478` (exported as `DEFAULT_ICE_SERVERS`). To use others, pass your own list, which replaces the default:
+
+```ts
+const device = new Device(token, {
+  sip: { iceServers: [{ urls: 'stun:stun.example.com:3478' }] },
+});
+```
+
+`iceServers: []` uses none. One call can have its own with `connect({ rtcConfiguration: { iceServers } })` or `accept({ rtcConfiguration: { iceServers } })`.
+
+**For networks that block UDP, we recommend [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/).** Your server keeps a Cloudflare TURN key and, for each signed-in user, calls `POST https://rtc.live.cloudflare.com/v1/turn/keys/<TURN_KEY_ID>/credentials/generate-ice-servers` with `Authorization: Bearer <TURN key secret>` and the body `{"ttl": 86400}`. The answer is `{ "iceServers": [...] }`, with short-lived credentials and TURN over UDP, TCP and TLS, on ports 443 and 80 too. Pass that array to the `Device`:
+
+```ts
+// Your server answers with the VoiceML token and Cloudflare's iceServers.
+const session = (await fetch('/api/voiceml/token').then((r) => r.json())) as {
+  token: string;
+  iceServers: RTCIceServer[];
+};
+const device = new Device(session.token, { sip: { iceServers: session.iceServers } });
+```
+
+The TURN key never reaches the browser. [examples/cloudflare-turn](examples/cloudflare-turn) sets this up, with [examples/token-server](examples/token-server) issuing both the token and the TURN credentials. TURN through Cloudflare to the VoiceML media servers has not been validated live yet, so test calls from your users' networks before relying on it.
+
 ## 🏁 Quickstart
+
+### 1. Mint an access token on your server
+
+The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in 's access-token format, signed with an API key's secret. With Node and no dependencies:
+
+```js
+import { createHmac, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+
+const { VOICEML_ACCOUNT_SID, VOICEML_API_KEY, VOICEML_API_SECRET, VOICEML_APP_SID } = process.env;
+const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+function accessToken(identity, ttl = 3600) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' });
+  const claims = encode({
+    iss: VOICEML_API_KEY,
+    sub: VOICEML_ACCOUNT_SID,
+    iat: now,
+    exp: now + ttl,
+    jti: `${VOICEML_API_KEY}-${randomUUID()}`,
+    grants: {
+      identity, // 1 to 121 letters, digits or underscores
+      voice: { incoming: { allow: true }, outgoing: { application_sid: VOICEML_APP_SID } },
+    },
+  });
+  const unsigned = `${header}.${claims}`;
+  return `${unsigned}.${createHmac('sha256', VOICEML_API_SECRET).update(unsigned).digest('base64url')}`;
+}
+
+createServer((request, response) => {
+  // Authenticate your user first, and take the identity from your session.
+  if (request.url !== '/api/voiceml/token') return response.writeHead(404).end();
+  response.writeHead(200, { 'content-type': 'text/plain' }).end(accessToken('alice'));
+}).listen(3000);
+```
+
+`outgoing.application_sid` is the TwiML application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](examples/token-server).
+
+### 2. Register and call from the browser
 
 ```ts
 import { Device, type Call, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
@@ -238,6 +321,28 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `dtmfPauseMs` | `500` | Duration of each `w` pause in `sendDigits()` |
 | `credentials` | `resolveTokenCredentials` | Custom access-token-to-SIP-credentials resolver |
 
+### `device.audio` (`AudioHelper`)
+
+| Member | Kind | Summary |
+| --- | --- | --- |
+| `availableInputDevices` / `availableOutputDevices` | accessor | The microphones and speakers the browser lists, by device ID |
+| `inputDevice` / `setInputDevice(id)` / `unsetInputDevice()` | method | The chosen microphone. It is opened at once and kept across calls |
+| `speakerDevices` / `ringtoneDevices` | accessor | Where calls and the ringtone play: `set()`, `get()`, `delete()`, `test()`. Needs `isOutputSelectionSupported` |
+| `setAudioConstraints(c)` / `unsetAudioConstraints()` | method | Capture constraints for the microphone |
+| `addProcessor(p, isRemote?)` / `removeProcessor(p, isRemote?)` | method | Process the local or the remote audio with your own `AudioProcessor` |
+| `incoming()` / `outgoing()` / `disconnect()` / `digits()` | method | Turn the SDK's sounds on or off (see [Sounds](#sounds)) |
+| `deviceChange`, `inputVolume` | event | Devices plugged in or out, and the microphone level |
+
+### `PreflightTest`
+
+`Device.runPreflight(token, options)` places a test call and reports the network and audio quality before a real call.
+
+| Member | Kind | Summary |
+| --- | --- | --- |
+| `status`, `callSid`, `latestSample`, `report`, `startTime`, `endTime` | accessor | Progress and the final `PreflightReport` |
+| `stop()` | method | Ends the test; it fails with `31008` |
+| `connected`, `sample`, `warning`, `completed`, `failed` | event | The call connected, a sample a second, quality warnings, and the result |
+
 ## 🚨 Error Handling
 
 Every transport, authorization, and media failure is a `VoiceMLError` with 's numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. The SDK raises these itself:
@@ -309,8 +414,8 @@ device.on('error', (err: VoiceMLError) => {
 
 // What goes wrong with a call is raised on the call alone, unless its token was
 // refused. When its media failed, as here, `error` follows `disconnect`; when
-// the far side ended it with an error, `error` comes first. A microphone that
-// fails for an outgoing call rejects device.connect(), before a Call exists.
+// the far side ended it with an error, `error` comes first. A microphone the
+// browser refused ends the call with `disconnect`, then `error` 31401.
 call.on('error', (err: VoiceMLError) => {
   if (err.code === ErrorCode.MicrophonePermissionDenied) {
     console.warn('Microphone access was denied:', err.solutions);
@@ -519,6 +624,9 @@ npm run demo
 - **Differences from 's SDK:** [docs/-differences.md](docs/-differences.md)
 - **State machines:** [docs/state-machines.md](docs/state-machines.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
+- **Push wake:** [docs/push.md](docs/push.md)
+- **Runtime support:** [docs/runtime-support.md](docs/runtime-support.md)
+- **Security policy:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Platform reference docs:** [voicetel.com/docs/api/v0.9/voiceml/](https://voicetel.com/docs/api/v0.9/voiceml/)
 - **SDK catalogue:** [voicetel.com/docs/voiceml-sdks/](https://voicetel.com/docs/voiceml-sdks/)
@@ -528,7 +636,7 @@ npm run demo
 
 - [Michael Mavroudis](https://github.com/mavroudis) — Lead Developer
 
-Contributions welcome. Open an issue describing the change you want to make, or send a pull request against `main`.
+Contributions welcome. Open an issue describing the change you want to make, or send a pull request against `main`; [CONTRIBUTING.md](CONTRIBUTING.md) has the checks.
 
 ## 💖 Sponsors
 
@@ -538,4 +646,4 @@ Contributions welcome. Open an issue describing the change you want to make, or 
 
 ## 📄 License
 
-MIT. See [LICENSE](LICENSE).
+MIT with the Commons Clause restriction. See [LICENSE](LICENSE) and [voicetel.com/legal/](https://voicetel.com/legal/).
