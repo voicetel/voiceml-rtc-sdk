@@ -661,7 +661,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * generation: one removed, replaced or destroyed while this runs neither
    * processes the microphone nor has its result recorded — what it made is
    * torn down through it, and the calls are handed the raw stream until the
-   * reacquisition the removal queued.
+   * reacquisition the removal queued. A result that lands after `take()` or
+   * `discard()` already ran — a sink that never consumes the acquisition,
+   * say — has no consumer either, and is torn down the same way.
    */
   private processLocal(raw: Promise<MediaStream>): LocalCreation {
     const processor = this.localProcessor;
@@ -671,6 +673,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const generation = this.localGeneration;
     const current = (): boolean => !this.destroyed && generation === this.localGeneration;
     let created: MediaStream | null = null;
+    // Whether take() or discard() already ran: once either has, a creation
+    // that lands later belongs to nobody and is destroyed instead of being
+    // recorded where no cleanup could reach it.
+    let settled = false;
     const release = (): void => {
       if (created) {
         destroyProcessed(processor, created);
@@ -682,7 +688,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         return stream;
       }
       const processed = await processor.createProcessedStream(stream);
-      if (!current()) {
+      if (!current() || settled) {
         destroyProcessed(processor, processed);
         this.assertNotDestroyed();
         return stream;
@@ -693,12 +699,16 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     return {
       acquisition,
       take: () => {
+        settled = true;
         if (!current()) {
           release();
         }
         return created ? { processor, stream: created } : null;
       },
-      discard: release,
+      discard: () => {
+        settled = true;
+        release();
+      },
     };
   }
 
@@ -796,6 +806,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     const previous = this.selectedStream;
     this.input = null;
     this.selectedStream = null;
+    // What the local processor made of the lost microphone goes with it:
+    // it is recorded only once its acquisition commits, so it is always the
+    // lost stream's, never that of a selection still in flight.
+    this.destroyLocalProcessedStream();
     this.maybeStopPollingVolume();
     if (previous) {
       stop(previous);
@@ -826,7 +840,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       //  kicks the fallback selection off without waiting for it: the
       // deviceChange event is raised while the new microphone is opening.
       this.setInputDevice(fallback.deviceId).catch(() => undefined);
+      return;
     }
+    // No microphone left: a local processor in force acquires through the
+    // first one a later reading lists, as when none was listed at all.
+    this.awaitingProcessorInput = this.localProcessor !== null;
   }
 
   /**

@@ -37,6 +37,20 @@ both side by side):
 The transitions below complete in either case: a call is released and a device
 is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
 
+A `PreflightTest` (from `device.runPreflight()`) raises its events the same
+way, as 's test does: a listener that throws stops the listeners after
+it. When `stop()` ends the test, what a `failed` listener throws comes out of
+`stop()`. When the network, the registration, the test call or a timer ends
+it ('s `completed` comes from a timer), nobody is there to catch it, and
+it is an uncaught exception. The test settles its own state before it raises
+an event, so a listener that throws does not keep it from ending: by
+`completed` or `failed` its `status` is set and its timers are cleared, and
+`connected` is raised only after the timer that ends the echo test is armed.
+The verdict may be raised while the device is going offline, from inside its
+`destroy()`; the device is still destroyed and the fake microphone still
+released whatever a listener throws (`tests/preflight.test.ts`). A
+`PreflightTest` has no `error` event.
+
 ### Where an error is raised
 
 | What failed | Raised on | Order |
@@ -98,7 +112,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### The expiry notice
 
-`tokenWillExpire` is counted as in `the reference SDK` 2.19.1
+`tokenWillExpire` is counted as in `the reference SDK` 2.19.2
 (`tests/token-lifecycle.test.ts` runs both side by side):
 
 - From the first connection to the platform, which `register()` or `connect()`
@@ -118,7 +132,7 @@ one. Here only the token in use has a notice.
 
 ### Placing and answering
 
-As in `the reference SDK` 2.19.1 (`Device.connect`, `isBusy`, `beforeAccept`),
+As in `the reference SDK` 2.19.2 (`Device.connect`, `isBusy`, `beforeAccept`),
 pending invitations can coexist and do not make the device busy. Placing a
 call silently ignores pending invitations. Accepting an invitation makes the
 device busy before media opens and disconnects any previous active call.

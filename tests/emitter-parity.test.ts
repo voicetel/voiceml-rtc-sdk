@@ -1,4 +1,4 @@
-// The emitter of Device and Call beside the one 's SDK 2.19.1 is built
+// The emitter of Device and Call beside the one 's SDK 2.19.2 is built
 // on, the `events` package. Each scenario runs on both and leaves a trace.
 
 import { createRequire } from 'node:module';
