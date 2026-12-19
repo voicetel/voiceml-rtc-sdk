@@ -10,7 +10,8 @@ const all = (source: string, pattern: RegExp) => [...source.matchAll(pattern)].m
 
 describe.each(workflows)('%s', (_name, source) => {
   it('pins every action to a commit and names its version', () => {
-    const actions = all(source, /^\s*(?:- )?uses: (.+)$/gm);
+    // A workflow of this repository (`./.github/workflows/...`) is the commit's own.
+    const actions = all(source, /^\s*(?:- )?uses: (.+)$/gm).filter((action) => !/^\.\/\.github\/workflows\/[\w-]+\.yml$/.test(action));
 
     expect(actions.length).toBeGreaterThan(0);
     expect(actions.filter((action) => !/^[\w./-]+@[\da-f]{40} # v\d+\.\d+\.\d+$/.test(action))).toEqual([]);
@@ -47,9 +48,9 @@ describe('the release acceptance', () => {
   const source = (name: string) => workflows.find(([file]) => file === name)![1];
   const release = source('live-release.yml');
 
-  it('is the one live workflow a release tag starts', () => {
+  it('is the one live workflow a release tag starts, besides the publish', () => {
     const tagged = workflows.filter(([, text]) => /^\s+tags: \['v\*'\]$/m.test(text)).map(([name]) => name);
-    expect(tagged).toEqual(['live-release.yml']);
+    expect(tagged).toEqual(['live-release.yml', 'publish.yml']);
   });
 
   it('runs the live call gate and then the platform matrix as jobs of one run, under the live-tenant group', () => {
@@ -70,5 +71,34 @@ describe('the release acceptance', () => {
 
   it('names the mode of a PSTN run in its title, which the publish gate reads', () => {
     expect(source('live-pstn.yml')).toMatch(/^run-name: .*\(\$\{\{ inputs\.mode \}\}\)$/m);
+  });
+});
+
+describe('the publish', () => {
+  const publish = workflows.find(([file]) => file === 'publish.yml')![1];
+  const ci = workflows.find(([file]) => file === 'ci.yml')![1];
+  const job = publish.slice(publish.indexOf('\n  publish:\n'));
+
+  it('runs the whole of CI first, and publishes only from a version tag', () => {
+    expect(ci).toMatch(/^on:\n(?: {2}.*\n|\s*#.*\n)*? {2}workflow_call:$/m);
+    expect(publish).toMatch(/^ {2}ci:\n(?: {4}.*\n)*? {4}uses: \.\/\.github\/workflows\/ci\.yml$/m);
+    expect(job).toMatch(/^ {4}needs: ci$/m);
+    expect(job).toMatch(/^ {4}if: startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
+  });
+
+  it('grants write access to the publish job alone, and reads the npm token there only', () => {
+    expect(publish).toMatch(/^permissions:\n {2}contents: read$/m);
+    expect(all(job, /^ {6}(contents|packages|id-token): write\b/gm).sort()).toEqual(['contents', 'id-token', 'packages']);
+    expect(all(publish, /secrets\.(\w+)/g)).toEqual(['NPM_TOKEN']);
+  });
+
+  it('checks the version against the tag, gates the publish, and publishes idempotently with provenance', () => {
+    expect(job).toContain('src/version.ts');
+    expect(job).toContain('node scripts/changelog-section.mjs');
+    expect(job).toContain('node scripts/release-guard.mjs');
+    expect(job).toMatch(/npm publish "\$TARBALL" --provenance --access public/);
+    expect(all(job, /if npm view "(\$\w+)@\$VERSION" version/g)).toEqual(['$NAME', '$GITHUB_NAME']);
+    expect(job).toContain("GITHUB_NAME: '@voicetel/voiceml-rtc'");
+    expect(job).toContain('gh release create "$GITHUB_REF_NAME"');
   });
 });
