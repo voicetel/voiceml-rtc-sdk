@@ -1062,6 +1062,17 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     contact?.offer();
     await new Promise<void>((resolve, reject) => {
       this.settleUnregister = resolve;
+      const refused: NonNullable<Core.OutgoingRequestDelegate['onReject']> = (response) => {
+        clearRegistererAuthHeaders(reg);
+        this.keepRegistration(reg);
+        reject(
+          mapRegisterResponseError(
+            response.message.statusCode ?? 500,
+            response.message.reasonPhrase,
+            response.message.getHeader('X-Twilio-Error'),
+          ),
+        );
+      };
       void reg
         .unregister({
           requestDelegate: {
@@ -1075,17 +1086,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               this.emit('unregistered');
               resolve();
             },
-            onReject: (response) => {
-              clearRegistererAuthHeaders(reg);
-              this.keepRegistration(reg);
-              reject(
-                mapRegisterResponseError(
-                  response.message.statusCode ?? 500,
-                  response.message.reasonPhrase,
-                  response.message.getHeader('X-Twilio-Error'),
-                ),
-              );
-            },
+            onReject: refused,
+            // sip.js reports a final 3xx here rather than through onReject.
+            onRedirect: refused,
           },
         })
         .catch((error: unknown) => {
