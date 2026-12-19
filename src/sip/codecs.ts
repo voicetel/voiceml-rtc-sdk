@@ -35,7 +35,8 @@ export function createCodecModifier(
 ): SessionDescriptionHandlerModifier {
   const order = preferences.map((c) => c.toLowerCase());
   const allowed = only && new Set([...only.map((c) => c.toLowerCase()), ...AUXILIARY_CODECS]);
-  const wanted = only && new Set(only.map((c) => c.toLowerCase()));
+  // CN and telephone-event are no audio codec, whether 'only' names them or not.
+  const wanted = only && new Set(only.map((c) => c.toLowerCase()).filter((c) => !AUXILIARY_CODECS.includes(c)));
 
   return (description: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> => {
     const sdp = description.sdp;
