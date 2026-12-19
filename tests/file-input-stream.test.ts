@@ -16,12 +16,12 @@ afterEach(() => {
 });
 
 /** A transport that remembers what it was asked to hold, and how. */
-function holding(): { transport: FakeTransport; held: MediaStream[]; constraints: MediaTrackConstraints[] } {
+function holding(): { transport: FakeTransport; held: MediaStream[]; constraints: Array<MediaTrackConstraints | undefined> } {
   const transport = new FakeTransport();
   const held: MediaStream[] = [];
-  const constraints: MediaTrackConstraints[] = [];
+  const constraints: Array<MediaTrackConstraints | undefined> = [];
   Object.assign(transport, {
-    useInputStream: vi.fn(async (acquisition: Promise<MediaStream>, asked: MediaTrackConstraints) => {
+    useInputStream: vi.fn(async (acquisition: Promise<MediaStream>, asked?: MediaTrackConstraints) => {
       constraints.push(asked);
       held.push(await acquisition);
     }),
@@ -49,8 +49,9 @@ describe('the Device option fileInputStream', () => {
     await settled();
 
     expect(held).toEqual([stream]);
-    // No constraint is asked of it: it is not a microphone to be chosen.
-    expect(constraints).toEqual([{}]);
+    // No constraints come with it: it is not a microphone to be chosen, and
+    // the transport keeps those in force for one opened later.
+    expect(constraints).toEqual([undefined]);
   });
 
   it('is not asked of the transport without the option', async () => {
@@ -79,7 +80,7 @@ describe('updateOptions({ fileInputStream })', () => {
     await settled();
 
     expect(held).toEqual([first, second]);
-    expect(constraints).toEqual([{}, {}]);
+    expect(constraints).toEqual([undefined, undefined]);
   });
 
   it('gives a device created without one its first stream', async () => {
