@@ -58,6 +58,38 @@ test('syntax and APIs newer than the minimums are reported', () => {
   assert.ok(resolvers.length > 0);
 });
 
+test('literal computed member names are scanned like dotted members', () => {
+  const findLast = check(scanOf('export const last = [1, 2][\'findLast\']((n) => n > 1);'));
+  assert.match(findLast.join('\n'), /Array \.findLast\(\) .* needs firefox 104/);
+
+  const groupBy = check(scanOf('export const groups = Object[\'groupBy\']([], (x) => x);'));
+  assert.match(groupBy.join('\n'), /Object\.groupBy .* needs chromium 117/);
+
+  const dynamic = scanSource('const method = \'findLast\'; export const last = [1, 2][method]((n) => n > 1);');
+  assert.equal(dynamic.apis.has('Array .findLast()'), false);
+});
+
+test('string-literal RegExp constructors are scanned for syntax features', () => {
+  const lookbehind = check(scanOf('export const r = new RegExp(\'(?<=a)b\');'));
+  assert.match(lookbehind.join('\n'), /regexp lookbehind .* needs safari 16\.4/);
+
+  const named = scanSource('export const r = RegExp(\'(?<word>a)\');');
+  assert.equal(named.syntax.has('regexp named group'), true);
+
+  const shadowed = scanSource('const RegExp = class {}; export const r = new RegExp(\'(?<=a)b\');');
+  assert.equal(shadowed.syntax.has('regexp lookbehind'), false);
+
+  const dynamic = scanSource('export const r = new RegExp(pattern);');
+  assert.equal(dynamic.syntax.has('regexp lookbehind'), false);
+});
+
+test('the remaining runtime-gate limits are documented', () => {
+  const docs = read('docs', 'runtime-support.md');
+  for (const text of ['dynamic property', 'dynamic regular-expression', 'setSinkId', 'feature detection', 'not executed']) {
+    assert.ok(docs.includes(text), `docs/runtime-support.md does not name ${text}`);
+  }
+});
+
 test('what fits the minimums passes, and a local binding is not the built-in', () => {
   assert.deepEqual(check(scanOf('export class A { x = 1; static y = 2; at(i) { return [this.x].at(i) ?? 0; } }')), []);
   const local = scanSource('const Iterator = class {}; export const i = new Iterator();');

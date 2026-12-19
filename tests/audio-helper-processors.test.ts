@@ -8,6 +8,10 @@ import { settled } from './helpers/fake-transport.js';
 // is still running when its processor is removed, replaced or the helper is
 // destroyed must be torn down through the processor that made it, and never
 // recorded where no cleanup could reach it.
+//
+// The sinks here report a call in progress: a local processor added with
+// nothing chosen acquires the default microphone only then, as 's
+// `_restartInputStreams` does for the default input a call has open.
 
 const device = (kind: MediaDeviceKind, deviceId: string, label = deviceId): MediaDeviceInfo =>
   ({ kind, deviceId, label, groupId: '' }) as MediaDeviceInfo;
@@ -90,7 +94,8 @@ async function makeRig(devices: MediaDeviceInfo[] = [MIC, SPEAKER]): Promise<Rig
       heldInputs.push(await acquisition);
     },
     clearInput: async () => undefined,
-    busy: () => false,
+    // A call is up: see the note at the top.
+    busy: () => true,
     rerouteRemote: async () => undefined,
   };
   const helper = new AudioHelper(media as unknown as MediaDevices, sink);
@@ -393,7 +398,8 @@ describe('a local processor is not bypassed while the devices are unknown', () =
         heldInputs.push(await acquisition);
       },
       clearInput: async () => undefined,
-      busy: () => false,
+      // A call is up: see the note at the top.
+    busy: () => true,
     };
     const helper = new AudioHelper(media as unknown as MediaDevices, sink);
     const devicechange = (): void => listeners.forEach((listener) => listener());
@@ -468,6 +474,129 @@ describe('a local processor is not bypassed while the devices are unknown', () =
 
     expect(getUserMedia).toHaveBeenCalledOnce();
   });
+
+  it('a reading that never settles does not hold addProcessor or the selections after it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { helper, readings, getUserMedia } = await deferredRig();
+      const p = processor('p');
+      let added = false;
+      const adding = helper.addProcessor(p).then(() => {
+        added = true;
+      });
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(added).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await adding;
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(readings).toHaveLength(1);
+
+      // The turn queue is free again: a later reading that lists a
+      // microphone acquires it through the processor.
+      void helper.refresh();
+      readings[1]!.resolve([MIC, SPEAKER]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      expect(helper.inputStream).toBe(p.made[0]);
+      await helper.setInputDevice('mic');
+      expect(helper.inputDevice).toBe(MIC);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a reading that lands within the wait still decides the acquisition', async () => {
+    vi.useFakeTimers();
+    try {
+      const { helper, readings, getUserMedia } = await deferredRig();
+      const p = processor('p');
+      const adding = helper.addProcessor(p);
+      await vi.advanceTimersByTimeAsync(1000);
+      readings[0]!.resolve([MIC, SPEAKER]);
+      await adding;
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      expect(helper.inputStream).toBe(p.made[0]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a pass-through processor does not have its source stopped', () => {
+  function passThrough(): Processor {
+    const p = processor('pass');
+    p.createProcessedStream.mockImplementation(async (source: MediaStream) => source);
+    return p;
+  }
+
+  it('a local processor that hands back the microphone: removal leaves the microphone open', async () => {
+    const { helper, streams, getUserMedia } = await makeRig();
+    const p = passThrough();
+    await helper.addProcessor(p);
+    const mic = streams.at(-1)!;
+    expect(helper.localProcessedStream).toBe(mic);
+    // The reacquisition the removal queues fails: the microphone held is
+    // what the calls keep sending, so the teardown must not have stopped it.
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('busy'), { name: 'NotReadableError' }));
+
+    await expect(helper.removeProcessor(p)).rejects.toThrow();
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(mic);
+    expect(helper.localProcessedStream).toBeNull();
+    expect(helper.inputStream).toBe(mic);
+    expect(live(mic)).toBe(true);
+  });
+
+  it('a local processor that hands back the microphone: destroy() still closes the microphone it held', async () => {
+    const { helper, streams } = await makeRig();
+    const p = passThrough();
+    await helper.addProcessor(p);
+    const mic = streams.at(-1)!;
+
+    helper.destroy();
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(mic);
+    expect(live(mic)).toBe(false);
+  });
+
+  it('a remote processor that hands back the call\'s stream: removal leaves the remote tracks playing', async () => {
+    const { helper } = await makeRig();
+    const p = passThrough();
+    await helper.addProcessor(p, true);
+    const remote = stream('call-1') as unknown as MediaStream;
+    expect(await helper.processRemoteStream(remote)).toBe(remote);
+
+    await helper.removeProcessor(p, true);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(remote);
+    expect(live(remote)).toBe(true);
+  });
+
+  it('a remote processor that hands back the call\'s stream: the call\'s end leaves its tracks alone', async () => {
+    const { helper } = await makeRig();
+    const p = passThrough();
+    await helper.addProcessor(p, true);
+    const remote = stream('call-1') as unknown as MediaStream;
+    await helper.processRemoteStream(remote);
+
+    helper.retainRemoteStreams([]);
+
+    expect(p.destroyProcessedStream).toHaveBeenCalledWith(remote);
+    expect(live(remote)).toBe(true);
+  });
+
+  it('a late pass-through result for a removed remote processor leaves the stream it returns playing', async () => {
+    const { helper } = await makeRig();
+    const p = passThrough();
+    await helper.addProcessor(p, true);
+    const remote = stream('call-1') as unknown as MediaStream;
+    const processing = helper.processRemoteStream(remote);
+    await helper.removeProcessor(p, true);
+
+    expect(await processing).toBe(remote);
+    expect(live(remote)).toBe(true);
+  });
 });
 
 describe('a lost microphone takes its processed stream with it', () => {
@@ -513,7 +642,8 @@ describe('a lost microphone takes its processed stream with it', () => {
         heldInputs.push(await acquisition);
       },
       clearInput: async () => undefined,
-      busy: () => false,
+      // A call is up: see the note at the top.
+    busy: () => true,
     };
     const helper = new AudioHelper(media as unknown as MediaDevices, sink);
     await settled();

@@ -1079,8 +1079,23 @@ describe('AudioProcessor', () => {
     expect(() => helper.removeProcessor(added, true)).toThrow('Cannot remove a Remote AudioProcessor that has not been previously added.');
   });
 
-  it('acquires the default microphone when added with nothing chosen', async () => {
-    const { helper, getUserMedia } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+  it('acquires nothing when added with nothing chosen and no call, as \'s', async () => {
+    const { helper, getUserMedia, useInputStream } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+    const p = processor();
+
+    await helper.addProcessor(p);
+
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(useInputStream).not.toHaveBeenCalled();
+    expect(p.createProcessedStream).not.toHaveBeenCalled();
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(helper.localProcessedStream).toBeNull();
+  });
+
+  it('added during a call with nothing chosen, the default is acquired through it and becomes selected, as \'s', async () => {
+    const { helper, getUserMedia, setBusy } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+    setBusy(true);
 
     await helper.addProcessor(processor());
 
@@ -1089,8 +1104,9 @@ describe('AudioProcessor', () => {
   });
 
   it('sends the calls the processed stream and holds the raw one', async () => {
-    const { helper, heldInputs, streams } = await makeRig(true, true);
+    const { helper, heldInputs, streams, setBusy } = await makeRig(true, true);
     const p = processor();
+    setBusy(true);
 
     await helper.addProcessor(p);
 
@@ -1147,22 +1163,166 @@ describe('AudioProcessor', () => {
     expect(heldInputs.at(-1)).toBe(streams[2]);
   });
 
-  it('unsetInputDevice tears the processed stream down and re-acquires the default through the processor', async () => {
-    const { helper, heldInputs } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
+  it('unsetInputDevice tears the processed stream down and acquires nothing, as \'s', async () => {
+    const { helper, getUserMedia, useInputStream, clearInput } = await makeRig(true, true, [DEFAULT, MIC, HEADSET, SPEAKER, CAMERA]);
     const p = processor();
     await helper.setInputDevice('mic');
     await helper.addProcessor(p);
     const processed = helper.localProcessedStream as unknown as HeldStream;
+    const acquired = getUserMedia.mock.calls.length;
+    const handed = useInputStream.mock.calls.length;
 
     await helper.unsetInputDevice();
 
     expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
     expect(processed.getTracks().map((track) => track.stopped)).toEqual([true]);
-    // A local processor keeps applying to later calls: the helper owns the
-    // capture again, through the default device.
-    expect(helper.inputDevice).toBe(DEFAULT);
-    expect(helper.inputStream).toBe(heldInputs.at(-1));
-    expect(helper.inputStream).not.toBeNull();
+    // The next call opens the default microphone through the processor.
+    expect(getUserMedia).toHaveBeenCalledTimes(acquired);
+    expect(useInputStream).toHaveBeenCalledTimes(handed);
+    expect(clearInput).toHaveBeenCalledOnce();
+    expect(helper.inputDevice).toBeNull();
+    expect(helper.inputStream).toBeNull();
+    expect(helper.localProcessedStream).toBeNull();
+  });
+
+  describe('the microphone a call opens with nothing chosen, as \'s default input', () => {
+    it('is handed to the sink at once and resolves to the processed stream', async () => {
+      const { helper, useInputStream, heldInputs, streams } = await makeRig(true, true);
+      const p = processor();
+      await helper.addProcessor(p);
+
+      helper.openCallInput();
+      // In the call's own turn, before any await: the call waits for it.
+      expect(useInputStream).toHaveBeenCalledOnce();
+      await settled();
+
+      expect(p.createProcessedStream).toHaveBeenCalledWith(streams[0]);
+      expect(heldInputs).toEqual([helper.localProcessedStream]);
+      expect(helper.inputStream).toBe(heldInputs[0]);
+      expect(helper.inputDevice).toBeNull();
+    });
+
+    it('opens nothing without a processor, with a selection, or while one is open', async () => {
+      const { helper, useInputStream, getUserMedia } = await makeRig(true, true);
+      helper.openCallInput();
+      expect(useInputStream).not.toHaveBeenCalled();
+
+      await helper.addProcessor(processor());
+      helper.openCallInput();
+      await settled();
+      helper.openCallInput();
+      await settled();
+      expect(getUserMedia).toHaveBeenCalledOnce();
+
+      await helper.setInputDevice('mic');
+      const calls = useInputStream.mock.calls.length;
+      helper.openCallInput();
+      expect(useInputStream).toHaveBeenCalledTimes(calls);
+    });
+
+    it('removed while it opens: the processor is not used, and the call is handed the raw microphone', async () => {
+      const { helper, useInputStream, streams } = await makeRig(true, true);
+      const p = processor();
+      await helper.addProcessor(p);
+
+      helper.openCallInput();
+      const handed = useInputStream.mock.calls[0]![0];
+      await helper.removeProcessor(p);
+
+      await expect(handed).resolves.toBe(streams[0]);
+      expect(p.createProcessedStream).not.toHaveBeenCalled();
+      expect(helper.localProcessedStream).toBeNull();
+    });
+
+    it('a release asked for while it opens lets it go once it lands', async () => {
+      const { helper, streams, clearInput } = await makeRig(true, true);
+      await helper.addProcessor(processor());
+
+      helper.openCallInput();
+      helper.releaseCallInput(() => true);
+      await settled();
+
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+      expect(clearInput).toHaveBeenCalledOnce();
+      expect(helper.inputStream).toBeNull();
+    });
+
+    it('a selection that commits while it opens takes over, and what it opened goes', async () => {
+      const { helper, streams } = await makeRig(true, true);
+      const p = processor();
+      await helper.addProcessor(p);
+
+      const selecting = helper.setInputDevice('mic');
+      helper.openCallInput();
+      await selecting;
+      await settled();
+
+      expect(helper.inputDevice).toBe(MIC);
+      const opened = streams.find((each) => each.getTracks()[0].stopped);
+      expect(opened).toBeDefined();
+      expect(streams.filter((each) => !each.getTracks()[0].stopped)).toHaveLength(1);
+      expect(p.destroyProcessedStream).toHaveBeenCalledTimes(1);
+    });
+
+    it('is released once the device is idle, and kept while it is not', async () => {
+      const { helper, streams, clearInput } = await makeRig(true, true);
+      const p = processor();
+      await helper.addProcessor(p);
+      helper.openCallInput();
+      await settled();
+      const processed = helper.localProcessedStream as unknown as HeldStream;
+
+      helper.releaseCallInput(() => false);
+      await settled();
+      expect(clearInput).not.toHaveBeenCalled();
+      expect(streams[0].getTracks()[0].stopped).toBe(false);
+
+      helper.releaseCallInput(() => true);
+      await settled();
+      expect(clearInput).toHaveBeenCalledOnce();
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+      expect(p.destroyProcessedStream).toHaveBeenCalledWith(processed);
+      expect(helper.localProcessedStream).toBeNull();
+      expect(helper.inputStream).toBeNull();
+    });
+
+    it('a selection takes over from it and releases it', async () => {
+      const { helper, streams } = await makeRig(true, true);
+      await helper.addProcessor(processor());
+      helper.openCallInput();
+      await settled();
+
+      await helper.setInputDevice('mic');
+
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+      expect(helper.inputDevice).toBe(MIC);
+    });
+
+    it('removing the processor while it is open makes the default the selection, as \'s does', async () => {
+      const { helper, streams } = await makeRig(true, true, [DEFAULT, MIC, SPEAKER]);
+      const p = processor();
+      await helper.addProcessor(p);
+      helper.openCallInput();
+      await settled();
+
+      await helper.removeProcessor(p);
+
+      expect(helper.inputDevice).toBe(DEFAULT);
+      expect(helper.localProcessedStream).toBeNull();
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+      expect(helper.inputStream).toBe(streams[1]);
+    });
+
+    it('is closed by destroy()', async () => {
+      const { helper, streams } = await makeRig(true, true);
+      await helper.addProcessor(processor());
+      helper.openCallInput();
+      await settled();
+
+      helper.destroy();
+
+      expect(streams[0].getTracks()[0].stopped).toBe(true);
+    });
   });
 
   it('unsetInputDevice without a processor releases the microphone', async () => {
