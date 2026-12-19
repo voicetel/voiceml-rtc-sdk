@@ -1,7 +1,9 @@
 // A microphone that cannot be used, through a Device and the SIP transport:
-// what the application hears of it, where, and in which order. Outgoing
-// initial acquisition rejects connect(); an incoming Call already exists and
-// reports accept() media failures with its events.
+// what the application hears of it, where, and in which order. A refused or
+// missing microphone is the call's own failure in both directions, as
+// 's 2.19.2 has it: connect() resolves the call, which ends with
+// `disconnect`, then the error. A media failure of any other kind rejects
+// an outgoing connect() without a Call, and reports on an incoming call.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
@@ -63,30 +65,23 @@ async function failCall(
 }
 
 describe.each(['incoming', 'outgoing'] as const)('an %s call', (direction) => {
-  const early = direction === 'outgoing';
-
   it.each([
     ['refused', 31401, new DOMException('Permission denied', 'NotAllowedError')],
     ['not found', 31402, new DOMException('Requested device not found', 'NotFoundError')],
-  ])(`whose microphone is %s: ${early ? 'connect() rejects %i before exposing a Call' : 'disconnects, then reports %i on the call alone'}`, async (_, code, fault) => {
+  ])(`whose microphone is %s: connect() resolves the call, which disconnects, then reports %i on the call alone`, async (_, code, fault) => {
     const { heard, failure } = await failCall(direction, fault);
 
-    if (early) {
-      expect(failure).toMatchObject({ code });
-      expect(heard).toEqual([]);
-    } else {
-      expect(failure).toBeUndefined();
-      expect(heard).toEqual([
-        'call.disconnect closed',
-        `call.error ${code} closed busy:false`,
-      ]);
-    }
+    expect(failure).toBeUndefined();
+    expect(heard).toEqual([
+      'call.disconnect closed',
+      `call.error ${code} closed busy:false`,
+    ]);
   });
 
-  it(`whose media fails otherwise: ${early ? 'connect() rejects without a Call event' : 'disconnects, then reports it on the call alone'}`, async () => {
+  it(`whose media fails otherwise: ${direction === 'outgoing' ? 'connect() rejects without a Call event' : 'disconnects, then reports it on the call alone'}`, async () => {
     const { heard, failure } = await failCall(direction, new DOMException('no such codec', 'InvalidAccessError'));
 
-    if (early) {
+    if (direction === 'outgoing') {
       expect(failure).toMatchObject({ code: 53000 });
       expect(heard).toEqual([]);
     } else {
@@ -237,18 +232,15 @@ function makeRealRig() {
 }
 
 describe.each(['incoming', 'outgoing'] as const)('an %s call whose microphone fails in the real acquisition', (direction) => {
-  const early = direction === 'outgoing';
-
   beforeEach(() => stubBrowser());
   afterEach(() => vi.unstubAllGlobals());
 
-  async function failReal(fault: unknown): Promise<{ heard: string[]; failure: unknown; lastError: unknown }> {
+  async function failReal(fault: unknown): Promise<{ heard: string[]; lastError: unknown }> {
     const { device, registrar } = makeRealRig();
     const heard: string[] = [];
     let lastError: unknown;
     device.on('error', (error, call) => heard.push(`device.error ${error.code} ${call ? 'with' : 'without'} call`));
 
-    let failure: unknown;
     if (direction === 'incoming') {
       await device.register();
       let arrived: Call | undefined;
@@ -266,15 +258,22 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call whose microphone fa
       await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0));
       requests[0].reject(fault);
     } else {
-      const caught = device.connect({ params: { To: 'client:bob' } }).catch((error: unknown) => error);
+      // The acquisition keeps connect() pending until it settles: do not
+      // await it before the microphone answers.
+      const placed = device.connect({ params: { To: 'client:bob' } });
       await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0));
       requests[0].reject(fault);
-      failure = await caught;
+      const call = await placed;
+      call.on('error', (error) => {
+        lastError = error;
+        heard.push(`call.error ${error.code} ${call.status()} busy:${device.isBusy}`);
+      });
+      call.on('disconnect', () => heard.push(`call.disconnect ${call.status()}`));
     }
     await settled();
     await settled();
     expect(device.calls).toEqual([]);
-    return { heard, failure, lastError };
+    return { heard, lastError };
   }
 
   it.each([
@@ -283,23 +282,16 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call whose microphone fa
     ['busy under a name the SDK does not know', 31402, new DOMException('The microphone is busy', 'InUseError')],
     ['not a DOMException at all', 31402, new Error('The microphone is on fire')],
   ])(
-    `whose microphone is %s: ${early ? 'connect() rejects %i before exposing a Call' : 'disconnects, then reports %i on the call alone'}`,
+    'whose microphone is %s: connect() resolves the call, which disconnects, then reports %i on the call alone',
     async (_, code, fault) => {
-      const { heard, failure, lastError } = await failReal(fault);
+      const { heard, lastError } = await failReal(fault);
 
-      if (early) {
-        expect(failure).toMatchObject({ code });
-        expect((failure as { originalError?: unknown }).originalError).toBe(fault);
-        expect(heard).toEqual([]);
-      } else {
-        expect(failure).toBeUndefined();
-        expect((lastError as { originalError?: unknown }).originalError).toBe(fault);
-        expect(heard).toEqual(['call.disconnect closed', `call.error ${code} closed busy:false`]);
-      }
+      expect((lastError as { originalError?: unknown }).originalError).toBe(fault);
+      expect(heard).toEqual(['call.disconnect closed', `call.error ${code} closed busy:false`]);
     },
   );
 
-  it(`${early ? 'ignores a failure that arrives after the device is destroyed' : 'ignores a failure that arrives after the call has closed'}`, async () => {
+  it(`${direction === 'outgoing' ? 'ignores a failure that arrives after the device is destroyed' : 'ignores a failure that arrives after the call has closed'}`, async () => {
     const { device, registrar } = makeRealRig();
     const heard: string[] = [];
     device.on('error', (error) => heard.push(`device.error ${error.code}`));
@@ -321,11 +313,15 @@ describe.each(['incoming', 'outgoing'] as const)('an %s call whose microphone fa
       expect(arrived!.status()).toBe('closed');
       requests[0].reject(new Error('too late'));
     } else {
-      const caught = device.connect({ params: { To: 'client:bob' } }).catch((error: unknown) => error);
+      const placed = device.connect({ params: { To: 'client:bob' } });
       await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0));
       device.destroy();
       requests[0].reject(new Error('too late'));
-      expect(await caught).toBeDefined();
+      const outcome = await placed.catch((error: unknown) => error);
+      if (!(outcome instanceof Error) && outcome !== undefined) {
+        (outcome as Call).on('error', (error) => heard.push(`call.error ${error.code}`));
+        (outcome as Call).on('disconnect', () => heard.push('call.disconnect'));
+      }
     }
 
     await settled();
