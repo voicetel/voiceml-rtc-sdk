@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe('digits and messages that arrive while a call rings', () => {
-  async function ringingCall(device: Device, dtmfPauseMs = 25): Promise<Call> {
+  async function ringingCall(device: Device): Promise<Call> {
     const call = await device.connect({ params: { To: '+18005550123' } });
     await flushMicrotasks();
     expect(call.status()).toBe('ringing');
