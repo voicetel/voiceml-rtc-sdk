@@ -142,7 +142,8 @@ export interface SipTransportOptions {
 
   /**
    * Preferred audio codecs in priority order. The others the browser has
-   * follow. Defaults to `['opus', 'pcmu', 'pcma', 'g729']`.
+   * follow. Defaults to `['pcmu', 'opus']`, 's own order; pass
+   * `['opus', 'pcmu']` to put Opus first.
    */
   codecPreferences?: readonly string[] | undefined;
 
