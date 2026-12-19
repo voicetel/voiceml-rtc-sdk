@@ -447,6 +447,57 @@ describe('device.audio', () => {
     call.disconnect();
   });
 
+  it('plays the raw stream, never the destroyed one, when a replacement remote processor fails', async () => {
+    const elements: Array<{ srcObject: unknown }> = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const el = {
+          paused: false,
+          srcObject: null as unknown,
+          play: async () => undefined,
+          pause: () => undefined,
+          setSinkId: async () => undefined,
+        };
+        elements.push(el);
+        return el;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const { device } = makeRig();
+    await flush();
+    await device.audio!.speakerDevices.set(['speaker', 'speaker2']);
+    const firstTrack = makeTrack('processed-1');
+    const first = {
+      createProcessedStream: vi.fn(async () => makeStream(firstTrack) as unknown as MediaStream),
+      destroyProcessedStream: vi.fn(async () => undefined),
+    };
+    await device.audio!.addProcessor(first, true);
+    const call = await openCall(device);
+    await flush();
+    expect(elements).toHaveLength(2);
+    const raw = call.getRemoteStream();
+    expect(raw).toBeDefined();
+    expect(elements.every((each) => (each.srcObject as Stream).getTracks()[0] === firstTrack)).toBe(true);
+
+    const failing = {
+      createProcessedStream: vi.fn(async (): Promise<MediaStream> => {
+        throw new Error('no model');
+      }),
+      destroyProcessedStream: vi.fn(async () => undefined),
+    };
+    // Back to back, as an application swapping processors does.
+    void device.audio!.removeProcessor(first, true);
+    void device.audio!.addProcessor(failing, true);
+    await flush();
+
+    expect(firstTrack.stopped).toBe(true);
+    expect(failing.createProcessedStream).toHaveBeenCalledTimes(1);
+    expect(elements.map((each) => each.srcObject)).toEqual([raw, raw]);
+
+    call.disconnect();
+  });
+
   it('releases each ended call\'s processed remote stream, and keeps the live one', async () => {
     interface Element {
       paused: boolean;
