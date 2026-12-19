@@ -1,0 +1,55 @@
+name: Examples
+
+# Builds every example in examples/ against this checkout, so a change to the
+# SDK that would break them fails here. The examples depend on the package as
+# `file:../..`, which links the freshly built dist/ in place of the published
+# @voicetel.com/voiceml-rtc.
+#
+# cdn-script-tag has no build step: it is opened in headless Chromium with
+# its jsDelivr URL answered by the locally built
+# dist/browser/voiceml-rtc.min.js, and every other request refused.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    name: Lint, type-check, test and build the examples (Node 24)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            examples/package-lock.json
+      - name: Install the SDK
+        run: npm ci
+      - name: Build the SDK the examples link to
+        run: npm run build
+      - name: Lint the examples
+        run: npx eslint examples
+      - name: Install the examples
+        working-directory: examples
+        # The Electron example is type-checked and built, never started.
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+      - name: Test the token server, type-check and build the examples
+        working-directory: examples
+        run: npm run check
+      - name: Install Chromium
+        run: npx playwright-core install --with-deps chromium
+      - name: Load cdn-script-tag with the locally built bundle
+        run: node examples/cdn-script-tag/check.mjs

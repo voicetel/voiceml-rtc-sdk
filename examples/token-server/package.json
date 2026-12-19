@@ -1,0 +1,17 @@
+{
+  "name": "voiceml-rtc-example-token-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Mints short-lived VoiceML access tokens for the RTC SDK examples",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "start": "node --env-file=.env server.mjs",
+    "test": "node --test token.test.mjs turn.test.mjs"
+  },
+  "devDependencies": {
+    "@voicetel.com/voiceml-rtc": "file:../.."
+  }
+}
