@@ -77,7 +77,7 @@ describe('the codecPreferences Device option', () => {
       ...(preferences !== undefined ? { codecPreferences: preferences } : {}),
       sip: {
         domain: 'client.vml.voice.tel',
-        server: 'wss://edge.voiceml.voicetel.com:8089/ws',
+        server: 'wss://edge.example.invalid:8089/ws',
         ...(sipPreferences !== undefined ? { codecPreferences: sipPreferences } : {}),
         transportConstructor: registrar.transportConstructor(),
         sessionDescriptionHandlerFactory: registrar.sdhFactory(),
