@@ -85,6 +85,9 @@ export interface AudioProcessor {
   destroyProcessedStream(stream: MediaStream): Promise<void>;
 }
 
+// The turn of each helper's input changes, for inInputTurn.
+const turns = new WeakMap<AudioHelper, (change: () => Promise<void>) => Promise<void>>();
+
 export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The microphones there are, by device ID. */
   readonly availableInputDevices = new Map<string, MediaDeviceInfo>();
@@ -196,6 +199,12 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     this.media = media;
     this.sink = sink;
     this.warn = warn ?? ((): void => undefined);
+    // Its failure is the caller's to map, as it comes.
+    turns.set(this, (change) => {
+      const turn = this.last.then(change);
+      this.last = turn.catch(() => undefined);
+      return turn;
+    });
     this.isOutputSelectionSupported =
       typeof HTMLAudioElement !== 'undefined' && typeof HTMLAudioElement.prototype.setSinkId === 'function';
     this.isVolumeSupported = typeof AudioContext !== 'undefined';
@@ -1307,6 +1316,18 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
     return turn;
   }
+}
+
+/**
+ * Makes a change of the input that is not the helper's own — the Device's
+ * fileInputStream — in its turn among the helper's changes, so that a
+ * selection still finding its device or opening its microphone lands before
+ * it, not after: the last one asked for stays. Not on the helper itself, so
+ * as to stay off the API an application sees.
+ */
+export function inInputTurn(helper: AudioHelper, change: () => Promise<void>): Promise<void> {
+  const inTurn = turns.get(helper);
+  return inTurn ? inTurn(change) : change();
 }
 
 /** A processed stream with the processor that made it, which tears it down. */

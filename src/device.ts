@@ -15,7 +15,7 @@ import { Call } from './call.js';
 import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
-import { AudioHelper } from './media/audio-helper.js';
+import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
@@ -861,7 +861,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * `error`, since updateOptions has returned by then.
    */
   private useFileInputStream(stream: MediaStream): void {
-    this.transport.useInputStream!(Promise.resolve(stream)).catch((error: unknown) => {
+    // In turn with device.audio's own input changes: a setInputDevice asked
+    // for before lands before it.
+    const change = (): Promise<void> => this.transport.useInputStream!(Promise.resolve(stream));
+    (this.audio ? inInputTurn(this.audio, change) : change()).catch((error: unknown) => {
       if (this.inState('destroyed')) {
         return;
       }
