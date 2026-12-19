@@ -724,3 +724,92 @@ describe('remote processed streams are owned per call', () => {
     expect(live(four)).toBe(false);
   });
 });
+
+describe('a failed reacquisition leaves the processed stream the calls are sending', () => {
+  // A processor set and a microphone chosen: the calls send clones of the
+  // processed stream, which must outlive any acquisition that does not commit.
+  async function inUse() {
+    const rig = await makeRig([MIC, HEADSET_MIC, SPEAKER]);
+    const p = processor('p');
+    await rig.helper.addProcessor(p);
+    await rig.helper.setInputDevice('mic');
+    const processed = rig.helper.localProcessedStream;
+    const input = rig.helper.inputStream;
+    expect(processed).toBe(p.made.at(-1));
+    expect(live(processed)).toBe(true);
+    p.destroyProcessedStream.mockClear();
+    return { ...rig, p, processed, input };
+  }
+
+  function expectKept(rig: Awaited<ReturnType<typeof inUse>>): void {
+    expect(rig.helper.localProcessedStream).toBe(rig.processed);
+    expect(live(rig.processed)).toBe(true);
+    expect(rig.p.destroyProcessedStream).not.toHaveBeenCalledWith(rig.processed);
+    expect(rig.helper.inputStream).toBe(rig.input);
+    expect(rig.helper.inputDevice?.deviceId).toBe('mic');
+  }
+
+  it('constraints the microphone refuses: the processed stream and its tracks survive', async () => {
+    const rig = await inUse();
+    rig.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('over'), { name: 'OverconstrainedError' }));
+
+    await expect(rig.helper.setAudioConstraints({ sampleRate: 1 })).rejects.toThrow();
+
+    expectKept(rig);
+    expect(rig.p.destroyProcessedStream).not.toHaveBeenCalled();
+  });
+
+  it('another microphone that cannot be read: the processed stream and its tracks survive', async () => {
+    const rig = await inUse();
+    rig.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('busy'), { name: 'NotReadableError' }));
+
+    await expect(rig.helper.setInputDevice('headset')).rejects.toThrow();
+
+    expectKept(rig);
+    expect(rig.p.destroyProcessedStream).not.toHaveBeenCalled();
+  });
+
+  it('a sink that refuses: the new processed stream is destroyed and the one in use survives', async () => {
+    const rig = await inUse();
+    const sinkHelper = rig.helper as unknown as { sink: AudioSink };
+    sinkHelper.sink.useInputStream = async (acquisition) => {
+      await acquisition;
+      throw new Error('nothing changed');
+    };
+
+    await expect(rig.helper.setInputDevice('headset')).rejects.toThrow('nothing changed');
+
+    expectKept(rig);
+    const refused = rig.p.made.at(-1)!;
+    expect(refused).not.toBe(rig.processed);
+    expect(rig.p.destroyProcessedStream).toHaveBeenCalledWith(refused);
+    expect(live(refused)).toBe(false);
+  });
+
+  it('a reacquisition that commits replaces the processed stream and destroys the old one', async () => {
+    const rig = await inUse();
+
+    await rig.helper.setInputDevice('headset');
+
+    const next = rig.p.made.at(-1)!;
+    expect(next).not.toBe(rig.processed);
+    expect(rig.helper.localProcessedStream).toBe(next);
+    expect(live(next)).toBe(true);
+    expect(rig.p.destroyProcessedStream).toHaveBeenCalledWith(rig.processed);
+    expect(live(rig.processed)).toBe(false);
+  });
+
+  it('the processed stream in use stays reported while the reacquisition runs', async () => {
+    const rig = await inUse();
+    const release = rig.holdNextCapture();
+
+    const changing = rig.helper.setInputDevice('headset');
+    await settled();
+    expect(rig.helper.localProcessedStream).toBe(rig.processed);
+    expect(live(rig.processed)).toBe(true);
+    release();
+    await changing;
+
+    expect(live(rig.processed)).toBe(false);
+  });
+});
