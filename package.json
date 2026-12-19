@@ -29,8 +29,9 @@
   "sideEffects": false,
   "scripts": {
     "prepare": "npm run build",
-    "prepublishOnly": "npm run release:local",
-    "release:local": "npm run lint && npm run typecheck && npm test && npm run build && node --test scripts/rtc-parity/compare.test.mjs scripts/rtc-parity/offline.test.mjs && npm run check:exports",
+    "prepublishOnly": "node scripts/release-guard.mjs && npm run release:local",
+    "release:check": "node scripts/release-guard.mjs",
+    "release:local": "npm run lint && npm run typecheck && npm test && npm run test:scripts && npm run build && npm run check:exports",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types",
     "build:esm": "tsc -p tsconfig.esm.json",
