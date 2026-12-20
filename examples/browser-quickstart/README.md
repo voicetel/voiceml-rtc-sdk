@@ -8,7 +8,7 @@ One HTML page and one ES module ([`main.js`](main.js)) that use the SDK to:
 - mute and unmute
 - send DTMF from a keypad
 - hang up
-- renew the token before it expires
+- renew the token before it expires, with one fetch at a time, a reported endpoint failure, and no late update after sign-out
 
 [Vite](https://vite.dev) serves the page and resolves the package import. It has no framework.
 
@@ -23,7 +23,7 @@ One HTML page and one ES module ([`main.js`](main.js)) that use the SDK to:
    ```
 
 3. Open http://localhost:5173 and click **Register**. The dev server forwards `/api` to the token server.
-4. To try an incoming call, open a second tab, register it as `bob`, and call `client:alice` from it. A call to a phone number needs `VOICEML_TWIML_APP_SID` on the token server.
+4. To try an incoming call, open a second tab, register it as `bob`, and call `client:alice` from it. A call to a phone number needs the token server's voice-application setting.
 
 Browsers only allow the microphone on `https://` pages and on `localhost`.
 

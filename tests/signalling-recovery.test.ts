@@ -140,6 +140,39 @@ describe('a call on a device that never registered', () => {
     expect(registrar.connectCount).toBe(2);
   });
 
+  it('keeps one registration and the same call through repeated browser wake events', async () => {
+    const windowListeners = new Map<string, () => void>();
+    const documentListeners = new Map<string, () => void>();
+    vi.stubGlobal('window', {
+      addEventListener: (event: string, listener: () => void) => windowListeners.set(event, listener),
+      removeEventListener: () => undefined,
+    });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: (event: string, listener: () => void) => documentListeners.set(event, listener),
+      removeEventListener: () => undefined,
+    });
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await place(device, 'open');
+    const reconnecting = vi.fn();
+    call.on('reconnecting', reconnecting);
+    registrar.received.length = 0;
+    const connections = registrar.connectCount;
+
+    for (let i = 0; i < 3; i += 1) {
+      windowListeners.get('online')!();
+      documentListeners.get('visibilitychange')!();
+      await tick();
+    }
+
+    expect(registrar.connectCount).toBe(connections);
+    expect(requests(registrar, 'REGISTER')).toEqual([]);
+    expect(reconnecting).not.toHaveBeenCalled();
+    expect(call.status()).toBe('open');
+    expect(device.calls).toEqual([call]);
+  });
+
   it('leaves the socket closed when no call is up', async () => {
     const { device, registrar } = makeRig();
     const call = await place(device, 'open');
@@ -459,6 +492,48 @@ describe('the offer that asks for the dialog on a new socket', () => {
 
     expect(reconnecting).not.toHaveBeenCalled();
     expect(call.status()).toBe('ringing');
+  });
+
+  it('keeps one ringing outgoing call through reconnect and settles its final answer once', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    const call = await place(device, 'ringing');
+    const disconnected = vi.fn();
+    call.on('disconnect', disconnected);
+    registrar.dropConnection();
+    await tick(1_000);
+
+    await tick(40_000);
+
+    expect(call.status()).toBe('ringing');
+    expect(device.calls).toEqual([call]);
+
+    registrar.rejectRingingCall(undefined, 408, 'Request Timeout');
+    await tick();
+
+    expect(call.status()).toBe('closed');
+    expect(disconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a pending incoming call once at its no-answer deadline after a lost cancellation', async () => {
+    const { device, registrar } = makeRig();
+    await device.register();
+    const call = await takeCall(device, registrar);
+    const cancelled = vi.fn();
+    const disconnected = vi.fn();
+    call.on('cancel', cancelled);
+    call.on('disconnect', disconnected);
+    registrar.dropConnection();
+    registrar.sendIncomingCancel();
+    await tick(1_000);
+
+    expect(call.status()).toBe('pending');
+    expect(device.calls).toEqual([call]);
+
+    await tick(660_000);
+
+    expect(call.status()).toBe('closed');
+    expect(cancelled.mock.calls.length + disconnected.mock.calls.length).toBe(1);
   });
 
   it('is announced again for each attempt to open the socket that fails, after the error of the device', async () => {

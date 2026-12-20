@@ -12,6 +12,6 @@
     "capacitor"
   ],
   "scripts": {
-    "check": "npm run test --workspace token-server && npm run build --workspaces --if-present"
+    "check": "npm run test --workspace token-server && node --test browser-quickstart/*.test.mjs && npm run build --workspaces --if-present"
   }
 }
