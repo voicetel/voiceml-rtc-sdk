@@ -35,11 +35,48 @@ export {
 } from './errors.js';
 export type { ErrorCodeMap, ErrorDefinition, KnownErrorCode } from './errors.js';
 export type { AudioHelper, AudioHelperEvents, AudioProcessor } from './media/audio-helper.js';
+export type {
+  AudioCapabilities,
+  AudioCapabilityOverrides,
+  HardwareControlCapabilities,
+  SupportState,
+} from './media/capabilities.js';
+export type {
+  AudioDeviceInventory,
+  AudioDeviceLabel,
+  AudioDiagnosticsOptions,
+  AudioDiagnosticsReport,
+  AudioTestStatus,
+  MicrophoneLevels,
+  MicrophonePermissionReport,
+  MicrophonePermissionResult,
+  MicrophonePermissionState,
+  MicrophoneRecovery,
+  MicrophoneRecoveryReason,
+  MicrophoneTestOptions,
+  MicrophoneTestResult,
+  OutputTestOptions,
+  OutputTestResult,
+} from './media/diagnostics.js';
+export type {
+  HardwareControlAction,
+  HardwareControlHandlers,
+  HardwareControlRegistration,
+  HardwareControls,
+} from './media/hardware.js';
 export type { OutputDeviceCollection } from './media/output-devices.js';
 export type { SoundName, SoundUrls } from './media/sounds.js';
 export { parseLogLevel } from './logger.js';
 export { Logger } from './logger.js';
 export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
+export type {
+  CallControlCapability,
+  CallControlName,
+  CallControlResult,
+  CallControlSuccess,
+  CallControlUnsupported,
+  DeviceCallCapabilities,
+} from './multicall.js';
 export type {
   PushAdapter,
   PushCallEndedNotification,
@@ -61,6 +98,7 @@ export type {
   TransportCall,
   TransportCallEnd,
   TransportCallEvents,
+  TransportCapabilities,
   TransportEvents,
 } from './transport.js';
 export { CallDirection, CallStatus, DeviceState } from './types.js';

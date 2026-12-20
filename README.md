@@ -47,7 +47,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Pluggable `Transport` seam** — swap in a mock transport for tests or provide a custom transport implementation.
 
 ### 🎧 Audio, Preflight and Push
-- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds.
+- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](docs/headsets.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
 
@@ -250,7 +250,10 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
-| `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and active call list |
+| `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and call list |
+| `capabilities` | accessor | Which additive multi-call controls this device and transport support, and why an unsupported control is not available |
+| `connectAdditional()`, `answerWaiting()`, `swapCall()`, `handoffMedia()`, `consult()`, `cancelConsult()`, `completeConsultTransfer()`, `startThreeWay()`, `handoffCall()` | method | Additive multi-call controls: second calls, waiting calls, swap, consultation, media handoff and device handoff; capability-detected, reporting `unsupported` with a reason instead of emulating. See [docs/multi-call.md](docs/multi-call.md) |
+| `activeCalls`, `heldCalls`, `waitingCalls` | accessor | Snapshots of calls being set up or active, calls on hold, and pending incoming calls |
 | `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
 
@@ -261,13 +264,17 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `accept({ rtcConfiguration, rtcConstraints }?)` / `reject({ statusCode }?)` / `ignore()` | method | Answer, decline, or silently ignore a `pending` incoming call. A bare `reject()` sends `600` (Busy Everywhere); `statusCode` chooses `486`, `603` or `503` |
 | `disconnect()` | method | Cancels a connecting/ringing call or sends `BYE` on an open call |
 | `mute(shouldMute?)` / `isMuted()` | method | Mutes or unmutes outbound audio tracks |
-| `hold(onHold?)` / `isOnHold()` | method | Puts an open call on hold, or takes it off: a re-INVITE whose media is `sendonly` while held, so the audio this device sends stops and the far side may hear the platform's hold music. Resolves once the platform accepted the change; a hold already in force resolves at once. A VoiceML extension |
+| `hold(onHold?)` / `isOnHold()` | method | Puts an open call on hold, or takes it off: a re-INVITE whose media is `sendonly` while held, so the device's microphone and playback are silenced and the far side may hear the platform's hold music, and `sendrecv` again on resume. Resolves once the platform accepted the change; a hold already in force resolves at once. A VoiceML extension |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO`. Digits given while the call rings are kept and sent once it opens |
 | `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. A message given while the call rings is kept and sent once the call opens. After acceptance, `messageSent` carries exactly `{ content, contentType, messageType, voiceEventSid }`: the first three as the application passed them, with the generated `voiceEventSid`. An omitted `contentType` stays `undefined` there and defaults to `application/json` only on the wire |
 | `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously || `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
 | `parameters`, `customParameters`, `direction`, `codec`, `callerInfo` | accessor | Call metadata, custom parameters, negotiated codec, and caller verification |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
 | `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
+
+### Multi-call controls
+
+The additive multi-call surface is capability-detected: read `device.capabilities`, then use `device.connectAdditional()`, `device.answerWaiting()`, `device.swapCall()`, `device.consult()`, `device.cancelConsult()`, `device.handoffMedia()`, and `device.handoffCall()`. Each returns `{ status: 'ok', value? }` or `{ status: 'unsupported', reason }`; unsupported controls change nothing. `call.hold()` and `call.isOnHold()` are the existing hold controls, and a held call is isolated from the device's microphone and remote playback. Transfer completion and three-way mixing report `unsupported` because the platform signalling available to the browser does not carry them. See [docs/multi-call.md](docs/multi-call.md).
 
 ### `SipTransportOptions`
 
@@ -298,6 +305,12 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `speakerDevices` / `ringtoneDevices` | accessor | Where calls and the ringtone play: `set()`, `get()`, `delete()`, `test()`. Needs `isOutputSelectionSupported` |
 | `setAudioConstraints(c)` / `unsetAudioConstraints()` | method | Capture constraints for the microphone |
 | `addProcessor(p, isRemote?)` / `removeProcessor(p, isRemote?)` | method | Process the local or the remote audio with your own `AudioProcessor` |
+| `capabilities` | accessor | Browser features as explicit `'supported'` / `'unsupported'`: `getUserMedia`, `getDisplayMedia`, `enumerateDevices`, `deviceChange`, `outputSelection`, `outputPlayback`, `audioContext`, `inputVolume`, `permissionQuery`, `mediaSession`, `microphoneActivity`, and `bluetoothHeadsetControl` (unsupported; browsers expose no headset call-button API) |
+| `listDevices()` | method | Microphones, speakers and selected devices with human labels, and no device or group identifiers |
+| `checkMicrophonePermission()` / `requestMicrophonePermission()` | method | Read permission state without prompting, or ask for microphone access from a gesture; maps refusals to 31401/31402 with recovery guidance |
+| `testMicrophone(options?)` / `testOutput(options?)` | method | Measure input level with the call volume meter, or play a test tone through the selected/default speaker; reports `completed`, `failed` or `unsupported` |
+| `runDiagnostics(options?)` | method | One identifier-free report of capabilities, permission, device labels, mute state and optional input/output self-tests |
+| `hardwareControls` / `muted` | accessor | Opt-in Media Session hardware controls (`setHandlers()`, `clear()`) and the device's mute state, kept in sync with `call.mute()` and the system microphone indicator |
 | `incoming()` / `outgoing()` / `disconnect()` / `digits()` | method | Turn the SDK's sounds on or off (see [Sounds](#sounds)) |
 | `deviceChange`, `inputVolume` | event | Devices plugged in or out, and the microphone level |
 
@@ -571,6 +584,8 @@ npm run demo
 ## 📖 API Documentation
 
 - **State machines:** [docs/state-machines.md](docs/state-machines.md)
+- **Headsets and audio diagnostics:** [docs/headsets.md](docs/headsets.md)
+- **Multi-call controls and media handoff:** [docs/multi-call.md](docs/multi-call.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
 - **Push wake:** [docs/push.md](docs/push.md)
 - **Runtime support:** [docs/runtime-support.md](docs/runtime-support.md)

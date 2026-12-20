@@ -58,9 +58,30 @@ export interface TransportUpdateOptions {
 }
 
 /**
+ * What a transport declares it can carry for the additive multi-call
+ * controls. A transport that omits this, or a field, keeps the existing
+ * single-call behaviour and the control is reported unsupported.
+ */
+export interface TransportCapabilities {
+  /** Holds an open call with an in-dialog offer. */
+  readonly hold?: boolean | undefined;
+  /** Carries more than one dialog at a time on one device. */
+  readonly multiCall?: boolean | undefined;
+  /** Moves call audio between calls, isolating the held one. */
+  readonly mediaHandoff?: boolean | undefined;
+  /** Hands a call to another device with the platform's take-over credential. */
+  readonly deviceHandoff?: boolean | undefined;
+}
+
+/**
  * A transport: the platform as the SDK sees it.
  */
 export interface Transport extends Emitter<TransportEvents> {
+  /**
+   * The multi-call controls this transport can carry. Omitted by transports
+   * that support only the existing single-call surface.
+   */
+  readonly capabilities?: TransportCapabilities | undefined;
   handlePushNotification?(payload: unknown): PushNotification | null;
   declinePushCall?(callId: string): void;
 
@@ -323,6 +344,13 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
    * X-VoiceML-Reconnect reply header.
    */
   readonly reconnectToken?: string | undefined;
+
+  /**
+   * Silences this call's local audio and remote playback without signalling,
+   * for a handoff to another call or device. A transport that does not
+   * support call handoff can omit it.
+   */
+  isolateAudio?(isolated: boolean): void;
 
   /**
    * The call's peer connection, where the transport has one. A preflight
