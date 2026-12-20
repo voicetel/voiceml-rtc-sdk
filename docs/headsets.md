@@ -259,11 +259,11 @@ hardware flags as `device.audio.capabilities`.
 `call.mute()` remains the only way to mute a call. The SDK keeps the audio
 state in step:
 
-- `device.audio.muted` reflects whether the active call is muted.
+- `device.audio.muted` reflects whether any call of the device is muted.
 - Changing the microphone while muted keeps the call's sent track muted.
 - When Media Session supports `setMicrophoneActive()`, the system's microphone
   activity indicator follows `call.mute()` (`active = !muted`).
-- When the call ends, the audio helper returns to unmuted for the next call.
+- When no muted call remains, the audio helper returns to unmuted for the next call.
 
 A hardware `onToggleMute` callback receives the requested muted state; apply
 it with `call.mute(muted)` so the audio state and the system indicator stay in
