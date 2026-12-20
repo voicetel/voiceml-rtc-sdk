@@ -287,6 +287,16 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
   sendDigits(digits: string): Promise<void>;
 
   /**
+   * Puts the call on hold, or takes it off. Resolves once the platform
+   * accepted the change; rejects when it refused it or the call cannot be
+   * held.
+   */
+  hold(onHold?: boolean): Promise<void>;
+
+  /** Whether the call is on hold. */
+  isOnHold(): boolean;
+
+  /**
    * Sends a message to the application. Resolves once the platform took
    * it; rejects when it could not be sent. The message carries the
    * voiceEventSid the Call gave it, which the platform is to quote back.

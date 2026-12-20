@@ -6,6 +6,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **`call.hold(onHold?)` and `call.isOnHold()`**, a VoiceML extension: an open call can be put on hold, which offers `sendonly` media in a re-INVITE — the audio this device sends stops, and the far side may hear what the platform plays for a held call — and taken off with `sendrecv` again. The promise resolves once the platform accepted the change and rejects when it refused it or the call cannot be held; a hold that is already in force, or already off, resolves without touching the wire. The held direction also survives the offers that follow: a recovery re-INVITE or an ICE restart does not bring the held audio back on its own.
+
 - Browser bundles with sip.js inside, for a `<script>` tag or a CDN: `dist/browser/voiceml-rtc.min.js` (an IIFE that sets the global `VoiceML`) and `dist/browser/voiceml-rtc.esm.min.js` (an ES module, also the `./browser` export), each with a source map and the licence notices of the SDK and of sip.js. The `unpkg` and `jsdelivr` fields name the IIFE. The package entry is unchanged and still takes `sip.js` as a peer dependency. See [docs/browser-bundle.md](docs/browser-bundle.md).
 
 ## [0.4.0] - 2026-12-19
