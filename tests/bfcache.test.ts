@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device.js';
 import { ErrorCode } from '../src/errors.js';
 import type { SipTransportOptions } from '../src/index.js';
-import { FakeRegistrar } from './helpers/fake-registrar.js';
+import { FakeRegistrar, headerOf, parseDigestHeader } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 const DOMAIN = 'client.vml.voice.tel';
@@ -92,6 +92,39 @@ describe('a page that goes into the back/forward cache', () => {
     expect(events).toEqual(['unregistered', 'registering', 'registered']);
     expect(bindings(registrar)).toEqual(before);
     expect(before).toHaveLength(1);
+  });
+
+  it('registers only the newest token after a refresh while cached', async () => {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const { device } = open(registrar);
+    await device.register();
+    const connections = registrar.connectCount;
+    const initialRequests = registrar.received.length;
+    const second = tokenExpiringAt(Math.floor(Date.now() / 1000) + 7_200, 'alice');
+    const third = tokenExpiringAt(Math.floor(Date.now() / 1000) + 9_000, 'alice');
+
+    hide();
+    device.updateToken(second);
+    device.updateToken(third);
+    await tick();
+
+    expect(registrar.connectCount).toBe(connections);
+
+    show();
+    await tick();
+
+    expect(device.state).toBe('registered');
+    expect(bindings(registrar)).toHaveLength(1);
+    const registrations = registrar.received
+      .slice(initialRequests)
+      .filter((message) => !message.isResponse && message.method === 'REGISTER');
+    expect(registrations.length).toBeGreaterThan(0);
+    const tokens = registrations.flatMap((message) => {
+      const authorization = headerOf(message, 'authorization');
+      return authorization === undefined ? [] : [parseDigestHeader(authorization).token];
+    });
+    expect(tokens).toContain(third);
+    expect(tokens.every((token) => token === third)).toBe(true);
   });
 
   it('does so each time, and takes calls again', async () => {

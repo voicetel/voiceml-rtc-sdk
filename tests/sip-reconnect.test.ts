@@ -396,6 +396,33 @@ describe('destroy()', () => {
     expect(isConnected(registrar)).toBe(false);
   });
 
+  it('stays destroyed when an offline active call’s network returns', async () => {
+    const { device, registrar, errors } = makeRig();
+    const call = await device.connect();
+    await flush();
+    expect(call.status()).toBe('open');
+    vi.useFakeTimers();
+    registrar.dropConnection();
+    await vi.advanceTimersByTimeAsync(0);
+    const connections = registrar.connectCount;
+    errors.length = 0;
+    const later = vi.fn();
+    device.on('registered', later);
+    device.on('error', later);
+    call.on('reconnected', later);
+
+    device.destroy();
+    registrar.script.connectError = undefined;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+
+    expect(registrar.connectCount).toBe(connections);
+    expect(later).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    expect(device.state).toBe('destroyed');
+    expect(call.status()).toBe('closed');
+  });
+
   it('refuses a call that arrives while the registration is being given up', async () => {
     const { device, registrar } = makeRig();
     await device.register();
