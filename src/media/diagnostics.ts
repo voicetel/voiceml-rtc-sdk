@@ -434,19 +434,32 @@ function releaseElement(element: HTMLAudioElement): void {
   }
 }
 
-/** Plays the tone on the target speaker, or reports that the browser cannot route it. */
+const TEST_TONE_MAX_MS = 2000;
+
+/** Plays the tone on the target speaker and lets it finish, or reports that the browser cannot route it. */
 async function playTestTone(element: HTMLAudioElement, target: string | null): Promise<SupportState> {
-  if (target === null) {
+  if (target !== null) {
+    if (typeof element.setSinkId !== 'function') {
+      return 'unsupported';
+    }
+    await waitForCanPlay(element);
+    await element.setSinkId(target);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const finished = new Promise<void>((resolve) => {
+      element.onended = () => resolve();
+      timer = setTimeout(resolve, TEST_TONE_MAX_MS);
+    });
     await element.play();
+    await finished;
     return 'supported';
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    element.onended = null;
   }
-  if (typeof element.setSinkId !== 'function') {
-    return 'unsupported';
-  }
-  await waitForCanPlay(element);
-  await element.setSinkId(target);
-  await element.play();
-  return 'supported';
 }
 
 function failedOutput(cause: unknown, device: OutputTestResult['device'], outputSelection: SupportState): OutputTestResult {

@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device.js';
 import { ErrorCode, InvalidArgumentError, InvalidStateError, voiceMLError } from '../src/errors.js';
+import type {
+  AudioCapabilities,
+  AudioDeviceInventory,
+  AudioDiagnosticsReport,
+  HardwareControlRegistration,
+  SupportState,
+} from '../src/index.js';
 import { AudioHelper } from '../src/media/audio-helper.js';
 import type { AudioSink } from '../src/media/audio-helper.js';
 import { audioCapabilities, hardwareCapabilities } from '../src/media/capabilities.js';
@@ -7,7 +15,7 @@ import { buildInventory, microphoneRecovery, recoveryForPermission, testDuration
 import { HardwareControls } from '../src/media/hardware.js';
 import type { HardwareControlHandlers } from '../src/media/hardware.js';
 import { LevelMeter } from '../src/media/volume.js';
-import { settled } from './helpers/fake-transport.js';
+import { FakeTransport, settled, tokenExpiringAt } from './helpers/fake-transport.js';
 
 const mediaDevice = (kind: MediaDeviceKind, deviceId: string, label = ''): MediaDeviceInfo =>
   ({ kind, deviceId, label, groupId: `group-${deviceId}` }) as MediaDeviceInfo;
@@ -174,6 +182,7 @@ interface FakeAudioInstance {
   src: string;
   oncanplay: (() => void) | null;
   onerror: (() => void) | null;
+  onended: (() => void) | null;
   paused: boolean;
   currentTime: number;
   sinkId: string;
@@ -190,6 +199,7 @@ function installAudio(options: { sink?: boolean; mode?: 'ok' | 'error' | 'play-r
     src: string;
     oncanplay: (() => void) | null = null;
     onerror: (() => void) | null = null;
+    onended: (() => void) | null = null;
     paused = true;
     currentTime = 0;
     sinkId = '';
@@ -212,6 +222,7 @@ function installAudio(options: { sink?: boolean; mode?: 'ok' | 'error' | 'play-r
         throw new DOMException('blocked', 'NotAllowedError');
       }
       this.paused = false;
+      queueMicrotask(() => this.onended?.());
     }
     pause(): void {
       this.paused = true;
@@ -292,6 +303,12 @@ describe('audio capabilities', () => {
       microphoneActivity: 'supported',
       bluetoothHeadsetControl: 'unsupported',
     });
+    const state: SupportState = helper.capabilities.outputSelection;
+    const capabilities: AudioCapabilities = helper.capabilities;
+    const inventory: AudioDeviceInventory = helper.listDevices();
+    expect(state).toBe('supported');
+    expect(capabilities.getUserMedia).toBe('supported');
+    expect(inventory.microphones.length).toBeGreaterThan(0);
   });
 
   it('reports unsupported when the browser lacks the feature, instead of emulating it', async () => {
@@ -709,7 +726,7 @@ describe('device labels and diagnostics reports', () => {
     installAudioContext();
     stubNavigator({ permission: 'granted' });
     const rig = await makeRig();
-    const report = await rig.helper.runDiagnostics();
+    const report: AudioDiagnosticsReport = await rig.helper.runDiagnostics();
 
     expect(report.capabilities.getUserMedia).toBe('supported');
     expect(report.permission.state).toBe('granted');
@@ -814,7 +831,7 @@ describe('hardware controls', () => {
     const controls = new HardwareControls();
     const toggles: boolean[] = [];
     let hungUp = 0;
-    const registration = controls.setHandlers({
+    const registration: HardwareControlRegistration = controls.setHandlers({
       onToggleMute: (muted) => toggles.push(muted),
       onHangUp: () => {
         hungUp += 1;
@@ -946,5 +963,83 @@ describe('hardware controls', () => {
 
     installAudioContext({ sourceThrows: true });
     expect(LevelMeter.create(fakeStream().stream as unknown as MediaStream)).toBeUndefined();
+  });
+});
+
+describe('mute synchronization with calls', () => {
+  it('keeps audio.muted and the system microphone indicator in sync through hardware controls and call.mute()', async () => {
+    class Element {
+      setSinkId(): void {}
+    }
+    vi.stubGlobal('HTMLAudioElement', Element);
+    const activity: boolean[] = [];
+    const handlers = new Map<string, ((details: MediaSessionActionDetails) => void) | null>();
+    const mediaSession = {
+      setActionHandler: vi.fn((action: string, handler: ((details: MediaSessionActionDetails) => void) | null) => {
+        handlers.set(action, handler);
+      }),
+      setMicrophoneActive: vi.fn(async (active: boolean) => {
+        activity.push(active);
+      }),
+    };
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: vi.fn(async () => [MIC, SPEAKER]),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      mediaSession,
+    });
+
+    class AudioTransport extends FakeTransport {
+      async useInput(): Promise<void> {}
+      async useOutput(): Promise<void> {}
+    }
+    const transport = new AudioTransport();
+    const device = new Device(
+      tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600),
+      { transport },
+    );
+    try {
+      const audio = device.audio!;
+      await settled();
+      const call = await device.connect({ params: { To: 'client:bob' } });
+      transport.calls[0].answer();
+      expect(call.status()).toBe('open');
+      expect(audio.muted).toBe(false);
+
+      const registration = audio.hardwareControls.setHandlers({
+        onToggleMute: (muted) => call.mute(muted),
+        onHangUp: () => call.disconnect(),
+      });
+      expect(registration).toEqual({
+        status: 'supported',
+        mediaSession: 'supported',
+        actions: ['togglemicrophone', 'hangup'],
+        unsupported: [],
+      });
+
+      handlers.get('togglemicrophone')?.({ action: 'togglemicrophone' as MediaSessionAction });
+      expect(call.isMuted()).toBe(true);
+      expect(audio.muted).toBe(true);
+      expect(activity).toEqual([false]);
+
+      handlers.get('togglemicrophone')?.({ action: 'togglemicrophone' as MediaSessionAction });
+      expect(call.isMuted()).toBe(false);
+      expect(audio.muted).toBe(false);
+      expect(activity).toEqual([false, true]);
+
+      call.mute(true);
+      call.mute(true);
+      expect(audio.muted).toBe(true);
+      expect(activity).toEqual([false, true, false]);
+
+      call.disconnect();
+      expect(audio.muted).toBe(false);
+      expect(activity).toEqual([false, true, false, true]);
+      audio.hardwareControls.clear();
+    } finally {
+      device.destroy();
+    }
   });
 });
