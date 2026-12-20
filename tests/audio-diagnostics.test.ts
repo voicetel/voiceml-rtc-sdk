@@ -72,10 +72,11 @@ async function makeRig(options: RigOptions = {}) {
     streams.push(made.stream);
     return made.stream;
   });
+  const listeners = new Set<() => void>();
   const media: Record<string, unknown> = {
     enumerateDevices: vi.fn(async () => devices),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+    addEventListener: vi.fn((_: string, listener: () => void) => listeners.add(listener)),
+    removeEventListener: vi.fn((_: string, listener: () => void) => listeners.delete(listener)),
   };
   if (!options.omitGetUserMedia) {
     media.getUserMedia = getUserMedia;
@@ -104,6 +105,11 @@ async function makeRig(options: RigOptions = {}) {
     devices: () => devices,
     setDevices: (next: MediaDeviceInfo[]): void => {
       devices = next;
+    },
+    plug: async (next: MediaDeviceInfo[]): Promise<void> => {
+      devices = next;
+      listeners.forEach((listener) => listener());
+      await settled();
     },
   };
 }
@@ -735,6 +741,35 @@ describe('device labels and diagnostics reports', () => {
     expect(JSON.stringify(report)).not.toContain('speaker-secret');
 
     await expect(rig.helper.runDiagnostics({ testInput: true, durationMs: -1 })).rejects.toBeInstanceOf(InvalidArgumentError);
+  });
+
+  it('falls back when the selected microphone and speaker disappear, and reports the fallback without identifiers', async () => {
+    installAudioContext();
+    stubNavigator({ permission: 'granted' });
+    const rig = await makeRig({ holds: true, devices: [DEFAULT, HEADSET, MIC, DEFAULT_SPEAKER, SPEAKER, DESK] });
+    const lost: MediaDeviceInfo[][] = [];
+    rig.helper.on('deviceChange', (devices) => lost.push(devices));
+    await rig.helper.setInputDevice('headset-secret');
+    await rig.helper.speakerDevices.set('speaker-secret');
+
+    await rig.plug([DEFAULT, MIC, DEFAULT_SPEAKER, DESK]);
+    await vi.waitFor(() => expect(rig.helper.inputDevice?.deviceId).toBe('default'));
+    await settled();
+
+    expect(lost[0].map((each) => each.deviceId)).toEqual(['headset-secret', 'speaker-secret']);
+    expect([...rig.helper.speakerDevices.get()].map((each) => each.deviceId)).toEqual(['default']);
+    const report = await rig.helper.runDiagnostics();
+    expect(report.devices.selectedInput).toEqual({
+      kind: 'audioinput',
+      label: 'Default Microphone',
+      labelAvailable: true,
+      isDefault: true,
+    });
+    expect(report.devices.selectedSpeakers).toEqual([
+      { kind: 'audiooutput', label: 'Default Speaker', labelAvailable: true, isDefault: true },
+    ]);
+    expect(JSON.stringify(report)).not.toContain('headset-secret');
+    expect(JSON.stringify(report)).not.toContain('speaker-secret');
   });
 
   it('keeps mute state in sync and reports it', async () => {
