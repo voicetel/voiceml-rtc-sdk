@@ -39,6 +39,9 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   sendError: unknown;
   feedbackError: unknown;
 
+  // What the call captures, when a test supplies one.
+  localStream: MediaStream | undefined;
+
   constructor(parameters: Record<string, string> = {}, custom: Record<string, string> = {}) {
     super();
     this.parameters = { ...parameters };
@@ -112,7 +115,7 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   }
 
   getLocalStream(): MediaStream | undefined {
-    return undefined;
+    return this.localStream;
   }
 
   getRemoteStream(): MediaStream | undefined {
