@@ -2,6 +2,16 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-20
+
+### Fixed
+
+- **`call.hold()` now always reaches the platform.** The hold offer rewrote only the direction attributes a media section already carried. A browser may leave the direction out (RFC 4566 reads an absent one as `sendrecv`), and such an offer went out unchanged: the promise resolved and `isOnHold()` reported a hold that the platform never learned of, so the far side kept hearing the agent. Every media section of a hold or resume offer now states `a=sendonly` or `a=sendrecv`, adding the line where it was missing.
+
+### Removed
+
+- The internal live-media test scripts and their section of `docs/sip-transport.md`. They were never part of the published package.
+
 ## [0.4.1] - 2026-12-19
 
 ### Added
