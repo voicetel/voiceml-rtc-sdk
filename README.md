@@ -1,6 +1,6 @@
 # 📞 VoiceML RTC SDK
 
-The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a strongly typed `Device` and `Call` API.
+The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a Twilio Voice SDK–compatible `Device` and `Call` API.
 
 ![Version](https://img.shields.io/badge/version-0.4.0-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
@@ -19,7 +19,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - [Authentication](#-authentication)
 - [API Overview](#-api-overview)
 - [Error Handling](#-error-handling)
-- [Migration](#-migration)
+- [Migration from @twilio/voice-sdk](#-migration-from-twiliovoice-sdk)
 - [Related Projects](#-related-projects)
 - [Development](#-development)
 - [API Documentation](#-api-documentation)
@@ -34,7 +34,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Closed typed event emitter.** Misspelled event names on `Device` and `Call` fail at compile time.
 - **Dual package distribution** — ships ESM and CommonJS builds in one package, each with its own type declarations.
 
-### 📞 The Voice Surface
+### 📞 Twilio-Compatible Voice Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
 - **Exact state machines** — `Device` (`unregistered`, `registering`, `registered`, `destroyed`) and `Call` (`pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`) enforce legal transitions and event ordering independently of the transport.
 - **The platform's error codes** — `VoiceMLError` carries the numeric codes (`20104`, `31002`, `31103`, `31201`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
@@ -424,9 +424,9 @@ call.on('error', (err: VoiceMLError) => {
 
 Misuse of the API is different: a call the code should not have made throws, or rejects with, `InvalidStateError`, `InvalidArgumentError` or `NotSupportedError`. These are plain errors with a `name` and a `message`, no `code`, and no `error` event.
 
-## 🔁 Migration
+## 🔁 Migration from `@twilio/voice-sdk`
 
-Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
+The API is Twilio Voice SDK–compatible: the `Device` and `Call` surface, the state and event machines, and the error codes follow it, with the noted differences. Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
 
 The promise boundaries: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
