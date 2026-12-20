@@ -41,6 +41,14 @@ export { parseLogLevel } from './logger.js';
 export { Logger } from './logger.js';
 export type { LogLevel, LogLevelName, LogLevelNumber } from './logger.js';
 export type {
+  CallControlCapability,
+  CallControlName,
+  CallControlResult,
+  CallControlSuccess,
+  CallControlUnsupported,
+  DeviceCallCapabilities,
+} from './multicall.js';
+export type {
   PushAdapter,
   PushCallEndedNotification,
   PushIncomingCallNotification,
@@ -61,6 +69,7 @@ export type {
   TransportCall,
   TransportCallEnd,
   TransportCallEvents,
+  TransportCapabilities,
   TransportEvents,
 } from './transport.js';
 export { CallDirection, CallStatus, DeviceState } from './types.js';

@@ -29,7 +29,7 @@ import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
 import { PushWakeController, parsePushNotification } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../push/types.js';
 import type { AcceptOptions } from '../types.js';
-import type { Transport, TransportEvents, TransportUpdateOptions } from '../transport.js';
+import type { Transport, TransportCapabilities, TransportEvents, TransportUpdateOptions } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
@@ -436,6 +436,14 @@ async function releaseRegistration(registerer: Registerer): Promise<void> {
 }
 
 export class SipTransport extends Emitter<TransportEvents> implements Transport {
+  /** The platform's SIP signalling supports hold re-INVITEs, concurrent dialogs and take-over handoff. */
+  readonly capabilities: TransportCapabilities = Object.freeze({
+    hold: true,
+    multiCall: true,
+    mediaHandoff: true,
+    deviceHandoff: true,
+  });
+
   private readonly server: string;
   private readonly defaultDomain: string;
   private readonly resolveCredentials: CredentialsResolver;

@@ -26,12 +26,18 @@ import {
 } from '../src/index.js';
 import type {
   AudioHelper,
+  CallControlCapability,
+  CallControlName,
+  CallControlResult,
+  CallControlSuccess,
+  CallControlUnsupported,
   CallerInfo,
   CallEvents,
   CallMessage,
   CallSample,
   Codec,
   ConnectOptions,
+  DeviceCallCapabilities,
   DeviceEvents,
   DeviceOptions,
   ErrorCodeMap,
@@ -49,6 +55,7 @@ import type {
   TransportCall,
   TransportCallEnd,
   TransportCallEvents,
+  TransportCapabilities,
   TransportEvents,
   UpdateDeviceOptions,
   WarningData,
@@ -159,6 +166,11 @@ describe('the public API surface', () => {
     expect(device.identity).toBeNull();
     expect(device.isBusy).toBe(false);
     expect(device.calls).toEqual([]);
+    expect(device.activeCalls).toEqual([]);
+    expect(device.heldCalls).toEqual([]);
+    expect(device.waitingCalls).toEqual([]);
+    expect(device.capabilities.multiCall.supported).toBe(false);
+    expect(device.capabilities.swap.reason).toEqual(expect.any(String));
 
     await device.register();
     expect(device.state).toBe('registered');
@@ -277,7 +289,31 @@ export function _compileTimeSurfaceChecks(
   const audio: AudioHelper | null = device.audio;
   const speakers: OutputDeviceCollection | undefined = audio?.speakerDevices;
   audio?.on('inputVolume', (volume: number) => void volume);
-  void [transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter, audio, speakers, collection, _transportEvents, _transportCallEvents];
+  const capabilities: DeviceCallCapabilities = device.capabilities;
+  const capability: CallControlCapability = capabilities.swap;
+  const controlName: CallControlName = 'mediaHandoff';
+  const ok: CallControlResult<Call> = { status: 'ok', value: call };
+  const unsupported: CallControlResult = { status: 'unsupported', reason: 'not supported' };
+  const success: CallControlSuccess<Call> | CallControlUnsupported = ok;
+  const transportCapabilities: TransportCapabilities = transport.capabilities ?? {};
+  const multiCall: () => Promise<CallControlResult<Call>> = device.connectAdditional.bind(device);
+  const waiting: (target: Call) => Promise<CallControlResult<Call>> = device.answerWaiting.bind(device);
+  const swap: (target: Call) => Promise<CallControlResult> = device.swapCall.bind(device);
+  const mediaHandoff: (from: Call, to: Call) => Promise<CallControlResult> = device.handoffMedia.bind(device);
+  const consult: (target: Call) => Promise<CallControlResult<Call>> = device.consult.bind(device);
+  const cancelConsult: (consultation: Call) => Promise<CallControlResult> = device.cancelConsult.bind(device);
+  const completeTransfer: (consultation: Call) => Promise<CallControlResult> = device.completeConsultTransfer.bind(device);
+  const threeWay: (first: Call, second?: Call) => Promise<CallControlResult> = device.startThreeWay.bind(device);
+  const handoff: (target: Call, other: Device) => Promise<CallControlResult<Call>> = device.handoffCall.bind(device);
+  const active: Call[] = device.activeCalls;
+  const held: Call[] = device.heldCalls;
+  const waitingCalls: Call[] = device.waitingCalls;
+  void [
+    transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter,
+    audio, speakers, collection, _transportEvents, _transportCallEvents, capabilities, capability, controlName,
+    ok, unsupported, success, transportCapabilities, multiCall, waiting, swap, mediaHandoff, consult,
+    cancelConsult, completeTransfer, threeWay, handoff, active, held, waitingCalls,
+  ];
 
   // @ts-expect-error misspelt Device event name must not compile
   device.on('notAnEvent', () => undefined);

@@ -88,6 +88,15 @@ export interface CallEvents {
 // ignored instead, and a closed call is already over.
 const CAN_DISCONNECT: readonly CallStatus[] = ['connecting', 'ringing', 'open', 'reconnecting'];
 
+// The transport of each Call, for the Device's internal media handoff and
+// take-over controls. Not exported from the package entry.
+const callTransports = new WeakMap<Call, TransportCall>();
+
+/** The media seam behind a Call, for the Device's own controls. */
+export function callTransport(call: Call): TransportCall | undefined {
+  return callTransports.get(call);
+}
+
 // Whether what ended a call was its media, here, and not the far side.
 // The SDK closes a call whose media failed and then says why. What the
 // far side ended a call with is told first.
@@ -151,6 +160,7 @@ export class Call extends PublicEmitter<CallEvents> {
     super();
 
     this.media = media;
+    callTransports.set(this, media);
     this.direction = direction;
     this.statusValue = status;
     this.codecValue = media.codec;
