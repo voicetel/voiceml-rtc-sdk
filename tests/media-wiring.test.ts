@@ -42,18 +42,27 @@ const makeStream = (track: Track): Stream => ({
 
 let opened: Array<{ constraints: MediaStreamConstraints; track: Track }> = [];
 let refuseMicrophone: unknown;
+let listedDevices: MediaDeviceInfo[];
+let deviceChangeListeners: Set<() => void>;
+
+const mediaDevice = (kind: MediaDeviceKind, deviceId: string): MediaDeviceInfo =>
+  ({ kind, deviceId, label: deviceId, groupId: '' }) as MediaDeviceInfo;
 
 beforeEach(() => {
   vi.useFakeTimers();
   opened = [];
   refuseMicrophone = undefined;
+  listedDevices = [
+    mediaDevice('audioinput', 'headset'),
+    mediaDevice('audiooutput', 'speaker'),
+    mediaDevice('audiooutput', 'speaker2'),
+  ];
+  deviceChangeListeners = new Set();
   vi.stubGlobal('navigator', {
     mediaDevices: {
-      enumerateDevices: vi.fn(async () => [
-        { kind: 'audioinput', deviceId: 'headset', label: 'Headset' },
-        { kind: 'audiooutput', deviceId: 'speaker', label: 'Speaker' },
-        { kind: 'audiooutput', deviceId: 'speaker2', label: 'Speaker 2' },
-      ]),
+      enumerateDevices: vi.fn(async () => listedDevices),
+      addEventListener: (_: string, listener: () => void) => deviceChangeListeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => deviceChangeListeners.delete(listener),
       getUserMedia: async (constraints: MediaStreamConstraints) => {
         if (refuseMicrophone !== undefined) {
           throw refuseMicrophone;
@@ -102,6 +111,11 @@ function makeRig() {
     };
     return sdh;
   };
+  const plug = async (next: MediaDeviceInfo[]): Promise<void> => {
+    listedDevices = next;
+    for (const listener of deviceChangeListeners) listener();
+    await flush();
+  };
   const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), {
     sip: {
       server: 'wss://edge.example.com/ws',
@@ -111,7 +125,7 @@ function makeRig() {
     },
   });
   devices.push(device);
-  return { registrar, device, offered, used, getStats };
+  return { registrar, device, offered, used, getStats, plug };
 }
 
 async function openCall(device: Device): Promise<Call> {
@@ -268,6 +282,37 @@ describe('device.audio', () => {
     expect(sent[0].enabled).toBe(false);
     expect(sent[0].id).not.toBe(opened[0].track.id);
     expect(opened[0].track.enabled).toBe(true);
+    expect(call.status()).toBe('open');
+  });
+
+  it('keeps one registration and the same call when the selected microphone is lost', async () => {
+    listedDevices = [
+      mediaDevice('audioinput', 'headset'),
+      mediaDevice('audioinput', 'mic'),
+      mediaDevice('audiooutput', 'speaker'),
+      mediaDevice('audiooutput', 'speaker2'),
+    ];
+    const { device, registrar, used, plug } = makeRig();
+    await device.audio!.setInputDevice('headset');
+    await device.register();
+    const call = await openCall(device);
+    const connections = registrar.connectCount;
+    const registrationCount = () => registrar.received.filter((message) => !message.isResponse && message.method === 'REGISTER').length;
+    const registrations = registrationCount();
+    const streamsBefore = used.length;
+
+    await plug([
+      mediaDevice('audioinput', 'mic'),
+      mediaDevice('audiooutput', 'speaker'),
+      mediaDevice('audiooutput', 'speaker2'),
+    ]);
+
+    expect(device.audio!.inputDevice?.deviceId).toBe('mic');
+    expect(used.length).toBeGreaterThan(streamsBefore);
+    expect(registrar.connectCount).toBe(connections);
+    expect(registrationCount()).toBe(registrations);
+    expect(device.state).toBe('registered');
+    expect(device.calls).toEqual([call]);
     expect(call.status()).toBe('open');
   });
 
