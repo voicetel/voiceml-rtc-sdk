@@ -278,6 +278,67 @@ describe('digits and messages that arrive while a call rings', () => {
     expect(wire[2]!.body).toBe('Signal=2\r\nDuration=100');
   });
 
+  it('fails digits already draining when a remote BYE ends the call mid-send', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig({ dtmfPauseMs: 500 });
+    registrar.script.inviteBehavior = { mode: 'ring-only', callSid: CALL_SID };
+    const call = await ringingCall(device);
+    const media = transportCallOf(call);
+
+    const digits = media.sendDigits('1w2');
+    await flushMicrotasks();
+    expect(registrar.sdhs[0].dtmfSent).toHaveLength(0);
+
+    registrar.answerRingingCall();
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    // The fake RTP sender records the first tone 100 ms in; the drain is
+    // then inside the 170 ms tone pace, before the 'w' pause.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('1');
+
+    registrar.sendRemoteBye();
+    await flushMicrotasks();
+    expect(call.status()).toBe('closed');
+
+    // The digits in flight settle with the documented error, not a silent
+    // resolve, and the drain sends nothing more once the call is over.
+    await expect(digits).rejects.toThrow(SETTLED);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('1');
+  });
+
+  it('fails the draining digits and the message behind them when the call is disconnected here', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig({ dtmfPauseMs: 500 });
+    registrar.script.inviteBehavior = { mode: 'ring-only', callSid: CALL_SID };
+    const call = await ringingCall(device);
+    const media = transportCallOf(call);
+
+    const digits = media.sendDigits('1w2');
+    await flushMicrotasks();
+    const message = media.sendMessage({ content: 'confirm', messageType: 'user-defined-message' });
+    await flushMicrotasks();
+
+    registrar.answerRingingCall();
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    // The fake RTP sender records the first tone 100 ms in; the drain is
+    // then inside the 170 ms tone pace, and the message behind the digits
+    // has not been reached: nothing of it is on the wire.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('1');
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'MESSAGE')).toBe(false);
+
+    call.disconnect();
+    await expect(digits).rejects.toThrow(SETTLED);
+    await expect(message).rejects.toThrow(SETTLED);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(registrar.sdhs[0].dtmfSent.join('')).toBe('1');
+    expect(registrar.received.some((m) => !m.isResponse && m.method === 'MESSAGE')).toBe(false);
+  });
+
   it('rejects the queued sends when the device is destroyed while a call rings', async () => {
     const { device, registrar } = makeRig();
     registrar.script.inviteBehavior = { mode: 'ring-only', callSid: CALL_SID };
