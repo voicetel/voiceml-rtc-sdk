@@ -1,6 +1,6 @@
 # 📞 VoiceML RTC SDK
 
-The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.voicetel.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a strongly typed `Device` and `Call` API.
+The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a strongly typed `Device` and `Call` API.
 
 ![Version](https://img.shields.io/badge/version-0.4.0-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
