@@ -1,6 +1,6 @@
 # 📞 VoiceML RTC SDK
 
-The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a Twilio Voice SDK–compatible `Device` and `Call` API.
+The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a `Device` and `Call` API.
 
 ![Version](https://img.shields.io/badge/version-0.4.2-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
@@ -19,7 +19,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - [Authentication](#-authentication)
 - [API Overview](#-api-overview)
 - [Error Handling](#-error-handling)
-- [Migration from @twilio/voice-sdk](#-migration-from-twiliovoice-sdk)
+- [Integration notes](#-integration-notes)
 - [Related Projects](#-related-projects)
 - [Development](#-development)
 - [API Documentation](#-api-documentation)
@@ -34,7 +34,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Closed typed event emitter.** Misspelled event names on `Device` and `Call` fail at compile time.
 - **Dual package distribution** — ships ESM and CommonJS builds in one package, each with its own type declarations.
 
-### 📞 Twilio-Compatible Voice Surface
+### 📞 Voice Calling Surface
 - **`Device` and `Call` API** — `register()`, `unregister()`, `connect({ params })`, `incoming`, `accept()`, `reject()`, `ignore()`, `disconnect()`, `mute()`, `sendDigits()` (with `w` pauses), `sendMessage()` / `messageReceived`, `updateToken()`, `tokenWillExpire`, and `closeProtection`.
 - **Exact state machines** — `Device` (`unregistered`, `registering`, `registered`, `destroyed`) and `Call` (`pending`, `connecting`, `ringing`, `open`, `reconnecting`, `closed`) enforce legal transitions and event ordering independently of the transport.
 - **The platform's error codes** — `VoiceMLError` carries the numeric codes (`20104`, `31002`, `31103`, `31201`, `31401`, `53000`, `53405`, and more) with descriptions, causes, and solutions.
@@ -153,41 +153,9 @@ The TURN key never reaches the browser. [examples/cloudflare-turn](examples/clou
 
 ### 1. Mint an access token on your server
 
-The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. With Node and no dependencies:
+The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. Use the dependency-free [token server](examples/token-server) or your own endpoint; it returns the token as plain text.
 
-```js
-import { createHmac, randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
-
-const { VOICEML_ACCOUNT_SID, VOICEML_API_KEY, VOICEML_API_SECRET, VOICEML_APP_SID } = process.env;
-const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-
-function accessToken(identity, ttl = 3600) {
-  const now = Math.floor(Date.now() / 1000);
-  const header = encode({ alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' });
-  const claims = encode({
-    iss: VOICEML_API_KEY,
-    sub: VOICEML_ACCOUNT_SID,
-    iat: now,
-    exp: now + ttl,
-    jti: `${VOICEML_API_KEY}-${randomUUID()}`,
-    grants: {
-      identity, // 1 to 121 letters, digits or underscores
-      voice: { incoming: { allow: true }, outgoing: { application_sid: VOICEML_APP_SID } },
-    },
-  });
-  const unsigned = `${header}.${claims}`;
-  return `${unsigned}.${createHmac('sha256', VOICEML_API_SECRET).update(unsigned).digest('base64url')}`;
-}
-
-createServer((request, response) => {
-  // Authenticate your user first, and take the identity from your session.
-  if (request.url !== '/api/voiceml/token') return response.writeHead(404).end();
-  response.writeHead(200, { 'content-type': 'text/plain' }).end(accessToken('alice'));
-}).listen(3000);
-```
-
-`outgoing.application_sid` is the TwiML application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](examples/token-server).
+`outgoing.application_sid` selects the platform voice application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](examples/token-server).
 
 ### 2. Register and call from the browser
 
@@ -425,9 +393,9 @@ call.on('error', (err: VoiceMLError) => {
 
 Misuse of the API is different: a call the code should not have made throws, or rejects with, `InvalidStateError`, `InvalidArgumentError` or `NotSupportedError`. These are plain errors with a `name` and a `message`, no `code`, and no `error` event.
 
-## 🔁 Migration from `@twilio/voice-sdk`
+## 🔁 Integration notes
 
-The API is Twilio Voice SDK–compatible: the `Device` and `Call` surface, the state and event machines, and the error codes follow it, with the noted differences. Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
+The `Device` and `Call` surface, state and event machines, and error codes are documented in this package. Configure your backend token endpoint to mint a VoiceML access token and import from this package. `new Device(token)` finds your account's client domain and its edge from the token.
 
 The promise boundaries: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
@@ -437,7 +405,7 @@ that cannot be opened: each attempt the network fails raises `error` twice (3100
 31005), and they go on once the network is back. A socket that is accepted and never
 speaks is given up after 5 seconds and tried again without an error. After it resolves, later call failures use the Call `error`
 and `disconnect` events, so both promise handling and event handling belong in
-the migrated code.
+the application.
 
 ```ts
 import { Device } from '@voicetel.com/voiceml-rtc';
@@ -460,9 +428,9 @@ call.on('error', (error) => console.error(error));
 - The `allowIncomingWhileBusy`, `closeProtection`, `dscp`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
 
-### Notes for migration
+### Behavioral notes
 
-These are the behaviours a migration is most likely to meet:
+These are the behaviours an integration is most likely to meet:
 
 - A call whose signalling connection is back reports `reconnecting` until the media is back too: nobody can hear anything before that. `reconnecting` and `reconnected` follow the media as well as the signalling.
 - `updateOptions({ fileInputStream })` changes the calls in progress over to the new stream as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. `device.audio` is not told of the stream.
