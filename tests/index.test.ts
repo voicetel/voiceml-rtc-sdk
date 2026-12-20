@@ -48,6 +48,13 @@ import type {
   LogLevel,
   LogLevelName,
   LogLevelNumber,
+  MeetingCapabilities,
+  MeetingCapability,
+  MeetingMedia,
+  MeetingMediaEvents,
+  MeetingMediaStatus,
+  MeetingResult,
+  MeetingResultStatus,
   OutputDeviceCollection,
   PushAdapter,
   TokenClaims,
@@ -171,6 +178,9 @@ describe('the public API surface', () => {
     expect(device.waitingCalls).toEqual([]);
     expect(device.capabilities.multiCall.supported).toBe(false);
     expect(device.capabilities.swap.reason).toEqual(expect.any(String));
+    expect(device.meeting.capabilities().video.status).toBe('unsupported');
+    expect(device.meeting.availableCameras.size).toBe(0);
+    expect(device.meeting.camera).toBeNull();
 
     await device.register();
     expect(device.state).toBe('registered');
@@ -289,6 +299,16 @@ export function _compileTimeSurfaceChecks(
   const audio: AudioHelper | null = device.audio;
   const speakers: OutputDeviceCollection | undefined = audio?.speakerDevices;
   audio?.on('inputVolume', (volume: number) => void volume);
+  const meeting: MeetingMedia = device.meeting;
+  const meetingStatus: MeetingMediaStatus = 'unsupported';
+  const meetingCapability: MeetingCapability = meeting.capabilities().video;
+  const meetingCapabilities: MeetingCapabilities = meeting.capabilities();
+  const meetingResult: MeetingResult = { status: meetingStatus };
+  const meetingResultStatus: MeetingResultStatus = meetingResult.status;
+  meeting.on('deviceChange', (lost: MediaDeviceInfo[]) => void lost);
+  const meetingStart: (target: Call) => Promise<MeetingResult> = meeting.startVideo.bind(meeting);
+  const meetingHandoff: (target: Call) => Promise<MeetingResult> = meeting.handoff.bind(meeting);
+  const meetingEvents: MeetingMediaEvents['deviceChange'] = (lost) => void lost;
   const capabilities: DeviceCallCapabilities = device.capabilities;
   const capability: CallControlCapability = capabilities.swap;
   const controlName: CallControlName = 'mediaHandoff';
@@ -312,7 +332,9 @@ export function _compileTimeSurfaceChecks(
     transport, transportCall, def, sample, warning, caller, codec, end, logger, errorCodeMap, pushAdapter,
     audio, speakers, collection, _transportEvents, _transportCallEvents, capabilities, capability, controlName,
     ok, unsupported, success, transportCapabilities, multiCall, waiting, swap, mediaHandoff, consult,
-    cancelConsult, completeTransfer, threeWay, handoff, active, held, waitingCalls,
+    cancelConsult, completeTransfer, threeWay, handoff, active, held, waitingCalls, meeting, meetingStatus,
+    meetingCapability, meetingCapabilities, meetingResult, meetingResultStatus, meetingStart, meetingHandoff,
+    meetingEvents,
   ];
 
   // @ts-expect-error misspelt Device event name must not compile
