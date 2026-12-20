@@ -76,15 +76,15 @@ function outputPlaybackCapability(): SupportState {
 
 function permissionQueryCapability(): SupportState {
   const permissions = permissionsOf();
-  return permissions === undefined ? 'unsupported' : support(permissions.query);
+  return permissions ? support(permissions.query) : 'unsupported';
 }
 
 /** The hardware-control capabilities of the current browser. */
 export function hardwareCapabilities(): HardwareControlCapabilities {
   const mediaSession = mediaSessionOf();
   return {
-    mediaSession: mediaSession === undefined ? 'unsupported' : support(mediaSession.setActionHandler),
-    microphoneActivity: mediaSession === undefined ? 'unsupported' : support(mediaSession.setMicrophoneActive),
+    mediaSession: mediaSession ? support(mediaSession.setActionHandler) : 'unsupported',
+    microphoneActivity: mediaSession ? support(mediaSession.setMicrophoneActive) : 'unsupported',
     // Browsers list Bluetooth headsets as ordinary audio devices and route
     // their audio. They expose no API for headset call buttons or HFP state.
     bluetoothHeadsetControl: 'unsupported',
