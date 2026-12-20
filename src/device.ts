@@ -11,10 +11,12 @@
 // change. The transport underneath reaches the platform and reports what
 // happened there.
 
-import { Call } from './call.js';
+import { Call, callTransport } from './call.js';
 import { PublicEmitter, detached, reportUncaught, runAll } from './emitter.js';
 import { asVoiceMLError, ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
+import { callIsOpen, controlOk, controlUnsupported, controlValue, deviceCallCapabilities } from './multicall.js';
+import type { CallControlResult, DeviceCallCapabilities } from './multicall.js';
 import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
@@ -418,8 +420,14 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private readonly callsList = new Set<Call>();
   /** The incoming calls that were neither connected nor ended yet. */
   private readonly arriving = new Set<Call>();
-  /** An outgoing call in the setup that precedes exposing its Call. */
-  private makingCall = false;
+  /** Outgoing calls in the setup that precedes exposing their Call. */
+  private placingCalls = 0;
+  /** Serializes the additive multi-call controls, so swaps and holds do not interleave. */
+  private controlChain: Promise<unknown> = Promise.resolve();
+  /** The incoming call being accepted by answerWaiting(), which holds the others instead of replacing them. */
+  private concurrentAccept: Call | undefined;
+  /** The original call of each consultation call, until the consultation is cancelled. */
+  private readonly consultCalls = new Map<Call, Call>();
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   /** The application registration operation most recently started. */
@@ -534,6 +542,41 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   get calls(): Call[] {
     return [...this.callsList];
+  }
+
+  /**
+   * What additive multi-call controls this device can carry. A control that
+   * is not supported is reported unsupported here and by its method; the
+   * SDK never emulates it.
+   */
+  get capabilities(): DeviceCallCapabilities {
+    return deviceCallCapabilities(this.transport);
+  }
+
+  /**
+   * Calls that are being set up or are open and not on hold. The list is a
+   * snapshot; calls still in `pending` are in `waitingCalls`.
+   */
+  get activeCalls(): Call[] {
+    return this.calls.filter((call) => {
+      const status = call.status();
+      return status !== 'pending' && status !== 'closed' && !call.isOnHold();
+    });
+  }
+
+  /**
+   * Open calls currently on hold, isolated from the device's microphone and
+   * playback. A call leaves the list when it is resumed or ends.
+   */
+  get heldCalls(): Call[] {
+    return this.calls.filter((call) => call.status() !== 'closed' && call.isOnHold());
+  }
+
+  /**
+   * Incoming calls waiting to be answered, accepted, rejected or ignored.
+   */
+  get waitingCalls(): Call[] {
+    return this.calls.filter((call) => call.status() === 'pending');
   }
 
   /**
@@ -658,25 +701,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
   async connect(options: ConnectOptions = {}): Promise<Call> {
     this.throwIfDestroyed();
 
-    if (this.makingCall || this.activeCall()) {
+    if (this.placingCalls > 0 || this.activeCall()) {
       throw new InvalidStateError('A Call is already active');
     }
 
     const params = paramsOf(options);
-
-    this.makingCall = true;
-    let media: TransportCall;
-    try {
-      media = await this.transport.connect(params, options);
-    } catch (error) {
-      // No Call was made, so none will end: the microphone it opened goes
-      // now. The release asks whether the device is idle in its own turn,
-      // after makingCall is cleared below.
-      this.releaseCallInput();
-      throw error;
-    } finally {
-      this.makingCall = false;
-    }
+    const media = await this.placeCallTransport(options, params);
 
     // An incoming call accepted during setup is replaced by the outgoing
     // one being placed. A listener of that one may
@@ -698,6 +728,470 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.sounds.stop('incoming');
 
     return call;
+  }
+
+  /**
+   * Places another outgoing call while the calls already on the device
+   * stay up. The call that was active is put on hold first, and the new
+   * call opens as the active one. Requires the `multiCall` capability; a
+   * transport that cannot carry several calls reports unsupported and
+   * changes nothing. A setup failure resumes the call that was held.
+   */
+  async connectAdditional(options: ConnectOptions = {}): Promise<CallControlResult<Call>> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.multiCall;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot carry more than one call.');
+    }
+
+    const params = paramsOf(options);
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      this.throwIfCallIsSettingUp();
+      const held = await this.holdActiveCalls();
+      const media = await this.placeAfterHold(held, options, params);
+      const call = this.exposeOutgoing(media);
+      return controlValue(call);
+    });
+  }
+
+  /**
+   * Answers a waiting incoming call without dropping the calls already on
+   * the device: the active call is put on hold first, isolated from the
+   * microphone and playback, and the incoming call becomes the active one.
+   * The call must still be `pending`. Requires the `callWaiting` capability;
+   * unsupported transports report unsupported and leave the call waiting.
+   */
+  async answerWaiting(call: Call, options: AcceptOptions = {}): Promise<CallControlResult<Call>> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.callWaiting;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot carry more than one call.');
+    }
+
+    this.requireCallOfDevice(call);
+    if (call.status() !== 'pending') {
+      throw new InvalidStateError('The call is not waiting to be answered.');
+    }
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      if (!this.callsList.has(call) || call.status() !== 'pending') {
+        throw new InvalidStateError('The call is no longer waiting.');
+      }
+      const held = await this.holdActiveCalls(call);
+      if (call.status() !== 'pending') {
+        await this.resumeCalls(held);
+        throw new InvalidStateError('The call is no longer waiting.');
+      }
+      this.concurrentAccept = call;
+      try {
+        call.accept(options);
+      } catch (error) {
+        await this.resumeCalls(held);
+        throw error;
+      } finally {
+        this.concurrentAccept = undefined;
+      }
+      return controlValue(call);
+    });
+  }
+
+  /**
+   * Makes the given open call the active one: every other open call is put
+   * on hold and isolated, and this call is resumed if it was held. A call
+   * already active with no other active call is a no-op. Requires the
+   * `swap` capability; unsupported transports report unsupported.
+   */
+  async swapCall(call: Call): Promise<CallControlResult> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.swap;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot carry more than one call.');
+    }
+
+    this.requireCallOfDevice(call);
+    if (!callIsOpen(call)) {
+      throw new InvalidStateError('Only an open call can be swapped to.');
+    }
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      if (!this.callsList.has(call) || !callIsOpen(call)) {
+        throw new InvalidStateError('The call is no longer open.');
+      }
+      return this.swapWithinTurn(call);
+    });
+  }
+
+  /**
+   * Moves the device's microphone and playback from one open call to
+   * another, holding and isolating the source and resuming the target.
+   * Requires the `mediaHandoff` capability; unsupported transports report
+   * unsupported and leave both calls as they were.
+   */
+  async handoffMedia(from: Call, to: Call): Promise<CallControlResult> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.mediaHandoff;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot move call audio between calls.');
+    }
+
+    if (from === to) {
+      throw new InvalidArgumentError('A media handoff needs two different calls.');
+    }
+    this.requireCallOfDevice(from);
+    this.requireCallOfDevice(to);
+    if (!callIsOpen(from) || !callIsOpen(to)) {
+      throw new InvalidStateError('Both calls must be open for a media handoff.');
+    }
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      if (!this.callsList.has(from) || !this.callsList.has(to) || !callIsOpen(from) || !callIsOpen(to)) {
+        throw new InvalidStateError('A call ended before the media handoff.');
+      }
+      return this.swapWithinTurn(to);
+    });
+  }
+
+  /**
+   * Starts a consultation: holds the given open call (and any other active
+   * call), then places another outgoing call. The consultation call is kept
+   * with its original so cancelConsult() can end it and resume the original.
+   * A setup failure resumes the calls that were held. Requires the
+   * `consult` capability; unsupported transports report unsupported.
+   */
+  async consult(call: Call, options: ConnectOptions = {}): Promise<CallControlResult<Call>> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.consult;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot carry more than one call.');
+    }
+
+    this.requireCallOfDevice(call);
+    if (!callIsOpen(call)) {
+      throw new InvalidStateError('Only an open call can be put into a consultation.');
+    }
+    const params = paramsOf(options);
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      if (!this.callsList.has(call) || !callIsOpen(call)) {
+        throw new InvalidStateError('The call is no longer open.');
+      }
+      this.throwIfCallIsSettingUp();
+      const held = await this.holdActiveCalls();
+      if (!callIsOpen(call)) {
+        await this.resumeCalls(held);
+        throw new InvalidStateError('The call is no longer open.');
+      }
+      if (!call.isOnHold()) {
+        try {
+          await call.hold(true);
+          held.push(call);
+        } catch (error) {
+          await this.resumeCalls(held);
+          throw error;
+        }
+      }
+      const media = await this.placeAfterHold(held, options, params);
+      const consultCall = this.exposeOutgoing(media);
+      this.consultCalls.set(consultCall, call);
+      return controlValue(consultCall);
+    });
+  }
+
+  /**
+   * Ends a consultation call and resumes its original call if it is still
+   * open. If the original ended meanwhile — for example on a remote hangup
+   * — the consultation is ended and the result is still ok. Requires the
+   * `cancelConsult` capability; unsupported transports report unsupported
+   * and leave both calls as they were.
+   */
+  async cancelConsult(consultCall: Call): Promise<CallControlResult> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.cancelConsult;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot carry more than one call.');
+    }
+
+    if (!this.consultCalls.has(consultCall)) {
+      throw new InvalidStateError('The call is not a consultation call.');
+    }
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      const original = this.consultCalls.get(consultCall);
+      if (original === undefined) {
+        throw new InvalidStateError('The consultation has already been cancelled.');
+      }
+      this.consultCalls.delete(consultCall);
+      consultCall.disconnect();
+      if (!this.callsList.has(original) || original.status() === 'closed') {
+        return controlOk();
+      }
+      if (!callIsOpen(original)) {
+        return controlOk();
+      }
+      return this.swapWithinTurn(original);
+    });
+  }
+
+  /**
+   * Completes an attended transfer of a consultation. The platform
+   * signalling supported by this SDK has no transfer operation, so this
+   * always reports unsupported with the reason and changes nothing.
+   */
+  async completeConsultTransfer(consultCall: Call): Promise<CallControlResult> {
+    this.throwIfDestroyed();
+    void consultCall;
+    const capability = this.capabilities.completeTransfer;
+    return controlUnsupported(capability.reason ?? 'Call transfer is not supported.');
+  }
+
+  /**
+   * Merges separate calls into a three-way conversation. That needs a
+   * platform bridge the SDK does not control, so this always reports
+   * unsupported with the reason and changes nothing.
+   */
+  async startThreeWay(first: Call, second?: Call): Promise<CallControlResult> {
+    this.throwIfDestroyed();
+    void first;
+    void second;
+    const capability = this.capabilities.threeWay;
+    return controlUnsupported(capability.reason ?? 'Three-way mixing is not supported.');
+  }
+
+  /**
+   * Hands an open call from this device to another Device of the same
+   * identity, using the call's reconnect token. The source call's audio is
+   * isolated while the target takes over, and restored if the target fails
+   * before the call opens; the target call is returned once it is open.
+   * Requires the `deviceHandoff` capability on both devices.
+   */
+  async handoffCall(call: Call, target: Device): Promise<CallControlResult<Call>> {
+    this.throwIfDestroyed();
+    const capability = this.capabilities.deviceHandoff;
+    if (!capability.supported) {
+      return controlUnsupported(capability.reason ?? 'This transport cannot hand a call to another device.');
+    }
+
+    if (!(target instanceof Device)) {
+      throw new InvalidArgumentError('handoffCall requires another Device.');
+    }
+    if (target === this) {
+      throw new InvalidArgumentError('A call cannot be handed off to the device that holds it.');
+    }
+    if (target.stateValue === 'destroyed') {
+      throw new InvalidStateError('The target device has been destroyed.');
+    }
+    const targetCapability = target.capabilities.deviceHandoff;
+    if (!targetCapability.supported) {
+      return controlUnsupported(targetCapability.reason ?? 'The target device cannot take over a call.');
+    }
+    this.requireCallOfDevice(call);
+    if (!callIsOpen(call)) {
+      throw new InvalidStateError('Only an open call can be handed off.');
+    }
+    if (!call.connectToken) {
+      throw new InvalidStateError('The call has no reconnect token to hand off.');
+    }
+
+    return this.inControlTurn(async () => {
+      this.throwIfDestroyed();
+      if (target.stateValue === 'destroyed') {
+        throw new InvalidStateError('The target device has been destroyed.');
+      }
+      if (!this.callsList.has(call) || !callIsOpen(call)) {
+        throw new InvalidStateError('The call is no longer open.');
+      }
+      const token = call.connectToken;
+      if (!token) {
+        throw new InvalidStateError('The call has no reconnect token to hand off.');
+      }
+      const media = callTransport(call);
+      media?.isolateAudio?.(true);
+      const restore = (): void => {
+        if (call.status() !== 'closed') {
+          media?.isolateAudio?.(false);
+        }
+      };
+      let handedOff: Call;
+      try {
+        handedOff = await target.connect({ connectToken: token });
+      } catch (error) {
+        restore();
+        throw error;
+      }
+      try {
+        await this.awaitCallOpen(handedOff);
+      } catch (error) {
+        restore();
+        throw error;
+      }
+      return controlValue(handedOff);
+    });
+  }
+
+  // --- the additive multi-call controls ---
+
+  private inControlTurn<T>(action: () => Promise<T>): Promise<T> {
+    const run = this.controlChain.then(action);
+    this.controlChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private requireCallOfDevice(call: Call): void {
+    if (!this.callsList.has(call)) {
+      throw new InvalidArgumentError('The call is not one of this device.');
+    }
+  }
+
+  private throwIfCallIsSettingUp(): void {
+    if (this.placingCalls > 0) {
+      throw new InvalidStateError('A Call is already being set up');
+    }
+    if ([...this.callsList].some((call) => call.status() === 'connecting' || call.status() === 'ringing')) {
+      throw new InvalidStateError('Another call is still being set up');
+    }
+  }
+
+  /** Places one outgoing call, releasing the input on failure and counting the setup. */
+  private async placeCallTransport(options: ConnectOptions, params: Record<string, string>): Promise<TransportCall> {
+    this.placingCalls += 1;
+    try {
+      return await this.transport.connect(params, options);
+    } catch (error) {
+      // No Call was made, so none will end: the microphone it opened goes
+      // now. The release asks whether the device is idle in its own turn,
+      // after placingCalls is cleared below.
+      this.releaseCallInput();
+      throw error;
+    } finally {
+      this.placingCalls -= 1;
+    }
+  }
+
+  /** Places an additional call after holds succeeded, resuming the held calls if setup fails. */
+  private async placeAfterHold(held: readonly Call[], options: ConnectOptions, params: Record<string, string>): Promise<TransportCall> {
+    let media: TransportCall;
+    try {
+      media = await this.placeCallTransport(options, params);
+    } catch (error) {
+      await this.resumeCalls(held);
+      throw error;
+    }
+    try {
+      this.throwIfDestroyed();
+    } catch (error) {
+      media.disconnect();
+      await this.resumeCalls(held);
+      throw error;
+    }
+    return media;
+  }
+
+  /** Tracks an outgoing call already set up; no pending incoming call is ignored. */
+  private exposeOutgoing(media: TransportCall): Call {
+    if (!this.connected) {
+      this.onConnected();
+    }
+    return this.trackCall(media, 'OUTGOING');
+  }
+
+  /** Holds every open call that is not held and not except; rolls back on failure. */
+  private async holdActiveCalls(except?: Call): Promise<Call[]> {
+    const held: Call[] = [];
+    for (const call of [...this.callsList]) {
+      if (call === except || !callIsOpen(call) || call.isOnHold()) {
+        continue;
+      }
+      try {
+        await call.hold(true);
+      } catch (error) {
+        if (call.status() === 'closed') {
+          continue;
+        }
+        await this.resumeCalls(held);
+        throw error;
+      }
+      if (call.status() !== 'closed') {
+        held.push(call);
+      }
+    }
+    return held;
+  }
+
+  /** Best-effort resume of calls a failed control held, in reverse order. */
+  private async resumeCalls(calls: readonly Call[]): Promise<void> {
+    for (const call of [...calls].reverse()) {
+      if (!callIsOpen(call) || !call.isOnHold()) {
+        continue;
+      }
+      try {
+        await call.hold(false);
+      } catch (error) {
+        this.log.warn(`Could not resume a call after a failed control: ${asVoiceMLError(error).message}`);
+      }
+    }
+  }
+
+  /** Holds all other active calls and makes the target active; assumes the control turn. */
+  private async swapWithinTurn(call: Call): Promise<CallControlResult> {
+    if (!this.callsList.has(call) || !callIsOpen(call)) {
+      throw new InvalidStateError('The call is no longer open.');
+    }
+    const held = await this.holdActiveCalls(call);
+    if (call.status() === 'closed') {
+      await this.resumeCalls(held);
+      throw new InvalidStateError('The call is no longer open.');
+    }
+    if (call.isOnHold()) {
+      try {
+        await call.hold(false);
+      } catch (error) {
+        await this.resumeCalls(held);
+        throw error;
+      }
+    }
+    return controlOk();
+  }
+
+  /** Waits for a handed-off call to open, or rejects if it ends first. */
+  private awaitCallOpen(call: Call): Promise<void> {
+    if (call.status() === 'open') {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      let lastError: VoiceMLError | undefined;
+      const cleanup = (): void => {
+        call.off('accept', onAccept);
+        call.off('disconnect', onDisconnect);
+        call.off('error', onError);
+      };
+      const onAccept = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onError = (error: VoiceMLError): void => {
+        lastError = error;
+      };
+      const onDisconnect = (): void => {
+        cleanup();
+        reject(lastError ?? new InvalidStateError('The call ended before the handoff completed.'));
+      };
+      call.once('accept', onAccept);
+      call.on('error', onError);
+      call.once('disconnect', onDisconnect);
+      if (call.status() === 'open') {
+        cleanup();
+        resolve();
+      } else if (call.status() === 'closed') {
+        cleanup();
+        reject(lastError ?? new InvalidStateError('The call ended before the handoff completed.'));
+      }
+    });
   }
 
   /**
@@ -943,7 +1437,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /** Lets the audio helper release the microphone the calls opened, once the device has no call. */
   private releaseCallInput(): void {
-    this.audio?.releaseCallInput(() => !this.isBusy && !this.makingCall);
+    this.audio?.releaseCallInput(() => !this.isBusy && this.placingCalls === 0);
   }
 
   private activeCall(): Call | undefined {
@@ -1057,8 +1551,14 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   private trackCall(media: TransportCall, direction: Call['direction']): Call {
-    const replaceOthers = (accepted: Call): void =>
+    const replaceOthers = (accepted: Call): void => {
+      // answerWaiting() has already held the other calls and answers this
+      // one without replacing them.
+      if (this.concurrentAccept === accepted) {
+        return;
+      }
       runAll(...this.calls.filter((other) => other !== accepted).map((other) => () => other.disconnect()));
+    };
     const status = direction === 'INCOMING' ? 'pending' : 'connecting';
     const call: Call = new Call(media, direction, status, (ended) => this.forget(ended), replaceOthers, {
       ended: () => {
@@ -1179,7 +1679,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     this.onPageHide = (event: PageTransitionEvent) => {
-      if (event.persisted && this.callsList.size === 0 && !this.makingCall) {
+      if (event.persisted && this.callsList.size === 0 && this.placingCalls === 0) {
         this.suspend();
       } else {
         this.tearDown(true);

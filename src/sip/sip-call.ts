@@ -473,6 +473,12 @@ function withMediaDirections(sdp: string, direction: string): string {
   return out.join(lineBreak);
 }
 
+interface ExtraOutput {
+  element: HTMLAudioElement;
+  stop: () => void;
+  playing: boolean;
+}
+
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
 // Everything else an SDH or WebRTC rejects with is a local media failure.
 const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
@@ -529,6 +535,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return Promise.resolve(description);
   };
   private muted = false;
+  private held = false;
+  /** Silenced without signalling while a handoff moves the call elsewhere. */
+  private isolated = false;
   private locallyEnded = false;
   private ignored = false;
   /** The SIP response a decline is answered with: 600 unless the application chose another. */
@@ -599,7 +608,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private audioElement: HTMLAudioElement | undefined;
   private stopPlayback: (() => void) | undefined;
   /** The extra elements playing the call on the speakers beyond the first. */
-  private readonly extraOutputs = new Map<string, { element: HTMLAudioElement; stop: () => void }>();
+  private readonly extraOutputs = new Map<string, ExtraOutput>();
   /** A change counter per device: a stale extra addition is abandoned, not played. */
   private readonly outputVersions = new Map<string, number>();
   /** Extra additions still choosing their sink, by the version that began them: not in `extraOutputs` yet, but removable. */
@@ -1798,7 +1807,25 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return run as Promise<void>;
   }
 
-  private held = false;
+  /** Silences this call's media without signalling, for a handoff. */
+  isolateAudio(isolated: boolean): void {
+    if (this.isolated === isolated) {
+      return;
+    }
+    this.isolated = isolated;
+    this.applyMuteToTracks();
+    this.applyPlaybackState();
+  }
+
+  /** Whether the call's audio is silenced: muted, held or isolated by a handoff. */
+  private silenced(): boolean {
+    return this.muted || this.held || this.isolated;
+  }
+
+  /** Whether remote playback is suspended: held, or isolated by a handoff. Mute affects the microphone only. */
+  private audioIsolated(): boolean {
+    return this.held || this.isolated;
+  }
 
   /** Serializes the hold re-INVITEs: one at a time, in the order asked. */
   private holdChain: Promise<unknown> = Promise.resolve();
@@ -1820,6 +1847,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (!this.offerPending && !this.makingOffer) {
         await this.exchangeHoldOffer(session, onHold);
         this.held = onHold;
+        this.applyMuteToTracks();
+        this.applyPlaybackState();
         return;
       }
       await pause(100);
@@ -2183,11 +2212,67 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // swapped.
     void this.routeRemote();
     if (this.audioElement === el && !this.hasEnded()) {
-      this.stopPlayback = startPlayback(el, deviceId, (error) => this.emit('error', error));
+      this.startMainPlayback();
       for (const extra of deviceIds.slice(1)) {
         this.wireExtra(extra);
       }
     }
+  }
+
+  /** Starts the main element's playback unless the call is silenced or already playing. */
+  private startMainPlayback(): void {
+    const el = this.audioElement;
+    if (!el || this.stopPlayback || this.hasEnded() || this.audioIsolated()) {
+      return;
+    }
+    this.stopPlayback = startPlayback(el, this.outputIds[0] ?? '', (error) => this.emit('error', error));
+  }
+
+  /** Pauses or resumes every output with the call's isolation state. */
+  private applyPlaybackState(): void {
+    if (this.audioIsolated()) {
+      this.pausePlayback();
+      return;
+    }
+    this.startMainPlayback();
+    if (this.hasEnded()) {
+      return;
+    }
+    for (const [deviceId, entry] of this.extraOutputs) {
+      this.startExtraPlayback(deviceId, entry);
+    }
+  }
+
+  private pausePlayback(): void {
+    this.stopPlayback?.();
+    this.stopPlayback = undefined;
+    this.pauseElement(this.audioElement);
+    for (const entry of this.extraOutputs.values()) {
+      if (entry.playing) {
+        entry.stop();
+        entry.playing = false;
+      }
+      this.pauseElement(entry.element);
+    }
+  }
+
+  private pauseElement(element: HTMLAudioElement | undefined): void {
+    if (element && typeof element.pause === 'function') {
+      element.pause();
+    }
+  }
+
+  private startExtraPlayback(deviceId: string, entry: ExtraOutput): void {
+    if (
+      entry.playing ||
+      this.extraOutputs.get(deviceId) !== entry ||
+      this.hasEnded() ||
+      this.audioIsolated()
+    ) {
+      return;
+    }
+    entry.stop = startPlayback(entry.element, '', (error) => this.emit('error', error));
+    entry.playing = true;
   }
 
   /**
@@ -2456,13 +2541,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (element.srcObject !== playback) {
       element.srcObject = playback;
     }
-    const entry = { element, stop: (): void => undefined };
+    const entry = { element, stop: (): void => undefined, playing: false };
     this.extraOutputs.set(deviceId, entry);
     // The element is reported before it is asked to play.
     this.emit('audio', element);
-    if (this.extraOutputs.get(deviceId) === entry && !this.hasEnded()) {
-      entry.stop = startPlayback(element, '', (error) => this.emit('error', error));
-    }
+    this.startExtraPlayback(deviceId, entry);
   }
 
   /**
@@ -2546,6 +2629,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     this.extraOutputs.delete(deviceId);
     entry.stop();
+    entry.playing = false;
     if (typeof entry.element.pause === 'function') {
       entry.element.pause();
     }
@@ -2621,8 +2705,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private applyMuteToTracks(): void {
+    const enabled = !this.silenced();
     for (const track of sentAudio(this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined)) {
-      track.enabled = !this.muted;
+      track.enabled = enabled;
     }
   }
 
