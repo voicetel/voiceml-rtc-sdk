@@ -19,6 +19,7 @@ import { callIsOpen, controlOk, controlUnsupported, controlValue, deviceCallCapa
 import type { CallControlResult, DeviceCallCapabilities } from './multicall.js';
 import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
+import { MeetingMedia } from './media/meeting.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
@@ -288,6 +289,11 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
   });
 }
 
+/** The browser's media devices, when the page has them. */
+function mediaDevicesOf(): MediaDevices | undefined {
+  return typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+}
+
 // Has the calls of a transport played on these speakers.
 async function playOn(transport: Transport, deviceIds: readonly string[]): Promise<void> {
   if (transport.useOutputs) {
@@ -416,6 +422,15 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   readonly audio: AudioHelper | null;
 
+  /**
+   * Meeting media capabilities and browser-side camera selection. Video,
+   * screen sharing and meeting handoff report `unsupported` with a reason
+   * because the call transport negotiates audio only; camera selection is
+   * available where the browser exposes media devices. See
+   * [docs/meeting-media.md](docs/meeting-media.md).
+   */
+  readonly meeting: MeetingMedia;
+
   private readonly sounds: Sounds;
   private readonly callsList = new Set<Call>();
   /** The incoming calls that were neither connected nor ended yet. */
@@ -477,6 +492,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => this.audio?.digits() ?? true,
     );
     this.audio = this.createAudio();
+    this.meeting = new MeetingMedia(mediaDevicesOf());
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
@@ -1233,6 +1249,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       },
       () => {
         this.audio?.destroy();
+        this.meeting.destroy();
         this.transport.destroy({ pageClosing });
       },
       () => this.setState('destroyed'),

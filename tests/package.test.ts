@@ -97,6 +97,8 @@ describe('the built package', () => {
     expect(declarations).toContain('Device');
     expect(declarations).toContain('Call');
     expect(declarations).toContain('VoiceMLError');
+    expect(declarations).toContain('MeetingMedia');
+    expect(readFileSync(entry('types', 'device.d.ts'), 'utf8')).toContain('meeting: MeetingMedia');
     for (const path of [
       entry('types', 'media', 'audio-helper.d.ts'),
       entry('cjs', 'media', 'audio-helper.d.cts'),

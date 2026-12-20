@@ -64,6 +64,15 @@ export type {
   HardwareControlRegistration,
   HardwareControls,
 } from './media/hardware.js';
+export type {
+  MeetingCapabilities,
+  MeetingCapability,
+  MeetingMedia,
+  MeetingMediaEvents,
+  MeetingMediaStatus,
+  MeetingResult,
+  MeetingResultStatus,
+} from './media/meeting.js';
 export type { OutputDeviceCollection } from './media/output-devices.js';
 export type { SoundName, SoundUrls } from './media/sounds.js';
 export { parseLogLevel } from './logger.js';

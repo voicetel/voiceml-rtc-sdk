@@ -80,19 +80,19 @@ if (share.status === 'unsupported') {
 
 ## Supported browsers
 
-The browser APIs used for camera selection and capability detection are present in every runtime the SDK supports:
+The camera selection APIs are present in the supported desktop browsers; a WebView or mobile runtime may expose only some of them. `device.meeting.capabilities()` checks the runtime and is authoritative. Audio calls themselves are supported in every runtime in [runtime-support.md](runtime-support.md).
 
 | Runtime | Oldest supported | Camera selection | Video in call | Screen share | Meeting handoff |
 | --- | --- | --- | --- | --- | --- |
-| Chrome | 103 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Edge | 103 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Firefox | 100 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Safari (macOS) | 16.0 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Safari and WKWebView (iOS, iPadOS) | iOS 16.0 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Android System WebView | 103 | supported | unsupported by the transport | unsupported by the transport | unsupported |
-| Electron | 20 | supported | unsupported by the transport | unsupported by the transport | unsupported |
+| Chrome | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Edge | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Firefox | 100 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Safari (macOS) | 16.0 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Safari and WKWebView (iOS, iPadOS) | iOS 16.0 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Android System WebView | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Electron | 20 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
 
-The runtime minimums are in [runtime-support.md](runtime-support.md). `getDisplayMedia()` is not present in every supported mobile browser, and the capability report names that browser reason where it is absent; either way screen sharing in a call is `unsupported` because the transport cannot carry it.
+`getDisplayMedia()` is not present in every supported mobile browser, and the capability report names that browser reason where it is absent; either way screen sharing in a call is `unsupported` because the transport cannot carry it. A WKWebView host that wants camera access must also allow media capture in its own configuration; `capabilities()` still reports the browser APIs that WebView exposes.
 
 ## API
 
