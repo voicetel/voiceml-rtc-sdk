@@ -47,7 +47,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Pluggable `Transport` seam** — swap in a mock transport for tests or provide a custom transport implementation.
 
 ### 🎧 Audio, Preflight and Push
-- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds.
+- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](docs/headsets.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
 
@@ -305,6 +305,12 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | `speakerDevices` / `ringtoneDevices` | accessor | Where calls and the ringtone play: `set()`, `get()`, `delete()`, `test()`. Needs `isOutputSelectionSupported` |
 | `setAudioConstraints(c)` / `unsetAudioConstraints()` | method | Capture constraints for the microphone |
 | `addProcessor(p, isRemote?)` / `removeProcessor(p, isRemote?)` | method | Process the local or the remote audio with your own `AudioProcessor` |
+| `capabilities` | accessor | Browser features as explicit `'supported'` / `'unsupported'`: `getUserMedia`, `getDisplayMedia`, `enumerateDevices`, `deviceChange`, `outputSelection`, `outputPlayback`, `audioContext`, `inputVolume`, `permissionQuery`, `mediaSession`, `microphoneActivity`, and `bluetoothHeadsetControl` (unsupported; browsers expose no headset call-button API) |
+| `listDevices()` | method | Microphones, speakers and selected devices with human labels, and no device or group identifiers |
+| `checkMicrophonePermission()` / `requestMicrophonePermission()` | method | Read permission state without prompting, or ask for microphone access from a gesture; maps refusals to 31401/31402 with recovery guidance |
+| `testMicrophone(options?)` / `testOutput(options?)` | method | Measure input level with the call volume meter, or play a test tone through the selected/default speaker; reports `completed`, `failed` or `unsupported` |
+| `runDiagnostics(options?)` | method | One identifier-free report of capabilities, permission, device labels, mute state and optional input/output self-tests |
+| `hardwareControls` / `muted` | accessor | Opt-in Media Session hardware controls (`setHandlers()`, `clear()`) and the device's mute state, kept in sync with `call.mute()` and the system microphone indicator |
 | `incoming()` / `outgoing()` / `disconnect()` / `digits()` | method | Turn the SDK's sounds on or off (see [Sounds](#sounds)) |
 | `deviceChange`, `inputVolume` | event | Devices plugged in or out, and the microphone level |
 
@@ -578,6 +584,7 @@ npm run demo
 ## 📖 API Documentation
 
 - **State machines:** [docs/state-machines.md](docs/state-machines.md)
+- **Headsets and audio diagnostics:** [docs/headsets.md](docs/headsets.md)
 - **Multi-call controls and media handoff:** [docs/multi-call.md](docs/multi-call.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
 - **Push wake:** [docs/push.md](docs/push.md)
