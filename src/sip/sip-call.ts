@@ -18,7 +18,7 @@ import type {
   SessionInviteOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ClientRejectionError, ErrorCode, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
+import { ClientRejectionError, ErrorCode, InvalidStateError, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions, WarningData } from '../types.js';
@@ -420,6 +420,19 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+/** Rewrites the direction line of every media section of an offer or answer. */
+function directionModifier(direction: 'sendonly' | 'sendrecv'): SessionDescriptionHandlerModifier {
+  return (description) => {
+    if (description.sdp === undefined) {
+      return Promise.resolve(description);
+    }
+    return Promise.resolve({
+      ...description,
+      sdp: description.sdp.replace(/^a=(?:sendonly|recvonly|sendrecv|inactive)\s*$/gm, `a=${direction}`),
+    });
+  };
 }
 
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
@@ -1355,6 +1368,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private async exchangeOffer(session: Session, iceRestart: boolean): Promise<number> {
     const usual = this.sdhOptions as SessionDescriptionHandlerOptions & { offerOptions?: RTCOfferOptions };
+    // A call on hold keeps its direction through every offer that follows:
+    // a recovery re-INVITE or an ICE restart must not let the held audio
+    // come back on its own.
+    const sessionModifiers = session.sessionDescriptionHandlerModifiersReInvite;
+    if (this.held) {
+      session.sessionDescriptionHandlerModifiersReInvite = [...sessionModifiers, directionModifier('sendonly')];
+    }
     let status: number;
     this.makingOffer = true;
     try {
@@ -1389,7 +1409,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       status = 491;
     } finally {
       this.makingOffer = false;
-      // sip.js keeps the options of an offer for those that follow.
+      // The hold direction is this offer's alone: restore the standing
+      // modifiers, and the options sip.js keeps for those that follow.
+      session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
       session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
     }
 
@@ -1688,8 +1710,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     });
   }
 
-  private async sendEstablishedMessage(message: CallMessage): Promise<void> {
-    const session = this.session;
+  private async sendEstablishedMessage(message: CallMessage): Promise<void> {    const session = this.session;
     if (!session) {
       throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot send a message: the signalling connection is gone.');
     }
@@ -1718,6 +1739,116 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   async postFeedback(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection): Promise<void> {
     await this.mediaConfig.postFeedback?.(score, issue, direction, this);
+  }
+
+  /** Whether the call is on hold: its media offer asks the far side not to expect audio. */
+  isOnHold(): boolean {
+    return this.held;
+  }
+
+  /**
+   * Puts the call on hold, or takes it off: a re-INVITE whose media is
+   * `sendonly` while held — the audio this device sends stops, and the far
+   * side may hear what the platform plays for a held call — and `sendrecv`
+   * when taken off. Resolves once the platform accepted the change, and
+   * rejects when it refused it or the call cannot be held. A hold that is
+   * already in force, or already off, resolves without touching the wire.
+   */
+  hold(onHold = true): Promise<void> {
+    const run = this.holdChain.then(() => this.doHold(onHold));
+    this.holdChain = run.catch(() => undefined);
+    return run as Promise<void>;
+  }
+
+  private held = false;
+
+  /** Serializes the hold re-INVITEs: one at a time, in the order asked. */
+  private holdChain: Promise<unknown> = Promise.resolve();
+
+  private async doHold(onHold: boolean): Promise<void> {
+    if (this.held === onHold) {
+      return;
+    }
+    if (this.hasEnded()) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot hold: the call has ended.');
+    }
+    const { session } = this;
+    if (!session || String(session.state) !== SIP_STATE.Established) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot hold: the call is not established.');
+    }
+    // A hold re-INVITE waits its turn behind an ICE restart or a recovery
+    // offer, which are watched by deadlines of their own.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (!this.offerPending && !this.makingOffer) {
+        await this.exchangeHoldOffer(session, onHold);
+        this.held = onHold;
+        return;
+      }
+      await pause(100);
+    }
+    throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+  }
+
+  /** The offer that holds or unholds: the dialog's media direction alone changes. */
+  private async exchangeHoldOffer(session: Session, onHold: boolean): Promise<void> {
+    const usual = this.sdhOptions;
+    const sessionModifiers = session.sessionDescriptionHandlerModifiersReInvite;
+    session.sessionDescriptionHandlerModifiersReInvite = [
+      ...sessionModifiers,
+      directionModifier(onHold ? 'sendonly' : 'sendrecv'),
+    ];
+    let refused: VoiceMLError | undefined;
+    this.makingOffer = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.invite(session, {
+          sessionDescriptionHandlerOptions: usual,
+          requestDelegate: {
+            onAccept: () => resolve(),
+            onReject: (response) => {
+              refused = mapSipResponseError(
+                response.message.statusCode ?? 500,
+                response.message.reasonPhrase,
+                readHeader(response.message, 'X-Twilio-Error'),
+              );
+              reject(refused);
+            },
+            onRedirect: (response) => {
+              const status = response.message.statusCode ?? 302;
+              refused = mapSipResponseError(status, response.message.reasonPhrase, readHeader(response.message, 'X-Twilio-Error'));
+              reject(refused);
+            },
+          },
+        })
+          .then(() => {
+            this.makingOffer = false;
+          })
+          .catch((error: unknown) => {
+            if (isOfferTransactionConflict(error)) {
+              // A 491-style glare: the caller retries once the slot is free.
+              return;
+            }
+            throw error;
+          });
+      });
+    } catch (error) {
+      if (refused !== undefined) {
+        throw refused;
+      }
+      throw asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+    } finally {
+      this.makingOffer = false;
+      // The hold direction is this offer's alone; the standing modifiers
+      // and options return as they were.
+      session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
+      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+    }
+    // A hold offer that came to nothing leaves the handler with a standing
+    // local offer, which would stand in the way of the next one.
+    const connection = (session.sessionDescriptionHandler as MediaCapableSdh | undefined)?.peerConnection;
+    if (connection?.signalingState === 'have-local-offer') {
+      await connection.setLocalDescription({ type: 'rollback' }).catch(() => undefined);
+    }
   }
 
   /** The direction on the wire, for the events this call publishes. */
