@@ -8,7 +8,7 @@ One HTML page and one ES module ([`main.js`](main.js)) that use the SDK to:
 - mute and unmute
 - send DTMF from a keypad
 - hang up
-- renew the token before it expires
+- renew the token before it expires, with one fetch at a time, a reported endpoint failure, and no late update after sign-out
 
 [Vite](https://vite.dev) serves the page and resolves the package import. It has no framework.
 
