@@ -1,7 +1,7 @@
 {
   "name": "@voicetel.com/voiceml-rtc",
   "version": "0.4.0",
-  "description": "Official VoiceML RTC SDK for browsers and apps: WebRTC calling on the VoiceML platform from VoiceTel",
+  "description": "Official VoiceML RTC SDK for browsers and apps: Twilio Voice SDK-compatible WebRTC calling on the VoiceML platform from VoiceTel",
   "type": "module",
   "main": "./dist/cjs/index.cjs",
   "module": "./dist/esm/index.js",
@@ -79,6 +79,7 @@
   "keywords": [
     "voiceml",
     "voicetel",
+    "twilio-compatible",
     "webrtc",
     "rtc",
     "sip",
@@ -89,7 +90,7 @@
   ],
   "author": "VoiceTel <support@voicetel.com>",
   "license": "SEE LICENSE IN LICENSE",
-  "homepage": "https://github.com/voicetel/voiceml-rtc-sdk#readme",
+  "homepage": "https://voiceml.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/voicetel/voiceml-rtc-sdk.git"
