@@ -1440,6 +1440,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.audio?.releaseCallInput(() => !this.isBusy && this.placingCalls === 0);
   }
 
+  /** Keeps the audio helper's mute state and the system microphone indicator in step with the calls. */
+  private syncAudioMute(): void {
+    this.audio?.syncCallMute(this.calls.some((call) => call.isMuted()));
+  }
+
   private activeCall(): Call | undefined {
     return this.calls.find((call) => call.status() !== 'pending');
   }
@@ -1539,6 +1544,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
   // other call is arriving: the others still ring for it.
   private forget(ended: Call): void {
     this.callsList.delete(ended);
+    this.syncAudioMute();
     // The processed remote stream of the ended call belongs to it alone:
     // what the calls that remain do not play is released.
     this.audio?.retainRemoteStreams(this.calls.map((call) => call.getRemoteStream()));
@@ -1576,6 +1582,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
         detached(() => this.emit('error', error, call));
       }
     });
+    call.on('mute', () => this.syncAudioMute());
     // A browser names the devices once the page may use the microphone.
     call.once('accept', () => {
       void this.audio?.refresh();
