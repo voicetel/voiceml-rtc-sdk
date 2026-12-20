@@ -78,6 +78,59 @@ export class VolumeMeter {
   }
 }
 
+/**
+ * Measures one stream's volume, for a microphone test that is not part of a
+ * call. It uses the same analyser setup as the call's volume meter.
+ */
+export class LevelMeter {
+  private readonly context: AudioContext;
+  private readonly meter: Meter;
+
+  /**
+   * Makes a meter, or answers undefined where the browser has no audio
+   * context or refuses one. Diagnostics report that as unsupported.
+   */
+  static create(stream: MediaStream): LevelMeter | undefined {
+    if (typeof AudioContext !== 'function') {
+      return undefined;
+    }
+
+    let context: AudioContext | undefined;
+    try {
+      context = new AudioContext();
+      return new LevelMeter(context, stream);
+    } catch {
+      void context?.close().catch(() => undefined);
+      return undefined;
+    }
+  }
+
+  private constructor(context: AudioContext, stream: MediaStream) {
+    this.context = context;
+    this.meter = createMeter(context, stream);
+    // A context made outside a user gesture starts suspended and reads
+    // silence until it is resumed.
+    if (context.state === 'suspended') {
+      void context.resume().catch(() => undefined);
+    }
+  }
+
+  /** Whether the context runs: one the browser holds suspended hears nothing. */
+  get running(): boolean {
+    return this.context.state === 'running';
+  }
+
+  /** The stream's volume, from 0.0 to 1.0. */
+  read(): number {
+    return this.meter.read().volume;
+  }
+
+  close(): void {
+    this.meter.close();
+    void this.context.close().catch(() => undefined);
+  }
+}
+
 // Two analysers per stream: one smoothed, for a volume to show, and one over
 // the whole range from silence, for the level a sample carries.
 function createMeter(context: AudioContext, stream: MediaStream): Meter {

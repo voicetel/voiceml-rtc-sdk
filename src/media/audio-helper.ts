@@ -6,6 +6,29 @@
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError, NotSupportedError, asVoiceMLError } from '../errors.js';
 import { OutputDeviceCollection } from './output-devices.js';
+import { audioCapabilities } from './capabilities.js';
+import type { AudioCapabilities } from './capabilities.js';
+import {
+  buildInventory,
+  queryMicrophonePermission,
+  requestMicrophonePermission,
+  runMicrophoneTest,
+  runOutputTest,
+  testDuration,
+} from './diagnostics.js';
+import type {
+  AudioDeviceInventory,
+  AudioDiagnosticsOptions,
+  AudioDiagnosticsReport,
+  MicrophonePermissionReport,
+  MicrophonePermissionResult,
+  MicrophoneTestOptions,
+  MicrophoneTestResult,
+  MicrophoneTestSource,
+  OutputTestOptions,
+  OutputTestResult,
+} from './diagnostics.js';
+import { HardwareControls } from './hardware.js';
 
 export interface AudioHelperEvents {
   /** Devices were plugged in or taken out. Given the ones in use that are gone. */
@@ -88,6 +111,18 @@ export interface AudioProcessor {
 // The turn of each helper's input changes, for inInputTurn.
 const turns = new WeakMap<AudioHelper, (change: () => Promise<void>) => Promise<void>>();
 
+function assertDeviceId(deviceId: unknown): void {
+  if (deviceId !== undefined && (typeof deviceId !== 'string' || deviceId === '')) {
+    throw new InvalidArgumentError('Must specify the device to test');
+  }
+}
+
+function assertSoundUrl(soundUrl: unknown): void {
+  if (soundUrl !== undefined && typeof soundUrl !== 'string') {
+    throw new InvalidArgumentError('soundUrl must be a string.');
+  }
+}
+
 export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The microphones there are, by device ID. */
   readonly availableInputDevices = new Map<string, MediaDeviceInfo>();
@@ -106,6 +141,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** The devices the ringtone is played on, from the next incoming call on. */
   readonly ringtoneDevices: OutputDeviceCollection;
+
+  /** The browser's supported hardware controls, and the mute-state sync with them. */
+  readonly hardwareControls = new HardwareControls();
 
   private readonly enabledSounds = { incoming: true, outgoing: true, disconnect: true, digits: true };
   private readonly media: MediaDevices;
@@ -180,6 +218,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   private awaitingProcessorInput = false;
   private last: Promise<unknown> = Promise.resolve();
   private destroyed = false;
+  private mutedValue = false;
   private readonly onDeviceChange = (): void => void this.refresh();
 
   // The volume measurement, made on the first listener rather than on
@@ -271,6 +310,140 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** The constraints that were set, or null. */
   get audioConstraints(): MediaTrackConstraints | null {
     return this.constraints;
+  }
+
+  /** The audio capabilities of this browser, each explicitly supported or unsupported. */
+  get capabilities(): AudioCapabilities {
+    return audioCapabilities(this.media, {
+      outputSelection: this.isOutputSelectionSupported ? 'supported' : 'unsupported',
+      inputVolume: this.isVolumeSupported ? 'supported' : 'unsupported',
+    });
+  }
+
+  /** Whether the active call is muted, kept in sync with `call.mute()`. */
+  get muted(): boolean {
+    return this.mutedValue;
+  }
+
+  /**
+   * Devices with human-readable labels and no device or group identifiers:
+   * safe to show in a UI or include in a diagnostics report or log.
+   */
+  listDevices(): AudioDeviceInventory {
+    return buildInventory(this.availableInputDevices, this.availableOutputDevices, this.input, this.speakerDevices.get());
+  }
+
+  /** Reads the microphone permission state without prompting, where the browser allows it. */
+  checkMicrophonePermission(): Promise<MicrophonePermissionReport> {
+    return queryMicrophonePermission();
+  }
+
+  /**
+   * Asks the browser for microphone access and releases the temporary stream
+   * again. Call it from a click or key press. The result carries recovery
+   * guidance for a refusal; neither device identifiers nor raw browser
+   * messages are included in it.
+   */
+  async requestMicrophonePermission(): Promise<MicrophonePermissionResult> {
+    this.assertNotDestroyed();
+    return requestMicrophonePermission(this.media);
+  }
+
+  /**
+   * Measures the microphone for a moment, using the same volume meter as a
+   * call, and reports the average and peak level. Uses the held microphone
+   * when one is selected and no other device is asked for; otherwise opens
+   * a temporary one and closes it again. Unsupported browsers are reported,
+   * not emulated. Opening a microphone may prompt for permission.
+   */
+  async testMicrophone(options: MicrophoneTestOptions = {}): Promise<MicrophoneTestResult> {
+    this.assertNotDestroyed();
+    const durationMs = testDuration(options.durationMs);
+    assertDeviceId(options.deviceId);
+    const source = this.microphoneTestSource(options.deviceId);
+    return runMicrophoneTest(this.media, this.capabilities, durationMs, source);
+  }
+
+  /**
+   * Plays a short test tone through the selected speaker, or the default
+   * output when no speaker can be selected. A selected speaker on a browser
+   * without output selection reports unsupported instead of playing on the
+   * wrong device.
+   */
+  async testOutput(options: OutputTestOptions = {}): Promise<OutputTestResult> {
+    this.assertNotDestroyed();
+    assertDeviceId(options.deviceId);
+    assertSoundUrl(options.soundUrl);
+    const selected = this.speakerDevices.get().values().next().value as MediaDeviceInfo | undefined;
+    return runOutputTest(this.capabilities, {
+      selectedDeviceId: selected?.deviceId ?? null,
+      ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
+      ...(options.soundUrl !== undefined ? { soundUrl: options.soundUrl } : {}),
+    });
+  }
+
+  /**
+   * Collects capabilities, permission state, device labels, mute state and,
+   * when asked, the microphone and output self-tests into one report that
+   * carries no device identifiers.
+   */
+  async runDiagnostics(options: AudioDiagnosticsOptions = {}): Promise<AudioDiagnosticsReport> {
+    this.assertNotDestroyed();
+    await this.refresh();
+    let permission = await queryMicrophonePermission();
+    let inputTest: MicrophoneTestResult | undefined;
+    let outputTest: OutputTestResult | undefined;
+    if (options.testInput) {
+      inputTest = await this.testMicrophone({
+        ...(options.durationMs !== undefined ? { durationMs: options.durationMs } : {}),
+        ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
+      });
+      permission = inputTest.permission;
+      await this.refresh();
+    }
+    if (options.testOutput) {
+      outputTest = await this.testOutput({
+        ...(options.outputDeviceId !== undefined ? { deviceId: options.outputDeviceId } : {}),
+        ...(options.soundUrl !== undefined ? { soundUrl: options.soundUrl } : {}),
+      });
+    }
+    return {
+      timestamp: Date.now(),
+      capabilities: this.capabilities,
+      permission,
+      devices: this.listDevices(),
+      muted: this.muted,
+      ...(inputTest !== undefined ? { inputTest } : {}),
+      ...(outputTest !== undefined ? { outputTest } : {}),
+    };
+  }
+
+  /** The stream and constraints a microphone test captures with. */
+  private microphoneTestSource(deviceId: string | undefined): MicrophoneTestSource {
+    if (deviceId === undefined && this.inputStream) {
+      return { stream: this.inputStream, constraints: true };
+    }
+    const constraints: MediaTrackConstraints =
+      deviceId !== undefined
+        ? { ...(this.constraints ?? {}), deviceId: { exact: deviceId } }
+        : this.input
+          ? this.inputConstraints
+          : (this.constraints ?? {});
+    return { stream: null, constraints: Object.keys(constraints).length > 0 ? constraints : true };
+  }
+
+  /**
+   * Keeps `muted` and the system microphone indicator in sync with the
+   * active call's mute state. Called by Device; applications use
+   * `call.mute()`.
+   * @internal
+   */
+  syncCallMute(muted: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.mutedValue = muted;
+    this.hardwareControls.setMuted(muted);
   }
 
   /** What a call captures with: the constraints and the microphone chosen. */
@@ -1152,6 +1325,8 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
   /** Lets go of the browser's events. The Device does this as it is destroyed. */
   destroy(): void {
     this.destroyed = true;
+    this.hardwareControls.clear();
+    this.mutedValue = false;
     this.media.removeEventListener?.('devicechange', this.onDeviceChange);
     this.removeAllListeners();
     this.stopPollingVolume();
