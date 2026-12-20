@@ -39,6 +39,7 @@ export class HardwareControls {
   private handlers: HardwareControlHandlers = {};
   private readonly registered = new Set<HardwareControlAction>();
   private muted = false;
+  private reportedMuted: boolean | undefined;
 
   /** The hardware capabilities of the current browser. */
   get capabilities(): HardwareControlCapabilities {
@@ -98,10 +99,14 @@ export class HardwareControls {
    */
   setMuted(muted: boolean): void {
     this.muted = muted;
+    if (this.reportedMuted === muted) {
+      return;
+    }
     const session = mediaSessionOf();
     if (typeof session?.setMicrophoneActive !== 'function') {
       return;
     }
+    this.reportedMuted = muted;
     try {
       void Promise.resolve(session.setMicrophoneActive(!muted)).catch(() => undefined);
     } catch {
