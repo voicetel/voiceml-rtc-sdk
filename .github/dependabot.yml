@@ -14,6 +14,19 @@ updates:
     commit-message:
       prefix: "deps"
       include: "scope"
+    groups:
+      # vitest and its coverage provider move together: the 4.x/5.x pairing
+      # breaks `npm ci` in either direction when they land separately.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/coverage-v8"
+    ignore:
+      # The root linter (typescript-eslint 8.x) declares a peer range
+      # typescript >=4.8.4 <6.1.0: a TypeScript 7 major cannot land until it
+      # widens that range. Revisit when typescript-eslint supports TS 7.
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
