@@ -54,7 +54,10 @@ the Web Audio API. Some features are detected at run time and are absent in
 some supported runtimes, with no error. The main one is output device
 selection (`HTMLMediaElement.setSinkId()`, which older Safari and Firefox
 releases in the supported range lack). In those runtimes
-`device.audio.isOutputSelectionSupported` is `false`.
+`device.audio.isOutputSelectionSupported` is `false`. Meeting media controls
+are detected at run time too: `device.meeting.capabilities()` reports each
+control and its reason, and [meeting-media.md](meeting-media.md) lists the
+browsers and what the call transport supports.
 
 ## The gate
 
