@@ -82,6 +82,20 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
     this.digits.push(digits);
   }
 
+  private held = false;
+
+  async hold(onHold = true): Promise<void> {
+    if (this.sendError !== undefined) {
+      throw this.sendError;
+    }
+
+    this.held = onHold;
+  }
+
+  isOnHold(): boolean {
+    return this.held;
+  }
+
   async sendMessage(message: CallMessage): Promise<void> {
     if (this.sendError !== undefined) {
       throw this.sendError;

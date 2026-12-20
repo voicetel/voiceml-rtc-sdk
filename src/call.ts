@@ -296,6 +296,26 @@ export class Call extends PublicEmitter<CallEvents> {
   }
 
   /**
+   * Puts the call on hold, or takes it off: the audio this device sends
+   * stops while the call is held, and the far side may hear what the
+   * platform plays for a held call. Resolves once the platform accepted
+   * the change; rejects when it refused it or the call cannot be held.
+   * A hold that is already in force, or already off, resolves at once.
+   * A VoiceML extension.
+   */
+  hold(onHold = true): Promise<void> {
+    if (this.statusValue === 'closed') {
+      return Promise.reject(new InvalidStateError('The call is over.'));
+    }
+    return this.media.hold(onHold);
+  }
+
+  /** Whether the call is on hold. */
+  isOnHold(): boolean {
+    return this.media.isOnHold();
+  }
+
+  /**
    * Whether the audio this device sends is muted.
    */
   isMuted(): boolean {
