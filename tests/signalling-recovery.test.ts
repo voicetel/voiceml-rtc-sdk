@@ -140,7 +140,7 @@ describe('a call on a device that never registered', () => {
     expect(registrar.connectCount).toBe(2);
   });
 
-  it('keeps one registration and the same call through repeated browser wake events', async () => {
+  it('keeps one registration and the same call through popup refocus and repeated browser wake events', async () => {
     const windowListeners = new Map<string, () => void>();
     const documentListeners = new Map<string, () => void>();
     vi.stubGlobal('window', {
@@ -161,6 +161,9 @@ describe('a call on a device that never registered', () => {
     const connections = registrar.connectCount;
 
     for (let i = 0; i < 3; i += 1) {
+      // A popup refocus may emit focus without a socket or media change. The
+      // visibility wake is the supported recovery input when it also fires.
+      windowListeners.get('focus')?.();
       windowListeners.get('online')!();
       documentListeners.get('visibilitychange')!();
       await tick();

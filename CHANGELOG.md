@@ -14,7 +14,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- Simulated lifecycle regressions for repeated browser refocus, token replacement while a page is cached, destruction during an offline call, and final reconciliation of ringing and pending calls after signalling loss.
+- Simulated lifecycle regressions for popup refocus and browser wake events, token replacement while a page is cached, microphone removal during an active call, destruction during an offline call, and final reconciliation of ringing and pending calls after signalling loss.
 
 ## [0.4.2] - 2026-12-20
 
