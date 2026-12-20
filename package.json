@@ -89,7 +89,7 @@
   ],
   "author": "VoiceTel <support@voicetel.com>",
   "license": "SEE LICENSE IN LICENSE",
-  "homepage": "https://github.com/voicetel/voiceml-rtc-sdk#readme",
+  "homepage": "https://voiceml.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/voicetel/voiceml-rtc-sdk.git"
