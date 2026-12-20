@@ -4,7 +4,12 @@ import { Device } from '../src/device.js';
 import { ErrorCode } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportOptions } from '../src/sip/sip-transport.js';
-import { FakeRegistrar } from './helpers/fake-registrar.js';
+import {
+  FakeRegistrar,
+  FakeSessionDescriptionHandler,
+  SAMPLE_OFFER_SDP,
+} from './helpers/fake-registrar.js';
+import type { SessionDescriptionHandlerFactory } from 'sip.js';
 import { flushMicrotasks, tokenExpiringAt } from './helpers/fake-transport.js';
 
 // Call hold: a VoiceML extension built on a media re-INVITE. The offer of a
@@ -53,6 +58,11 @@ async function openCall(device: Device): Promise<Call> {
   return call;
 }
 
+/** An SDH factory whose offers use `offerSdp` (answers keep the sample). */
+function bareOfferFactory(offerSdp: string): SessionDescriptionHandlerFactory {
+  return () => new FakeSessionDescriptionHandler(() => true, () => undefined, offerSdp);
+}
+
 afterEach(() => {
   while (activeDevices.length > 0) {
     activeDevices.pop()!.destroy();
@@ -75,6 +85,35 @@ describe('Call hold', () => {
     expect(call.isOnHold()).toBe(false);
     expect(invAfter(registrar, baseline)).toHaveLength(4);
     expect(directions(invAfter(registrar, baseline)[3]!.body)).toEqual(['sendrecv']);
+  });
+
+  it('injects the direction into an offer whose media section carries none', async () => {
+    // RFC 4566: an absent direction attribute means sendrecv. The hold
+    // must not pass through such an offer unchanged.
+    const bare = SAMPLE_OFFER_SDP.replace('a=sendrecv\r\n', '');
+    const { device, registrar } = makeRig({ sessionDescriptionHandlerFactory: bareOfferFactory(bare) });
+    const call = await openCall(device);
+    const baseline = registrar.received.length;
+
+    await call.hold();
+    expect(call.isOnHold()).toBe(true);
+    expect(directions(invAfter(registrar, baseline)[1]!.body)).toEqual(['sendonly']);
+
+    await call.hold(false);
+    expect(call.isOnHold()).toBe(false);
+    expect(directions(invAfter(registrar, baseline)[3]!.body)).toEqual(['sendrecv']);
+  });
+
+  it('states the direction in every media section of a multi-section offer', async () => {
+    const twoSections =
+      SAMPLE_OFFER_SDP.replace('a=sendrecv\r\n', '') +
+      'm=video 49172 RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 VP8/90000\r\n';
+    const { device, registrar } = makeRig({ sessionDescriptionHandlerFactory: bareOfferFactory(twoSections) });
+    const call = await openCall(device);
+    const baseline = registrar.received.length;
+
+    await call.hold();
+    expect(directions(invAfter(registrar, baseline)[1]!.body)).toEqual(['sendonly', 'sendonly']);
   });
 
   it('does not re-INVITE for a hold that is already in force, or an unhold that is already off', async () => {
