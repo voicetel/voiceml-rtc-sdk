@@ -2484,10 +2484,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
       return;
     }
-    for (const { run } of this.pending.splice(0)) {
+    while (this.pending.length > 0 && !this.hasEnded()) {
+      const [entry] = this.pending;
       // Each queued send resolves or rejects its own waiter and never
-      // throws: a failure of one must not lose the ones behind it.
-      await run().catch(() => undefined);
+      // throws: a failure of one must not lose the ones behind it. An entry
+      // leaves the queue only once its run has settled, so a call that ends
+      // mid-drain fails its waiter in settlePending exactly like one that
+      // was never reached.
+      await entry.run().catch(() => undefined);
+      this.pending.shift();
     }
   }
 
