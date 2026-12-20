@@ -422,7 +422,10 @@ function pause(ms: number): Promise<void> {
   });
 }
 
-/** Rewrites the direction line of every media section of an offer or answer. */
+/** Rewrites the direction of every media section of an offer or answer,
+ * injecting one where the browser left it implicit: an absent direction
+ * attribute means sendrecv (RFC 4566), so a section without one would
+ * otherwise pass a hold through to the platform unchanged. */
 function directionModifier(direction: 'sendonly' | 'sendrecv'): SessionDescriptionHandlerModifier {
   return (description) => {
     if (description.sdp === undefined) {
@@ -430,9 +433,44 @@ function directionModifier(direction: 'sendonly' | 'sendrecv'): SessionDescripti
     }
     return Promise.resolve({
       ...description,
-      sdp: description.sdp.replace(/^a=(?:sendonly|recvonly|sendrecv|inactive)\s*$/gm, `a=${direction}`),
+      sdp: withMediaDirections(description.sdp, direction),
     });
   };
+}
+
+/** Every media section of `sdp` carries `a=<direction>`: the section's own
+ * direction attribute is rewritten in place, and a section without one gains
+ * the line at its end. Lines outside media sections stay untouched. */
+function withMediaDirections(sdp: string, direction: string): string {
+  const lineBreak = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(lineBreak);
+  const out: string[] = [];
+  let sectionOpen = false;
+  let sectionHasDirection = false;
+
+  const closeSection = () => {
+    if (sectionOpen && !sectionHasDirection) {
+      out.push(`a=${direction}`);
+    }
+    sectionOpen = false;
+    sectionHasDirection = false;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('m=')) {
+      closeSection();
+      sectionOpen = true;
+      out.push(line);
+    } else if (/^a=(?:sendonly|recvonly|sendrecv|inactive)$/.test(line)) {
+      out.push(`a=${direction}`);
+      sectionHasDirection = true;
+    } else {
+      out.push(line);
+    }
+  }
+  closeSection();
+
+  return out.join(lineBreak);
 }
 
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.

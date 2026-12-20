@@ -288,10 +288,19 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
 
   private readonly allowRtpDtmf: () => boolean;
   private readonly offerError: () => unknown;
+  private readonly offerSdp: string;
+  private readonly answerSdp: string;
 
-  constructor(allowRtpDtmf: () => boolean, offerError: () => unknown) {
+  constructor(
+    allowRtpDtmf: () => boolean,
+    offerError: () => unknown,
+    offerSdp: string = SAMPLE_OFFER_SDP,
+    answerSdp: string = SAMPLE_ANSWER_SDP,
+  ) {
     this.allowRtpDtmf = allowRtpDtmf;
     this.offerError = offerError;
+    this.offerSdp = offerSdp;
+    this.answerSdp = answerSdp;
     this.fakePeerConnection = new FakePeerConnection(this.audioTrack);
     this.peerConnection = this.fakePeerConnection as unknown as RTCPeerConnection;
     this.localMediaStream = {
@@ -318,7 +327,7 @@ export class FakeSessionDescriptionHandler implements SessionDescriptionHandler 
     // The type the real browser would produce: an answer to a remote offer
     // that is waiting, an offer otherwise.
     const type = this.signalingState === 'have-remote-offer' ? 'answer' : 'offer';
-    const template = type === 'answer' ? SAMPLE_ANSWER_SDP : SAMPLE_OFFER_SDP;
+    const template = type === 'answer' ? this.answerSdp : this.offerSdp;
     let desc: RTCSessionDescriptionInit = { type, sdp: template };
     for (const mod of modifiers) {
       desc = await mod(desc);
