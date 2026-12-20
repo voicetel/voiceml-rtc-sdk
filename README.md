@@ -252,7 +252,7 @@ Runnable examples, each with its own README, are in [`examples/`](examples). CI 
 | Example | What it shows |
 | --- | --- |
 | [`token-server`](examples/token-server) | Minting short-lived access tokens in Node, with no dependencies |
-| [`browser-quickstart`](examples/browser-quickstart) | Register, call, answer, mute, DTMF and hang up from a plain HTML page |
+| [`browser-quickstart`](examples/browser-quickstart) | Register, call, answer or reject, mute, DTMF, hang up, and safe token renewal from a plain HTML page |
 | [`cloudflare-turn`](examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
 | [`cdn-script-tag`](examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
 | [`react`](examples/react) | A `useDevice` hook and a dialer component |

@@ -2,6 +2,7 @@
 // mute, send DTMF and hang up. One call at a time, to keep it short.
 
 import { Device, isVoiceMLError } from '@voicetel.com/voiceml-rtc';
+import { createTokenRefresher } from './token-refresh.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,10 +48,14 @@ async function register() {
   device.on('error', (error) => log(`Device error ${describe(error)}`));
 
   // Renew the token before it expires; calls in progress are not dropped.
-  device.on('tokenWillExpire', async () => {
-    device.updateToken(await fetchToken(identity));
-    log('Token renewed');
-  });
+  // Overlapping notices share one fetch, failures keep the current token,
+  // and a result that arrives after sign-out is ignored.
+  device.on('tokenWillExpire', createTokenRefresher(
+    device,
+    () => fetchToken(identity),
+    (error) => log(`Token refresh failed: ${describe(error)}`),
+    () => log('Token renewed'),
+  ));
 
   // 3. Incoming calls.
   device.on('incoming', (call) => {
