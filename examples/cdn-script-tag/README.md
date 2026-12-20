@@ -3,7 +3,7 @@
 The [browser quickstart](../browser-quickstart) with no install and no build step. One `<script>` tag loads the SDK from jsDelivr, sip.js included, and defines the global `VoiceML`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.0/dist/browser/voiceml-rtc.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.1/dist/browser/voiceml-rtc.min.js"></script>
 <script>
   const device = new VoiceML.Device(token);
   device.on('error', (error) => console.error(error.code, error.message));
