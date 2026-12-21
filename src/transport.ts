@@ -89,7 +89,10 @@ export interface TransportText {
  * The text messages of a transport: SIP MESSAGE outside any call.
  */
 export interface TransportTexting {
-  /** The address the token gives this device, `sip:user@domain`, registered or not. */
+  /**
+   * This device's own address, `sip:user@domain`, registered or not. The
+   * domain can change with a registration, when the platform names another.
+   */
   readonly address: string | undefined;
   /** Whether a text can be sent: the platform takes one from a registered address only. */
   readonly ready: boolean;

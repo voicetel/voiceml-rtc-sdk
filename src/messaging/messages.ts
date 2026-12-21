@@ -91,7 +91,8 @@ export interface MessagesEvents {
 }
 
 interface WaitingReceipt {
-  self: string;
+  /** Who took the text. The domain of the address can still change with the registration. */
+  user: string;
   to: string;
   id: string;
   status: 'delivered' | 'read';
@@ -101,6 +102,10 @@ function newId(): string {
   // randomUUID exists in secure pages only; getRandomValues in all.
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function userOf(address: string): string {
+  return address.slice(address.indexOf(':') + 1).split('@')[0];
 }
 
 /** The SIP address `to` means, on the domain of this device's own when it names none. */
@@ -196,14 +201,14 @@ export class Messages extends PublicEmitter<MessagesEvents> {
    * calls for the same text do nothing.
    */
   markRead(message: Pick<TextMessage, 'id' | 'from' | 'wantsReadReceipt'>): void {
-    const self = this.texting?.address;
+    const user = this.user();
     const key = `${message.from} ${message.id}`;
-    if (!self || !message.wantsReadReceipt || this.read.has(key)) {
+    if (!user || !message.wantsReadReceipt || this.read.has(key)) {
       return;
     }
 
     remember(this.read, key);
-    void this.report({ self, to: message.from, id: message.id, status: 'read' });
+    void this.report({ user, to: message.from, id: message.id, status: 'read' });
   }
 
   /** @internal The device is gone. */
@@ -212,6 +217,11 @@ export class Messages extends PublicEmitter<MessagesEvents> {
     if (this.texting) this.texting.receiver = undefined;
     this.waiting = [];
     this.removeAllListeners();
+  }
+
+  private user(): string | undefined {
+    const address = this.texting?.address;
+    return address && userOf(address);
   }
 
   private ready(): { texting: NonNullable<Transport['texting']>; self: string } {
@@ -254,8 +264,8 @@ export class Messages extends PublicEmitter<MessagesEvents> {
   // Gives a text to the handler, once: a delivery repeated while the handler
   // runs waits for the same end, and one repeated after it is taken already.
   private take(message: TextMessage, wantsDelivery: boolean): Promise<boolean> {
-    const self = this.texting?.address;
-    const key = `${self} ${message.from} ${message.id}`;
+    const user = this.user();
+    const key = `${user} ${message.from} ${message.id}`;
     const known = this.taking.get(key);
     if (known) {
       return known;
@@ -269,8 +279,8 @@ export class Messages extends PublicEmitter<MessagesEvents> {
         this.log.warn(`The message handler failed, so the text was not taken: ${error instanceof Error ? error.message : String(error)}`);
         return false;
       }
-      if (self && wantsDelivery) {
-        void this.report({ self, to: message.from, id: message.id, status: 'delivered' });
+      if (user && wantsDelivery) {
+        void this.report({ user, to: message.from, id: message.id, status: 'delivered' });
       }
       return true;
     })();
@@ -282,13 +292,14 @@ export class Messages extends PublicEmitter<MessagesEvents> {
 
   private async report(receipt: WaitingReceipt): Promise<void> {
     const { texting } = this;
-    if (texting?.ready && texting.address === receipt.self) {
+    const self = texting?.address;
+    if (texting?.ready && self && this.user() === receipt.user) {
       try {
         const content = buildCpim({
-          from: receipt.self,
+          from: self,
           to: receipt.to,
           messageId: newId(),
-          content: buildReceipt(receipt.id, receipt.status, receipt.self),
+          content: buildReceipt(receipt.id, receipt.status, self),
           contentType: IMDN_TYPE,
         });
         await texting.send(receipt.to, content, CPIM_TYPE);
@@ -305,8 +316,8 @@ export class Messages extends PublicEmitter<MessagesEvents> {
 
   // One after the other, so that `delivered` stays ahead of `read`.
   private sendWaiting(): void {
-    const self = this.texting?.address;
-    const due = this.waiting.filter((receipt) => receipt.self === self);
+    const user = this.user();
+    const due = this.waiting.filter((receipt) => receipt.user === user);
     this.waiting = [];
     void (async () => {
       for (const receipt of due) {
@@ -325,7 +336,7 @@ function messageOf(raw: TransportText, text: string, envelope: CpimEnvelope | un
   return {
     id: envelope?.messageId ?? raw.requestId,
     from: raw.from,
-    sender: raw.from.slice(raw.from.indexOf(':') + 1).split('@')[0],
+    sender: userOf(raw.from),
     text,
     ...(envelope?.sentAt && { sentAt: envelope.sentAt }),
     media: envelope?.media ?? [],

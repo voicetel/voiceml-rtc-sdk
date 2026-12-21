@@ -238,6 +238,51 @@ describe('a text that is sent', () => {
   });
 });
 
+describe('a device the platform keeps under another domain', () => {
+  const REAL = 'acme.vml.voice.tel';
+
+  it('texts from that address, to it by default, authenticated for it', async () => {
+    const { device, registrar } = makeRig();
+    registrar.script.registeredDomain = REAL;
+    await device.register();
+
+    expect((await device.messages.send('1001', 'hi')).to).toBe(`sip:1001@${REAL}`);
+    expect(headerOf(registrar.texts[0], 'from')).toContain(`<sip:alice@${REAL}>`);
+    expect(registrar.texts[0].body).toContain(`From: <sip:alice@${REAL}>`);
+  });
+
+  it('sends the receipt of a text that came before the registration was confirmed, once', async () => {
+    const { device, registrar, answersTo, text, receipts } = makeRig();
+    const handler = vi.fn();
+    device.messages.setHandler(handler);
+    registrar.script.registeredDomain = REAL;
+    let confirm: () => void = () => undefined;
+    registrar.script.registerGate = new Promise<void>((resolve) => (confirm = resolve));
+    const registering = device.register();
+    await vi.waitFor(() => expect(registrar.activeTransport).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    text('m1', 'stored', 'c1');
+    await vi.waitFor(() => expect(answersTo('c1')).toEqual([200]));
+    expect(receipts()).toEqual([]);
+    confirm();
+    await registering;
+    await vi.waitFor(() => expect(receipts()).toEqual([{ to: BOB, messageId: 'm1', status: 'delivered' }]));
+    expect(headerOf(registrar.texts[0], 'from')).toContain(REAL);
+
+    text('m1', 'stored', 'c2');
+    await vi.waitFor(() => expect(answersTo('c2')).toEqual([200]));
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['no spaces allowed', 'x>;tag=1', 'local'])('ignores the domain %j', async (named) => {
+    const { device, registrar } = makeRig();
+    registrar.script.registeredDomain = named;
+    await device.register();
+    expect((await device.messages.send('1001', 'hi')).to).toBe(`sip:1001@${DOMAIN}`);
+  });
+});
+
 describe('receipts', () => {
   it('tells what became of a text, and is no text itself', async () => {
     const { device, registrar, answersTo } = makeRig();
