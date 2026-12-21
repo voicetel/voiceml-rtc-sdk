@@ -75,6 +75,37 @@ export interface TransportCapabilities {
   readonly deviceHandoff?: boolean | undefined;
 }
 
+/** A text message as it arrived, outside any call. */
+export interface TransportText {
+  /** The sender's address as the platform vouches for it, `sip:user@domain`. */
+  from: string;
+  contentType: string | undefined;
+  body: string;
+  /** Tells this request from every other: what a message without an ID of its own is known by. */
+  requestId: string;
+}
+
+/**
+ * The text messages of a transport: SIP MESSAGE outside any call.
+ */
+export interface TransportTexting {
+  /**
+   * This device's own address, `sip:user@domain`, registered or not. The
+   * domain can change with a registration, when the platform names another.
+   */
+  readonly address: string | undefined;
+  /** Whether a text can be sent: the platform takes one from a registered address only. */
+  readonly ready: boolean;
+  /**
+   * Takes each text that arrives, and gives the SIP status to answer it
+   * with. While there is none every text is refused, so that the platform
+   * keeps it.
+   */
+  receiver: ((text: TransportText) => Promise<number>) | undefined;
+  /** Sends a text. Resolves once the platform took it, and rejects when it did not or did not say. */
+  send(to: string, body: string, contentType: string): Promise<void>;
+}
+
 /**
  * A transport: the platform as the SDK sees it.
  */
@@ -84,6 +115,8 @@ export interface Transport extends Emitter<TransportEvents> {
    * that support only the existing single-call surface.
    */
   readonly capabilities?: TransportCapabilities | undefined;
+  /** Text messages outside a call. A transport without it gives a device that has none. */
+  readonly texting?: TransportTexting | undefined;
   handlePushNotification?(payload: unknown): PushNotification | null;
   declinePushCall?(callId: string): void;
 

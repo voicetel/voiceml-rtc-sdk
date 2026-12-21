@@ -73,6 +73,16 @@ export type {
   MeetingResult,
   MeetingResultStatus,
 } from './media/meeting.js';
+export type { TextMedia, TextReceiptStatus } from './messaging/cpim.js';
+export type {
+  Messages,
+  MessagesEvents,
+  SendTextOptions,
+  SentTextMessage,
+  TextMessage,
+  TextMessageHandler,
+  TextReceipt,
+} from './messaging/messages.js';
 export type { OutputDeviceCollection } from './media/output-devices.js';
 export type { SoundName, SoundUrls } from './media/sounds.js';
 export { parseLogLevel } from './logger.js';
@@ -109,6 +119,8 @@ export type {
   TransportCallEvents,
   TransportCapabilities,
   TransportEvents,
+  TransportText,
+  TransportTexting,
 } from './transport.js';
 export { CallDirection, CallStatus, DeviceState } from './types.js';
 export type { AcceptOptions, CallerInfo, CallMessage, CallSample, Codec, FeedbackIssue, FeedbackScore, RejectOptions, RejectStatusCode, WarningData } from './types.js';

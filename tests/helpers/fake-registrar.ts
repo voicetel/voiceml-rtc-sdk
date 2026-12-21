@@ -418,6 +418,10 @@ export interface RegistrarScript {
   infoStatus: number;
   /** Whether in-dialog MESSAGE is accepted (default 200). */
   messageStatus: number;
+  /** The domain the registrar names on the 200, for a device it keeps under another than it registered on. */
+  registeredDomain?: string | undefined;
+  /** The answer to a text, a MESSAGE outside a call (default 202); undefined leaves it unanswered. */
+  textStatus?: number | undefined;
 }
 
 export class FakeRegistrar {
@@ -469,7 +473,11 @@ export class FakeRegistrar {
     },
     infoStatus: 200,
     messageStatus: 200,
+    textStatus: 202,
   };
+
+  /** The texts taken or refused, once authenticated. */
+  readonly texts: ParsedSipMessage[] = [];
 
   activeTransport: InMemorySipTransport | undefined;
   connectCount = 0;
@@ -783,8 +791,10 @@ export class FakeRegistrar {
       case 'MESSAGE':
         if (this.dialogs.has(headerOf(msg, 'call-id') ?? '')) {
           this.reply(msg, this.script.messageStatus, this.script.messageStatus === 200 ? 'OK' : 'Forbidden');
-        } else {
+        } else if (/;tag=/i.test(headerOf(msg, 'to') ?? '')) {
           this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+        } else {
+          this.handleText(msg);
         }
         break;
       case 'ACK':
@@ -795,6 +805,36 @@ export class FakeRegistrar {
     }
   }
 
+  /** A MESSAGE outside a dialog: a text, which the edge challenges and then takes or refuses. */
+  private handleText(msg: ParsedSipMessage): void {
+    if (!this.authenticate(msg, headerOf(msg, 'authorization'), 'MESSAGE', 401)) {
+      return;
+    }
+    this.texts.push(msg);
+    if (this.script.textStatus !== undefined) {
+      this.reply(msg, this.script.textStatus, this.script.textStatus < 300 ? 'Accepted' : 'Refused');
+    }
+  }
+
+  /** Sends the client a MESSAGE outside a dialog, as the edge relays or replays a text. */
+  sendText(options: { from: string; body: string; contentType: string; callId: string }): void {
+    this.deliverToClient(
+      [
+        `MESSAGE ${this.lastContact} SIP/2.0`,
+        `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bK${options.callId}`,
+        'Max-Forwards: 70',
+        `To: <sip:alice@${this.domain}>`,
+        `From: <${options.from}>;tag=t${options.callId}`,
+        `Call-ID: ${options.callId}`,
+        'CSeq: 1 MESSAGE',
+        `Content-Type: ${options.contentType}`,
+        `Content-Length: ${Buffer.byteLength(options.body)}`,
+        '',
+        options.body,
+      ].join('\r\n'),
+    );
+  }
+
   private handleRegister(msg: ParsedSipMessage): void {
     const auth = headerOf(msg, 'authorization');
     if (this.script.challengeRegister && !this.authenticate(msg, auth, 'REGISTER', 401)) {
@@ -803,7 +843,7 @@ export class FakeRegistrar {
 
     if (this.script.staleRegister) {
       this.script.staleRegister = false;
-      this.issueChallenge(msg, 'REGISTER', 401, true);
+      this.issueChallenge(msg, 401, true);
       return;
     }
 
@@ -837,7 +877,8 @@ export class FakeRegistrar {
         : contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
       this.bind(headerOf(msg, 'to') ?? '', contactHeader);
       const others = (this.script.otherBindings ?? []).map((binding) => `Contact: ${binding}`);
-      this.reply(msg, 200, 'OK', [...others, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
+      const domain = this.script.registeredDomain ? [`X-VoiceML-Domain: ${this.script.registeredDomain}`] : [];
+      this.reply(msg, 200, 'OK', [...others, ...domain, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
     };
     if (gate) {
       void gate.then(answer);
@@ -958,15 +999,15 @@ export class FakeRegistrar {
    * unused since, and the digest username must be the user the request
    * speaks for (its To on a REGISTER, its From on an INVITE).
    */
-  private authenticate(msg: ParsedSipMessage, auth: string | undefined, method: 'REGISTER' | 'INVITE', status: 401 | 407): boolean {
+  private authenticate(msg: ParsedSipMessage, auth: string | undefined, method: 'REGISTER' | 'INVITE' | 'MESSAGE', status: 401 | 407): boolean {
     if (!auth) {
-      this.issueChallenge(msg, method, status);
+      this.issueChallenge(msg, status);
       return false;
     }
 
     const digest = parseDigestHeader(auth);
     if (!this.issuedNonces.has(digest.nonce)) {
-      this.issueChallenge(msg, method, status);
+      this.issueChallenge(msg, status);
       return false;
     }
 
@@ -986,8 +1027,8 @@ export class FakeRegistrar {
     return true;
   }
 
-  private issueChallenge(msg: ParsedSipMessage, method: 'REGISTER' | 'INVITE', status: 401 | 407, stale = false): void {
-    const header = method === 'REGISTER' ? 'WWW-Authenticate' : 'Proxy-Authenticate';
+  private issueChallenge(msg: ParsedSipMessage, status: 401 | 407, stale = false): void {
+    const header = status === 401 ? 'WWW-Authenticate' : 'Proxy-Authenticate';
     const reason = status === 401 ? 'Unauthorized' : 'Proxy Authentication Required';
     this.reply(msg, status, reason, [
       `${header}: Digest realm="${this.realm}", nonce="${this.nextNonce()}", algorithm=MD5, qop="auth"${stale ? ', stale=true' : ''}`,
