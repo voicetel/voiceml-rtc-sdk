@@ -6,6 +6,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Text messages outside a call are no longer confirmed and discarded.** A SIP `MESSAGE` that arrived for a registered device outside any call was answered 200 although the SDK does nothing with it, so the sender was told it had been delivered. It is now refused with 480, which leaves it to the recipient's other devices. Messages inside a call (`messageReceived`) are unchanged.
 - The browser quickstart now serializes token renewal, reports an endpoint failure without replacing the current token, and ignores a refresh that resolves after sign-out. Overlapping expiry notices share one fetch and one update.
 
 ### Changed
