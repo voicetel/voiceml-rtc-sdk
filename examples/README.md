@@ -6,6 +6,7 @@ Small, runnable examples of `@voicetel.com/voiceml-rtc`. Each folder has its own
 | --- | --- |
 | [`token-server`](token-server) | A dependency-free Node server that mints short-lived VoiceML access tokens. **Start here:** every other example gets its token from it |
 | [`browser-quickstart`](browser-quickstart) | Plain HTML and an ES module: register, place a call, take an incoming call, mute, DTMF, hang up |
+| [Camera video and in-call messaging](media-and-messaging.md) | Focused browser code for local/remote camera video and JSON application messages within a call |
 | [`cloudflare-turn`](cloudflare-turn) | Calls relayed through Cloudflare Realtime TURN on networks that block UDP: the token server returns TURN credentials with the token |
 | [`cdn-script-tag`](cdn-script-tag) | The same with no build step, from a `<script>` tag on jsDelivr |
 | [`react`](react) | A `useDevice` hook and a dialer component (Vite + React) |
