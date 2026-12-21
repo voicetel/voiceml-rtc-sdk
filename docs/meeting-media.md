@@ -1,38 +1,37 @@
 # Meeting media
 
-`device.meeting` reports what this device, browser and transport support for meeting media, and offers the controls that the platform can genuinely carry. Every control is capability-detected: one the platform or browser cannot support reports `unsupported` with a reason and does nothing, rather than emulating media the call cannot send.
+`device.meeting` reports what this device, browser and transport support for meeting media, and offers the controls that the transport can carry. Every control is capability-detected: one the browser or transport cannot support reports `unsupported` with a reason and does nothing.
 
-The VoiceML call transport negotiates **audio only**. Its offers and answers carry an audio section, it acquires no video, and it has no meeting handoff primitive. That is what the capability report reflects:
+Calls start **audio-only**. On the built-in SIP transport, an application can explicitly upgrade an open call with one camera video track and later remove it. Screen sharing and meeting handoff remain unsupported:
 
-| Control | Status today | Reason |
+| Control | Status | Reason |
 | --- | --- | --- |
-| `cameraSelection` | `supported` where the browser provides `enumerateDevices()` and `getUserMedia()` | Browser-side device selection; it does not send video in a call |
-| `video` | `unsupported` | The call transport negotiates audio only |
-| `screenShare` | `unsupported` | The call transport negotiates audio only |
+| `cameraSelection` | `supported` where the browser provides `enumerateDevices()` and `getUserMedia()` | Browser-side device selection |
+| `video` | `supported` with browser camera capture, WebRTC and a transport whose capabilities include `video` | Adds one camera track with an in-dialog re-INVITE |
+| `screenShare` | `unsupported` | The call transport has no screen-share control |
 | `meetingHandoff` | `unsupported` | The SDK has no meeting service interface to hand a call to |
 
-Video meetings, screen sharing and meeting handoff belong in a reviewed meeting or media service alongside this SDK. The SDK keeps normal audio calling working whether a video or screen-share request is unsupported or a camera permission is denied.
+The remote SIP/WebRTC peer must also accept and negotiate video. A `supported` capability describes this SDK endpoint; it is not a guarantee that every deployed media service or destination accepts video. Test the intended deployment before enabling the control for users.
 
 ## Capability report
 
-Read the report before showing or enabling a meeting control. It is read fresh on every call, so it also follows a runtime whose browser APIs differ.
+Read the report before showing or enabling a meeting control. It is read fresh on every call, so it follows the runtime's browser APIs and the device's transport.
 
 ```ts
-const device = new Device(token);
 const capabilities = device.meeting.capabilities();
 
-if (capabilities.screenShare.status === 'supported') {
-  showScreenShareButton();
+if (capabilities.video.status === 'supported') {
+  showCameraButton();
 } else {
-  hideScreenShareButton(capabilities.screenShare.reason);
+  hideCameraButton(capabilities.video.reason);
 }
 ```
 
-Each entry is `{ status: 'supported' }` or `{ status: 'unsupported', reason: string }`.
+Each entry is `{ status: 'supported' }` or `{ status: 'unsupported', reason: string }`. A custom transport opts into video with `Transport.capabilities.video` and the `TransportCall.startVideo(track)` / `stopVideo(track)` methods. Without that opt-in, `startVideo()` reports `unsupported` without requesting camera permission.
 
 ## Camera selection
 
-`device.meeting` lists the video inputs the browser exposes and remembers a selected camera for the application's own capture or for a reviewed meeting service. Selecting a camera is a browser-side control; it does not add video to a VoiceML call.
+`device.meeting` lists the video inputs the browser exposes and remembers a selected camera. The selected camera is used by the next `startVideo()`; choosing another camera does not replace a track already active on a call. Stop and start video to change cameras.
 
 ```ts
 await device.meeting.refreshCameras();
@@ -49,34 +48,69 @@ if (result.status === 'failed') {
 }
 ```
 
-- `selectCamera(deviceId)` asks the browser for the camera briefly to confirm permission and availability. **Every track of that probe stream is stopped before the promise settles**, whether the choice succeeds, fails, is superseded or the device is destroyed meanwhile. No camera is held open between calls.
+- `selectCamera(deviceId)` asks the browser for the camera briefly to confirm permission and availability. **Every track of that probe stream is stopped before the promise settles**, whether the choice succeeds, fails, is superseded or the device is destroyed meanwhile. No camera is held open between operations.
 - A permission refusal (`NotAllowedError`, `PermissionDeniedError`, `SecurityError`) reports `{ status: 'denied', reason, originalError }`; a missing or unusable camera reports `{ status: 'failed', reason, originalError }`. The browser's error is kept in `originalError`.
 - An unknown or empty device ID rejects with `InvalidArgumentError`. Calling after `device.destroy()` rejects with `InvalidStateError`.
-- `availableCameras` is a `Map` by device ID. `camera` is the selected `MediaDeviceInfo` or `null`. When the browser reports a device change the list is read again; a selected camera that is taken out is cleared and `deviceChange` carries it.
-- The browser's camera permission is requested only by `selectCamera()`, never by a video or screen-share call that cannot be sent. A browser without `enumerateDevices()` or `getUserMedia()` reports `cameraSelection` as `unsupported`.
+- `availableCameras` is a `Map` by device ID. `camera` is the selected `MediaDeviceInfo` or `null`, meaning the browser's default. When the browser reports a device change the list is read again; a selected camera that is taken out is cleared and `deviceChange` carries it.
+- A browser without `enumerateDevices()` or `getUserMedia()` reports `cameraSelection` as `unsupported`.
 
-## Video and screen sharing
+## Camera video in a call
+
+Start video only after the call reaches `open`. Initial `connect()` / `accept()` capture remains audio-only; `rtcConstraints.video` is not used for initial capture.
 
 ```ts
-const video = await device.meeting.startVideo(call);
-const share = await device.meeting.startScreenShare(call);
+const localVideo = document.querySelector<HTMLVideoElement>('#local')!;
+const remoteVideo = document.querySelector<HTMLVideoElement>('#remote')!;
 
-if (video.status === 'unsupported') {
-  // Stay on audio: the call is unchanged and keeps its audio stream.
+// The SDK already plays remote call audio. Mute both video elements so the
+// remote audio is not played a second time; playsinline avoids iOS fullscreen.
+for (const element of [localVideo, remoteVideo]) {
+  element.muted = true;
+  element.playsInline = true;
+  element.autoplay = true;
 }
-if (share.status === 'unsupported') {
-  // getDisplayMedia() is never called and no permission prompt is shown.
+
+// sip.js keeps this MediaStream object and adds remote tracks as they arrive.
+remoteVideo.srcObject = call.getRemoteStream() ?? null;
+await remoteVideo.play().catch(() => undefined);
+
+const result = await device.meeting.startVideo(call);
+if (result.status === 'supported') {
+  localVideo.srcObject = call.getLocalStream() ?? null;
+  await localVideo.play().catch(() => undefined);
+} else {
+  console.warn(result.reason); // denied, failed or unsupported: audio continues
 }
+
+// Later: remove the camera from the call and stop its capture.
+await device.meeting.stopVideo(call);
+localVideo.srcObject = null;
 ```
 
-- `startVideo(call)` and `startScreenShare(call)` return the capability result. With the current transport they report `unsupported`, acquire nothing and never prompt for a capture that could not be sent. The call's audio continues.
-- `stopVideo(call)` and `stopScreenShare(call)` are safe idempotent cleanup calls. They stop nothing that the SDK does not own.
-- `getVideoTracks(call)` returns the video tracks in the call's local stream, or an empty array while the transport negotiates audio only. `getScreenShareTracks(call)` returns the screen-share tracks this device owns for the call, empty while screen sharing is unsupported.
-- Audio fallback is automatic: a refused video or screen-share control, or a denied camera selection, never ends the call or alters its audio tracks. A call that reconnects after lost media keeps its audio recovery; there are no meeting tracks to restore because none were acquired.
+`getRemoteStream()` contains both remote audio and video. Keep the same stream attached while tracks are added; the application does not need to construct a separate remote-video stream. An application that needs a track-level update can listen for the stream's `addtrack` and `removetrack` events.
 
-## Meeting handoff
+### Start result and ownership
 
-`device.meeting.handoff(call)` reports `unsupported` and leaves the call as it is. Handing a call to a meeting service needs a meeting service interface that the platform does not provide. Do not emulate it by moving a call token to another device: `call.connectToken` is a manual reconnect of the same call to another `Device`, not a meeting handoff.
+- `{ status: 'supported' }` means the camera was attached and the transport accepted the video re-INVITE. Starting again while this device already owns video on that call is an idempotent success: it acquires nothing and sends no second offer.
+- `unsupported` means browser capture, WebRTC or the transport is unavailable. No permission prompt is shown.
+- `denied` means camera permission was refused. `failed` covers an unavailable camera, a capture with no video track, a call that is not open, and a failed re-INVITE. Capture and negotiation errors are available as `originalError` where one exists.
+- Only the first acquired video track is used. Any unexpected audio or extra video tracks in that capture are stopped immediately and never replace the call's microphone.
+- A capture, permission or negotiation failure leaves the established audio call and its local audio track unchanged. A refused video offer is not emitted as a fatal call error.
+
+### Stop, hold and recovery
+
+- `stopVideo(call)` removes the SDK-owned sender, renegotiates and stops the acquired track. It is idempotent. `stopVideo()` with no call stops all video owned by that `Device`.
+- The track is stopped even if removal's re-INVITE fails. Audio continues; a later recovery offer can reconcile the media description.
+- Ending the call or destroying the device stops active camera tracks. A capture that resolves after either event is stopped without being attached.
+- Camera operations on one device are serialized. In the SIP transport they also share the media-change queue with `call.hold()`. A held call's offers keep the held direction on every negotiated media section.
+- ICE and signalling recovery offers retain an attached camera track. They do not reopen a stopped camera or acquire an extra microphone.
+- The SDK stops only tracks it acquired. `getVideoTracks(call)` reads the local call stream; `getScreenShareTracks(call)` remains empty.
+
+## Screen sharing and meeting handoff
+
+`startScreenShare(call)` and `handoff(call)` report `unsupported` and leave the call unchanged. Screen-share controls never call `getDisplayMedia()` and show no capture prompt. `stopScreenShare(call)` is an idempotent no-op.
+
+Handing a call to a meeting service needs a meeting service interface that the platform does not provide. Do not emulate it by moving a call token to another device: `call.connectToken` is a manual reconnect of the same call to another `Device`, not a meeting handoff. Applications that need screen sharing or a multi-party meeting can use a reviewed meeting/media service alongside this SDK.
 
 ## Supported browsers
 
@@ -84,27 +118,29 @@ The camera selection APIs are present in the supported desktop browsers; a WebVi
 
 | Runtime | Oldest supported | Camera selection | Video in call | Screen share | Meeting handoff |
 | --- | --- | --- | --- | --- | --- |
-| Chrome | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Edge | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Firefox | 100 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Safari (macOS) | 16.0 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Safari and WKWebView (iOS, iPadOS) | iOS 16.0 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Android System WebView | 103 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
-| Electron | 20 | supported where `enumerateDevices()` and `getUserMedia()` exist | unsupported by the transport | unsupported by the transport | unsupported |
+| Chrome | 103 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Edge | 103 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Firefox | 100 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Safari (macOS) | 16.0 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Safari and WKWebView (iOS, iPadOS) | iOS 16.0 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Android System WebView | 103 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
+| Electron | 20 | where `enumerateDevices()` and `getUserMedia()` exist | with the SIP transport and browser WebRTC | unsupported | unsupported |
 
-`getDisplayMedia()` is not present in every supported mobile browser, and the capability report names that browser reason where it is absent; either way screen sharing in a call is `unsupported` because the transport cannot carry it. A WKWebView host that wants camera access must also allow media capture in its own configuration; `capabilities()` still reports the browser APIs that WebView exposes.
+A WKWebView host that wants camera access must also allow media capture in its own configuration. Mobile browser permission, interruption, sleep/wake and camera-switch behavior should be checked on the intended physical devices. `getDisplayMedia()` availability does not change the screen-share result because the call transport has no screen-share control.
 
 ## API
 
 | Member | Kind | Summary |
 | --- | --- | --- |
 | `device.meeting.capabilities()` | method | Fresh report of `cameraSelection`, `video`, `screenShare` and `meetingHandoff`, each `supported` or `unsupported` with a reason |
-| `availableCameras` / `camera` | accessor | Video inputs by device ID, and the chosen camera or `null` |
+| `availableCameras` / `camera` | accessor | Video inputs by device ID, and the selected camera or `null` for the default |
 | `refreshCameras()` | method | Reads the video inputs again |
 | `selectCamera(deviceId)` | method | Verifies and chooses a camera; stops every probe track before resolving |
 | `unsetCamera()` | method | Clears the chosen camera |
-| `startVideo(call)` / `stopVideo(call)` | method | Video control; reports unsupported and acquires nothing today |
-| `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports unsupported and acquires nothing today |
-| `getVideoTracks(call)` / `getScreenShareTracks(call)` | method | Video or screen-share tracks the device has on the call; empty today |
-| `handoff(call)` | method | Meeting handoff; reports unsupported today |
+| `startVideo(call)` | method | Acquires the selected/default camera and negotiates one video track on an open call |
+| `stopVideo(call?)` | method | Removes and stops SDK-owned video on one call, or on every call when omitted |
+| `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports unsupported and acquires nothing |
+| `getVideoTracks(call)` | method | The local call stream's camera video tracks |
+| `getScreenShareTracks(call)` | method | Empty while screen sharing is unsupported |
+| `handoff(call)` | method | Meeting handoff; reports unsupported |
 | `deviceChange` | event | The camera list changed, with a selected camera that was taken out |

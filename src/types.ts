@@ -147,10 +147,11 @@ export interface AcceptOptions {
   rtcConfiguration?: RTCConfiguration;
 
   /**
-   * How the call opens its microphone. Only `audio` counts: a call has no
-   * video. It takes the place of device.audio.setAudioConstraints() for this
-   * call. A microphone chosen with device.audio.setInputDevice() is open
-   * already and is used as it is.
+   * How the call opens its initial microphone. Only `audio` counts here:
+   * calls start without camera capture, and video is added to an open call
+   * with device.meeting.startVideo(). This takes the place of
+   * device.audio.setAudioConstraints() for this call. A microphone chosen
+   * with device.audio.setInputDevice() is open already and is used as it is.
    */
   rtcConstraints?: MediaStreamConstraints;
 }

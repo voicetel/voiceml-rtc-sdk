@@ -133,6 +133,12 @@ interface MediaCapableSdh extends SessionDescriptionHandler {
   setLocalMediaStream?(stream: MediaStream): Promise<void>;
 }
 
+interface VideoCapableSdh extends MediaCapableSdh {
+  readonly localMediaStream: MediaStream;
+  readonly peerConnection: RTCPeerConnection;
+  setLocalMediaStream(stream: MediaStream): Promise<void>;
+}
+
 export interface SipCallMediaConfig {
   readonly codecModifier: SessionDescriptionHandlerModifier;
   /** How a call that starts now captures. */
@@ -535,6 +541,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return Promise.resolve(description);
   };
   private muted = false;
+  /** The one SDK-owned camera track on this call, while its change settles. */
+  private videoTrack: MediaStreamTrack | undefined;
   private held = false;
   /** Silenced without signalling while a handoff moves the call elsewhere. */
   private isolated = false;
@@ -1328,7 +1336,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   // as 491: that is what it would have met. So does one that would follow
   // another of ours too soon, or that went down with its socket: sip.js says
   // 408 of that one in the end, when nothing is known of the call.
-  private async sendOffer(session: Session, iceRestart: boolean): Promise<number> {
+  private async sendOffer(session: Session, iceRestart: boolean, fatalOnError = true): Promise<number> {
     if (this.offerPending) {
       return 491;
     }
@@ -1338,10 +1346,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     try {
       answered = await this.exchangeOffer(session, iceRestart);
     } catch (error) {
-      // An offer that could not be made, or one whose redirect we do not
-      // follow, cannot restore the call. Do not turn either into a synthetic
-      // glare that could be retried forever.
-      this.fail(asVoiceMLError(error, ErrorCode.MediaConnectionFailed));
+      // Recovery offers cannot restore the call after a local failure and
+      // keep their existing fatal behaviour. An optional video upgrade is
+      // different: its offer fails, its track is rolled back by the caller,
+      // and the established audio dialog stays up.
+      if (fatalOnError) {
+        this.fail(asVoiceMLError(error, ErrorCode.MediaConnectionFailed));
+      }
       return 500;
     } finally {
       this.offerPending = false;
@@ -1802,8 +1813,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * already in force, or already off, resolves without touching the wire.
    */
   hold(onHold = true): Promise<void> {
-    const run = this.holdChain.then(() => this.doHold(onHold));
-    this.holdChain = run.catch(() => undefined);
+    const run = this.mediaChangeChain.then(() => this.doHold(onHold));
+    this.mediaChangeChain = run.catch(() => undefined);
     return run as Promise<void>;
   }
 
@@ -1827,8 +1838,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.held || this.isolated;
   }
 
-  /** Serializes the hold re-INVITEs: one at a time, in the order asked. */
-  private holdChain: Promise<unknown> = Promise.resolve();
+  /** Serializes hold and camera re-INVITEs: one at a time, in the order asked. */
+  private mediaChangeChain: Promise<unknown> = Promise.resolve();
 
   private async doHold(onHold: boolean): Promise<void> {
     if (this.held === onHold) {
@@ -2055,6 +2066,133 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   async setLocalStream(stream: MediaStream): Promise<void> {
     await (await this.openHeldInput(stream)).use();
+  }
+
+  /** Adds an SDK-owned camera track and negotiates it with a re-INVITE. */
+  startVideo(track: MediaStreamTrack): Promise<void> {
+    const run = this.mediaChangeChain.then(() => this.addVideo(track));
+    this.mediaChangeChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Removes an SDK-owned camera track and negotiates its removal. */
+  stopVideo(track: MediaStreamTrack): Promise<void> {
+    const run = this.mediaChangeChain.then(() => this.removeVideo(track));
+    this.mediaChangeChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async addVideo(track: MediaStreamTrack): Promise<void> {
+    await this.waitForMediaOffer();
+    const { session, sdh } = this.videoMedia();
+    if (this.videoTrack === track) {
+      return;
+    }
+    if (this.videoTrack) {
+      throw new InvalidStateError('Camera video is already active on this call.');
+    }
+
+    try {
+      // sip.js updates only the kinds present here. Passing no audio track is
+      // deliberate: the established microphone and its processing stay put.
+      await sdh.setLocalMediaStream(new MediaStream([track]));
+      this.videoTrack = track;
+      await this.offerVideoChange(session);
+    } catch (error) {
+      if (this.videoTrack === track) {
+        this.videoTrack = undefined;
+      }
+      // setLocalMediaStream may have attached the track before failing, and a
+      // refused offer leaves its sender behind. Both paths roll back locally.
+      try {
+        this.detachVideoTrack(sdh, track);
+      } catch {
+        // The caller stops the track even if a broken media handler cannot
+        // detach it; do not turn that cleanup into a call-ending failure.
+      }
+      throw error;
+    }
+  }
+
+  private async removeVideo(track: MediaStreamTrack): Promise<void> {
+    if (this.videoTrack !== track) {
+      return;
+    }
+    await this.waitForMediaOffer();
+    const { session, sdh } = this.videoMedia();
+    // Removal is not rolled back if the offer fails: the ended track sends no
+    // video, and a later recovery offer can reconcile the media section.
+    this.videoTrack = undefined;
+    this.detachVideoTrack(sdh, track);
+    await this.offerVideoChange(session);
+  }
+
+  private videoMedia(): { session: Session; sdh: VideoCapableSdh } {
+    if (this.hasEnded()) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot change camera video: the call has ended.');
+    }
+    const { session } = this;
+    if (!session || String(session.state) !== SIP_STATE.Established) {
+      throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot change camera video: the call is not established.');
+    }
+    const sdh = session.sessionDescriptionHandler as MediaCapableSdh | undefined;
+    if (
+      !sdh?.localMediaStream ||
+      !sdh.peerConnection ||
+      typeof sdh.setLocalMediaStream !== 'function'
+    ) {
+      throw voiceMLError(ErrorCode.MediaConnectionFailed, 'This media handler cannot change camera video.');
+    }
+    return { session, sdh: sdh as VideoCapableSdh };
+  }
+
+  /** Waits for an ICE or recovery offer already being made or answered. */
+  private async waitForMediaOffer(): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (!this.offerPending && !this.makingOffer) {
+        return;
+      }
+      await pause(100);
+    }
+    throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+  }
+
+  /** A video offer reports failure to its caller without ending audio. */
+  private async offerVideoChange(session: Session): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const status = await this.sendOffer(session, false, false);
+      if (status === 200) {
+        return;
+      }
+      if (status !== 491) {
+        throw voiceMLError(
+          ErrorCode.MediaConnectionFailed,
+          `The platform refused the camera video change (SIP ${status}).`,
+        );
+      }
+      await pause(this.glareDelay());
+    }
+    throw new InvalidStateError('The camera video offer kept meeting another re-INVITE; try again.');
+  }
+
+  private detachVideoTrack(sdh: MediaCapableSdh, track: MediaStreamTrack): void {
+    const connection = sdh.peerConnection;
+    for (const sender of connection?.getSenders() ?? []) {
+      if (sender.track === track) {
+        connection?.removeTrack(sender);
+      }
+    }
+
+    const local = sdh.localMediaStream;
+    if (!local?.getVideoTracks().includes(track)) {
+      return;
+    }
+    local.removeTrack(track);
+    // Explicit MediaStream removal does not raise this event by itself.
+    // Match sip.js's add/remove behaviour where the constructor exists.
+    if (typeof MediaStreamTrackEvent === 'function') {
+      local.dispatchEvent(new MediaStreamTrackEvent('removetrack', { track }));
+    }
   }
 
   // sip.js answers 491 to an offer that arrives once its own is sent, but
@@ -2656,6 +2794,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private cleanupMediaHandlers(): void {
     this.initialInput.close();
+    this.videoTrack?.stop();
+    this.videoTrack = undefined;
     this.recoveryPending = false;
     this.monitor.stop();
     // The end of the media is the end of the samples: the rest is
