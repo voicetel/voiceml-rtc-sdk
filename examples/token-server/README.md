@@ -12,18 +12,18 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 { "identity": "alice", "token": "eyJhbGciOiJIUzI1NiIs…", "expiresAt": "2026-12-19T13:00:00.000Z" }
 ```
 
-[`token.mjs`](token.mjs) builds the token in the platform's format, a JWT in the platform's access-token shape:
+[`token.mjs`](token.mjs) builds the token in VoiceML's Twilio-compatible access-token format:
 
 | Part | Value |
 | --- | --- |
-| Header | The platform access-token header; see [`token.mjs`](token.mjs) |
+| Header | `{ "alg": "HS256", "typ": "JWT", "cty": "twilio-fpa;v=1" }` |
 | `iss` | The signing key SID (`SK…`) |
 | `sub` | The account SID (`AC…`) |
 | `iat`, `exp` | Issued and expiry times in seconds; at most 24 hours apart |
 | `jti` | `SK…-<random>`, unique per token |
 | `grants.identity` | Who the device registers as: 1 to 121 ASCII letters, digits or underscores. Calls to `client:alice` ring it |
 | `grants.voice.incoming.allow` | `true`: the device may receive calls |
-| `grants.voice.outgoing.application_sid` | Optional. The platform voice application (`AP…`) whose Voice URL answers the device's outgoing calls. The `params` of `device.connect({ params })` reach it as request parameters |
+| `grants.voice.outgoing.application_sid` | Optional. The TwiML application (`AP…`) whose Voice URL answers the device's outgoing calls. The `params` of `device.connect({ params })` reach it as request parameters |
 
 The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints access tokens of this shape produces the same result, if you already have one.
 
@@ -43,7 +43,7 @@ Set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` and the answer also carries `iceServe
    ```
 
    The answer's `sid` (`SK…`) is `VOICEML_SIGNING_KEY_SID`, and its `secret` is `VOICEML_SIGNING_KEY_SECRET`.
-3. **Optional: for outgoing calls**, create a platform voice application whose Voice URL returns the call instructions (for example, a dial instruction to the `To` parameter), and set its SID in the token server configuration. Without it, devices can register and receive calls but not place them.
+3. **Optional: for outgoing calls**, create a TwiML application whose Voice URL returns the TwiML for the call (for example a `<Dial>` to the `To` parameter), and set its SID as `VOICEML_TWIML_APP_SID`. Without it, devices can register and receive calls but not place them.
 4. **Configure and run:**
 
    ```bash
