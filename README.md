@@ -215,6 +215,16 @@ outgoing.on('accept', () => {
 outgoing.on('disconnect', () => console.log('Outgoing call closed'));
 ```
 
+### Direct calls between clients
+
+`connect()` runs the TwiML application of the token. For a call that only connects two clients of one account, a video call for example, ask for a direct one:
+
+```ts
+const call = await device.connect({ params: { To: 'client:alice' }, direct: true });
+```
+
+The token must grant it with `grants.voice.outgoing.direct: true`; the call is refused otherwise. No application runs: there is no TwiML, recording or callback to the application, and `call.parameters.CallSid` is absent. Camera video is described in [docs/meeting-media.md](docs/meeting-media.md).
+
 ## 🧪 Examples
 
 Runnable examples and focused guides are in [`examples/`](examples). CI builds the runnable examples against the current source.
