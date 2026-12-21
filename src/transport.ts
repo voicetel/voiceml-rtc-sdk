@@ -58,11 +58,13 @@ export interface TransportUpdateOptions {
 }
 
 /**
- * What a transport declares it can carry for the additive multi-call
- * controls. A transport that omits this, or a field, keeps the existing
+ * What a transport declares it can carry for optional call controls. A
+ * transport that omits this, or a field, keeps the existing audio-only,
  * single-call behaviour and the control is reported unsupported.
  */
 export interface TransportCapabilities {
+  /** Adds and removes camera video on an open call with an in-dialog offer. */
+  readonly video?: boolean | undefined;
   /** Holds an open call with an in-dialog offer. */
   readonly hold?: boolean | undefined;
   /** Carries more than one dialog at a time on one device. */
@@ -331,11 +333,25 @@ export interface TransportCall extends Emitter<TransportCallEvents> {
    */
   postFeedback?(score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection): Promise<void>;
 
-  /** The audio this device captures, once there is any. */
+  /** The audio and video this device captures, once there is any. */
   getLocalStream(): MediaStream | undefined;
 
-  /** The audio this device receives, once there is any. */
+  /** The audio and video this device receives, once there is any. */
   getRemoteStream(): MediaStream | undefined;
+
+  /**
+   * Adds this camera track to an open call and renegotiates its media. The
+   * caller owns the track and stops it when the change fails or video ends.
+   * A transport without this method and `capabilities.video` is audio-only.
+   */
+  startVideo?(track: MediaStreamTrack): Promise<void>;
+
+  /**
+   * Removes this camera track from an open call and renegotiates its media.
+   * The caller stops the track. Removal is idempotent for a track this call
+   * no longer carries.
+   */
+  stopVideo?(track: MediaStreamTrack): Promise<void>;
 
   /**
    * The reconnect credential the platform delivered with this call, or

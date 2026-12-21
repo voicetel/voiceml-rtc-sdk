@@ -436,8 +436,9 @@ async function releaseRegistration(registerer: Registerer): Promise<void> {
 }
 
 export class SipTransport extends Emitter<TransportEvents> implements Transport {
-  /** The platform's SIP signalling supports hold re-INVITEs, concurrent dialogs and take-over handoff. */
+  /** The platform's SIP signalling supports camera video, hold re-INVITEs, concurrent dialogs and take-over handoff. */
   readonly capabilities: TransportCapabilities = Object.freeze({
+    video: true,
     hold: true,
     multiCall: true,
     mediaHandoff: true,

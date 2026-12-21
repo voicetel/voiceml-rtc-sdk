@@ -1,21 +1,21 @@
-// Meeting media: camera selection and the capability report for video, screen
-// sharing and meeting handoff. It is what `device.meeting` is.
+// Meeting media: camera selection, opt-in camera video, and the capability
+// report for screen sharing and meeting handoff. It is what `device.meeting` is.
 //
-// The VoiceML call transport negotiates audio only: its offers and answers
-// carry an audio section, it acquires no video, and there is no meeting
-// handoff primitive. Every control here is capability-detected and reports
-// `unsupported` with a reason instead of emulating media the transport cannot
-// carry. A call keeps its audio when camera access is denied or a video or
-// screen-share request is refused: those controls never touch the call's
-// audio stream, and never prompt for a capture that cannot be sent.
+// Calls start audio-only. Starting video acquires one camera track, gives it
+// to the call transport for a SIP re-INVITE, and keeps the audio stream
+// untouched. A capture or negotiation failure stops every acquired track and
+// leaves the audio call alone. Stopping video, ending the call, or destroying
+// the device releases every camera track this object owns.
 //
 // Camera device selection is browser-side and does not need the transport. It
 // enumerates the video inputs, verifies the chosen camera with a short capture
 // whose tracks are stopped at once, and keeps no camera open between calls.
 
+import { callTransport } from '../call.js';
 import type { Call } from '../call.js';
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError } from '../errors.js';
+import type { TransportCall } from '../transport.js';
 
 /** Whether a meeting media control can be used on this device and browser. */
 export type MeetingMediaStatus = 'supported' | 'unsupported';
@@ -30,9 +30,10 @@ export interface MeetingCapability {
 }
 
 /**
- * What the device and browser support for meeting media. Video, screen
- * sharing and meeting handoff are unsupported by the VoiceML transport;
- * camera selection is browser-side.
+ * What the device and browser support for meeting media. Camera video needs
+ * both browser capture and a transport that can renegotiate a call; camera
+ * selection is browser-side. Screen sharing and meeting handoff have no
+ * transport interface.
  */
 export interface MeetingCapabilities {
   /** Selecting a camera for a local capture; does not send video in a call. */
@@ -67,8 +68,11 @@ export interface MeetingMediaEvents {
   deviceChange: (lostActiveCameras: MediaDeviceInfo[]) => void;
 }
 
-const VIDEO_REASON = 'The VoiceML call transport negotiates audio only; video media is not supported in calls. Use a reviewed meeting or media service for video.';
-const SCREEN_SHARE_REASON = 'The VoiceML call transport negotiates audio only; screen sharing is not supported in calls. Use a reviewed meeting or media service for screen sharing.';
+const VIDEO_TRANSPORT_REASON = 'This call transport does not support camera video in calls.';
+const VIDEO_NOT_OPEN_REASON = 'Camera video can only be started on an open call.';
+const VIDEO_ADD_FAILED_REASON = 'Camera video could not be added to the call; the audio call is unchanged.';
+const VIDEO_EMPTY_REASON = 'The camera returned no video track.';
+const SCREEN_SHARE_REASON = 'Screen sharing is not supported in calls. Use a reviewed meeting or media service for screen sharing.';
 const HANDOFF_REASON = 'Meeting handoff is not supported: the SDK has no meeting service interface for handing a call off. Use a reviewed meeting or media service.';
 const BROWSER_VIDEO_REASON = 'This browser does not provide camera capture and WebRTC peer connection support.';
 const BROWSER_SCREEN_SHARE_REASON = 'This browser does not provide screen capture (getDisplayMedia).';
@@ -122,11 +126,27 @@ function captureFailure(error: unknown): MeetingResult {
   };
 }
 
+interface VideoTransportCall extends TransportCall {
+  startVideo(track: MediaStreamTrack): Promise<void>;
+  stopVideo(track: MediaStreamTrack): Promise<void>;
+}
+
+type CameraCapture =
+  | { readonly stream: MediaStream; readonly failure?: undefined }
+  | { readonly stream: null; readonly failure: MeetingResult };
+
+interface ActiveVideo {
+  readonly track: MediaStreamTrack;
+  readonly onDisconnect: () => void;
+}
+
 export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
   /** The cameras the browser lists, by device ID. */
   readonly availableCameras = new Map<string, MediaDeviceInfo>();
 
   private readonly media: MediaDevices | undefined;
+  private readonly transportVideo: boolean;
+  private readonly videos = new Map<Call, ActiveVideo>();
   private cameraValue: MediaDeviceInfo | null = null;
   private destroyed = false;
   private readCameras = false;
@@ -138,9 +158,10 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
   };
 
   /** Made by the Device, with the browser's media devices when there are any. */
-  constructor(media: MediaDevices | undefined) {
+  constructor(media: MediaDevices | undefined, transportVideo = false) {
     super();
     this.media = media;
+    this.transportVideo = transportVideo;
     if (typeof media?.addEventListener === 'function' && this.cameraSelectionCapability().status === 'supported') {
       media.addEventListener('devicechange', this.onDeviceChange);
     }
@@ -156,9 +177,8 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
 
   /**
    * What this device and browser support for meeting media. The report is
-   * read fresh each time: video, screen sharing and meeting handoff are
-   * unsupported by the VoiceML call transport, while camera selection is a
-   * browser-side control.
+   * read fresh each time. Camera video needs a capable transport as well as
+   * browser capture; camera selection is a browser-side control.
    */
   capabilities(): MeetingCapabilities {
     return {
@@ -181,8 +201,11 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     if (typeof this.media?.getUserMedia !== 'function' || typeof RTCPeerConnection !== 'function') {
       return unsupported(BROWSER_VIDEO_REASON);
     }
+    if (!this.transportVideo) {
+      return unsupported(VIDEO_TRANSPORT_REASON);
+    }
 
-    return unsupported(VIDEO_REASON);
+    return supported();
   }
 
   private screenShareCapability(): MeetingCapability {
@@ -301,25 +324,152 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
   }
 
   /**
-   * Starts sending camera video in the call. The VoiceML call transport
-   * cannot carry video: this reports `unsupported` and acquires no camera,
-   * leaving the call's audio untouched. Pass a camera with `selectCamera()`
-   * for a local capture or a reviewed meeting service.
+   * Starts sending camera video on an open call. The selected camera is
+   * used, or the browser's default when none is selected. The camera is
+   * acquired only after the browser, transport and call state allow it. A
+   * successful result means the transport accepted the video re-INVITE.
+   * Permission denial, capture failure and negotiation failure leave audio
+   * untouched. A second start while this device already sends video on the
+   * call is an idempotent success.
    */
   async startVideo(call: Call): Promise<MeetingResult> {
-    void call;
-    return this.videoCapability();
+    return this.inTurn(() => this.startVideoNow(call));
   }
 
-  /** Stops video this device owns for the call; there is none today, so it changes nothing. */
-  async stopVideo(call?: Call): Promise<void> {
-    void call;
+  private async startVideoNow(call: Call): Promise<MeetingResult> {
+    this.assertNotDestroyed();
+    const capability = this.videoCapability();
+    if (capability.status === 'unsupported') {
+      return capability;
+    }
+    if (this.videos.has(call)) {
+      return supported();
+    }
+    if (call.status() !== 'open') {
+      return { status: 'failed', reason: VIDEO_NOT_OPEN_REASON };
+    }
+
+    const transport = callTransport(call);
+    if (typeof transport?.startVideo !== 'function' || typeof transport.stopVideo !== 'function') {
+      return unsupported(VIDEO_TRANSPORT_REASON);
+    }
+
+    const capture = await this.openCamera();
+    if (capture.stream === null) {
+      return capture.failure;
+    }
+    const track = this.keepOneVideoTrack(capture.stream);
+    if (!track) {
+      return { status: 'failed', reason: VIDEO_EMPTY_REASON };
+    }
+    if (this.videoStartInvalidated(call, transport)) {
+      stopStream(capture.stream);
+      this.assertNotDestroyed();
+      return { status: 'failed', reason: VIDEO_NOT_OPEN_REASON };
+    }
+
+    return this.negotiateVideo(call, transport as VideoTransportCall, track);
+  }
+
+  private async openCamera(): Promise<CameraCapture> {
+    try {
+      const stream = await this.media!.getUserMedia({
+        audio: false,
+        video: this.cameraValue ? { deviceId: { exact: this.cameraValue.deviceId } } : true,
+      });
+      return { stream };
+    } catch (error) {
+      this.assertNotDestroyed();
+      return { stream: null, failure: captureFailure(error) };
+    }
+  }
+
+  private keepOneVideoTrack(stream: MediaStream): MediaStreamTrack | undefined {
+    // Only one camera track belongs on the call. A browser that returned
+    // anything else has it released immediately, before negotiation begins.
+    const track = stream.getVideoTracks()[0];
+    for (const acquired of stream.getTracks()) {
+      if (acquired !== track) {
+        acquired.stop();
+      }
+    }
+    return track;
+  }
+
+  private videoStartInvalidated(call: Call, transport: TransportCall): boolean {
+    return this.destroyed || call.status() !== 'open' || callTransport(call) !== transport;
+  }
+
+  private async negotiateVideo(call: Call, transport: VideoTransportCall, track: MediaStreamTrack): Promise<MeetingResult> {
+    // Register ownership before giving the track away: a call that ends or a
+    // device that is destroyed while the re-INVITE is out still releases it.
+    const onDisconnect = (): void => {
+      this.releaseVideo(call);
+    };
+    this.videos.set(call, { track, onDisconnect });
+    call.once('disconnect', onDisconnect);
+
+    try {
+      await transport.startVideo(track);
+    } catch (error) {
+      this.releaseVideo(call);
+      return { status: 'failed', reason: VIDEO_ADD_FAILED_REASON, originalError: error };
+    }
+
+    if (this.videoStartInvalidated(call, transport)) {
+      this.releaseVideo(call);
+      if (!this.destroyed) {
+        await transport.stopVideo(track).catch(() => undefined);
+      }
+      this.assertNotDestroyed();
+      return { status: 'failed', reason: VIDEO_NOT_OPEN_REASON };
+    }
+
+    return supported();
   }
 
   /**
-   * The video tracks this device sends on the call, as the call's local
-   * stream carries them. Empty while the transport negotiates audio only.
+   * Stops camera video this device owns on the call, or on every call when
+   * none is given. The acquired tracks are stopped even if renegotiation
+   * fails; audio and any video supplied by the application are untouched.
    */
+  async stopVideo(call?: Call): Promise<void> {
+    return this.inTurn(async () => {
+      for (const current of call ? [call] : [...this.videos.keys()]) {
+        await this.stopVideoNow(current);
+      }
+    });
+  }
+
+  private async stopVideoNow(call: Call): Promise<void> {
+    const active = this.videos.get(call);
+    if (!active) {
+      return;
+    }
+
+    const transport = callTransport(call);
+    this.releaseVideo(call);
+    try {
+      if (call.status() !== 'closed') {
+        await transport?.stopVideo?.(active.track);
+      }
+    } catch {
+      // The ended sender track already stops local video. A later recovery
+      // offer can reconcile the SDP without risking the call's audio.
+    }
+  }
+
+  private releaseVideo(call: Call): void {
+    const active = this.videos.get(call);
+    if (!active) {
+      return;
+    }
+    this.videos.delete(call);
+    call.off('disconnect', active.onDisconnect);
+    active.track.stop();
+  }
+
+  /** The camera video tracks this device sends on the call. */
   getVideoTracks(call: Call): MediaStreamTrack[] {
     return call.getLocalStream()?.getVideoTracks?.() ?? [];
   }
@@ -364,6 +514,9 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
 
     this.destroyed = true;
     this.media?.removeEventListener?.('devicechange', this.onDeviceChange);
+    for (const call of [...this.videos.keys()]) {
+      this.releaseVideo(call);
+    }
     this.availableCameras.clear();
     this.cameraValue = null;
     this.removeAllListeners();

@@ -432,14 +432,14 @@ export class Call extends PublicEmitter<CallEvents> {
   }
 
   /**
-   * The audio this device captures, once there is any.
+   * The audio and video this device captures, once there is any.
    */
   getLocalStream(): MediaStream | undefined {
     return this.media.getLocalStream();
   }
 
   /**
-   * The audio this device receives, once there is any.
+   * The audio and video this device receives, once there is any.
    */
   getRemoteStream(): MediaStream | undefined {
     return this.media.getRemoteStream();
