@@ -38,6 +38,16 @@ describe('the browser bundles', () => {
     expect(manifest.dependencies?.['sip.js']).toBeUndefined();
   });
 
+  it('pins the current package version in the README and browser-bundle guide', () => {
+    const cdn = `https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@${manifest.version}/dist/browser/voiceml-rtc.min.js`;
+    expect(read('README.md')).toContain(`badge/version-${manifest.version}-blue`);
+    for (const path of ['README.md', 'docs/browser-bundle.md']) {
+      expect(read(path), path).toContain(`<script src="${cdn}"></script>`);
+    }
+    const moduleCdn = `https://unpkg.com/@voicetel.com/voiceml-rtc@${manifest.version}/dist/browser/voiceml-rtc.esm.min.js`;
+    expect(read('docs/browser-bundle.md')).toContain(moduleCdn);
+  });
+
   it.skipIf(!built)('set the global from a script, in a fresh context, with the package API', async () => {
     const api = loadIife();
     const esm = await import(at('dist/esm/index.js'));

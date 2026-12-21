@@ -111,8 +111,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### The expiry notice
 
-`tokenWillExpire` is counted as in `the reference SDK` 2.19.2
-(`tests/token-lifecycle.test.ts` runs both side by side):
+`tokenWillExpire` is counted as in `@twilio/voice-sdk` 2.19.2:
 
 - From the first connection to the platform, which `register()` or `connect()`
   opens. A device that has done neither is not told.
@@ -127,7 +126,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### Placing and answering
 
-As in `the reference SDK` 2.19.2 (`Device.connect`, `isBusy`, `beforeAccept`),
+As in `@twilio/voice-sdk` 2.19.2 (`Device.connect`, `isBusy`, `beforeAccept`),
 pending invitations can coexist and do not make the device busy. Placing a
 call silently ignores pending invitations. Accepting an invitation makes the
 device busy before media opens and disconnects any previous active call.
