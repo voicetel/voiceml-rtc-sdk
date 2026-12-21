@@ -108,6 +108,13 @@ const DEFAULT_OUTGOING_TARGET = 'client';
 const NO_ANSWER_TIMEOUT_S = 660;
 /** The platform answers a text after it tried the recipient, which can take it several seconds. */
 const TEXT_ANSWER_TIMEOUT_MS = 15_000;
+/** Names the domain the registrar keeps a device under that registered on its account's own name. */
+const DOMAIN_HEADER = 'X-VoiceML-Domain';
+
+function domainNamed(header: string | undefined): string | undefined {
+  const domain = header?.trim().toLowerCase();
+  return domain && /^[a-z\d-]+(\.[a-z\d-]+)+$/.test(domain) ? domain : undefined;
+}
 /** How long a REGISTER may go unanswered before the connection is checked. */
 const REGISTER_ANSWER_MS = 10_000;
 
@@ -545,6 +552,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  /** The domain the registrar keeps this device under, when it is not the one it registered on. */
+  private registeredDomain: string | undefined;
   /** Text messages outside a call. */
   readonly texting: TransportTexting = this.createTexting();
   private registeredAt = 0;
@@ -2082,7 +2091,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private textAddress(): string | undefined {
     try {
       const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
-      return `sip:${creds.identity}@${creds.domain}`;
+      return `sip:${creds.identity}@${this.registeredDomain ?? creds.domain}`;
     } catch {
       // No token yet, or one that names nobody.
       return undefined;
@@ -2094,8 +2103,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (!sip || !ua || !this.registered) {
       throw new InvalidStateError('A text can be sent only while the device is registered.');
     }
+    // The platform takes a text from the address it knows the device by.
+    const from = sip.UserAgent.makeURI(this.textAddress() ?? '');
     const target = sip.UserAgent.makeURI(to);
-    if (!target) {
+    if (!target || !from) {
       throw new InvalidArgumentError(`Not an address a text can be sent to: ${to}`);
     }
 
@@ -2103,7 +2114,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       const timer = setTimeout(() => {
         reject(voiceMLError(ErrorCode.SignalingConnectionError, 'The platform did not say whether it took the text.'));
       }, TEXT_ANSWER_TIMEOUT_MS);
-      void new sip.Messager(ua, target, body, contentType).message({
+      void new sip.Messager(ua, target, body, contentType, { params: { fromUri: from } }).message({
         requestDelegate: {
           onAccept: () => {
             clearTimeout(timer);
@@ -2285,6 +2296,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (reg !== this.registerer) {
                 return;
               }
+              this.registeredDomain = domainNamed(response.message.getHeader(DOMAIN_HEADER));
               const endpoint = response.message.getHeader('X-VoiceML-Endpoint-Events');
               if (endpoint && discoveryGeneration === this.events.currentGeneration) {
                 this.events.setEndpoint(endpoint);

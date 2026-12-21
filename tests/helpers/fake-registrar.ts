@@ -418,6 +418,8 @@ export interface RegistrarScript {
   infoStatus: number;
   /** Whether in-dialog MESSAGE is accepted (default 200). */
   messageStatus: number;
+  /** The domain the registrar names on the 200, for a device it keeps under another than it registered on. */
+  registeredDomain?: string | undefined;
   /** The answer to a text, a MESSAGE outside a call (default 202); undefined leaves it unanswered. */
   textStatus?: number | undefined;
 }
@@ -875,7 +877,8 @@ export class FakeRegistrar {
         : contact.includes('expires=') ? contact : `${contact};expires=${expires}`;
       this.bind(headerOf(msg, 'to') ?? '', contactHeader);
       const others = (this.script.otherBindings ?? []).map((binding) => `Contact: ${binding}`);
-      this.reply(msg, 200, 'OK', [...others, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
+      const domain = this.script.registeredDomain ? [`X-VoiceML-Domain: ${this.script.registeredDomain}`] : [];
+      this.reply(msg, 200, 'OK', [...others, ...domain, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
     };
     if (gate) {
       void gate.then(answer);

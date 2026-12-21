@@ -37,7 +37,7 @@ A handler makes this device one that takes texts. If the page cannot show them, 
 const { id } = await device.messages.send('+16313530000', 'On my way');
 ```
 
-`to` is an extension, a phone number, or a SIP address. The device must be registered. The promise resolves when the platform took the text. That means **sent**, not delivered.
+`to` is an extension, a phone number, or a SIP address. Texts between extensions stay within one SIP domain. The device must be registered. The promise resolves when the platform took the text. That means **sent**, not delivered.
 
 It rejects when the platform refused the text, and also when no answer came within 15 seconds. In that case the text may have gone out: send it again with `{ id }` set to an ID of your own that you used the first time, so that the recipient's application can tell it is the same one.
 
