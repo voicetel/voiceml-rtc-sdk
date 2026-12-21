@@ -23,6 +23,7 @@ import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions, WarningData } from '../types.js';
 import { MediaMonitor, insightsWarning } from '../media/monitor.js';
+import { MediaRuntime } from '../media/runtime.js';
 import type { MetricsSample } from '../endpoint-events.js';
 import type { ConnectTokenEnvelope } from '../connect-token.js';
 import { outboundConnectionId } from '../sid.js';
@@ -141,6 +142,7 @@ interface VideoCapableSdh extends MediaCapableSdh {
 
 export interface SipCallMediaConfig {
   readonly codecModifier: SessionDescriptionHandlerModifier;
+  readonly runtime?: MediaRuntime | undefined;
   /** How a call that starts now captures. */
   readonly sdhOptions: () => SessionDescriptionHandlerOptions;
   /** Settles when the input selection in progress is over, successfully or not. */
@@ -152,6 +154,8 @@ export interface SipCallMediaConfig {
   readonly beginDiscovery?: () => void;
   /** Learns the EndpointEvents URL from authenticated call setup metadata. */
   readonly discoverEvents?: (url: string) => void;
+  /** Learns the actual edge/home from authenticated call setup metadata. */
+  readonly discoverRoute?: (message: { getHeader(name: string): string | undefined }) => void;
   /** Publishes feedback with this call's metadata. */
   readonly postFeedback?: (score: FeedbackScoreInput | null, issue: FeedbackIssue | null | undefined, direction: CallDirection, call: SipTransportCall) => Promise<void>;
   /** Whether the call marks its audio as high priority on the network (the `dscp` option, on by default). */
@@ -523,6 +527,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly outgoing: boolean;
   private session: Session | undefined;
   private readonly mediaConfig: SipCallMediaConfig;
+  private readonly runtime: MediaRuntime;
   private readonly initialInput: InitialInput;
   // What this call was started with. It stays the same for its life: sip.js
   // opens the microphone again for an offer whose constraints differ.
@@ -655,10 +660,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.clientTarget = outgoing && /^client:.+/i.test(customParameters.get('To') ?? '');
     this.callerInfo = callerInfo;
     this.mediaConfig = mediaConfig;
+    this.runtime = mediaConfig.runtime ?? new MediaRuntime();
     this.initialInput = new InitialInput({
       ended: () => this.hasEnded(),
       constraints: () => this.captureOptions().constraints,
       pendingSelection: () => this.mediaConfig.pendingSelection?.() ?? Promise.resolve(),
+      runtime: this.runtime,
     });
     this.sdhOptions = this.captureOptions();
 
@@ -824,8 +831,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.deliveredReconnect;
   }
 
-  /** captureReconnect reads the answer's own credential from a reply. */
+  /** captureReconnect reads setup metadata and the answer's own credential. */
   private captureReconnect(message: { getHeader(name: string): string | undefined }): void {
+    this.mediaConfig.discoverRoute?.(message);
     const token = readHeader(message, RECONNECT_HEADER);
     if (token) {
       this.deliveredReconnect = token;
@@ -2095,7 +2103,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     try {
       // sip.js updates only the kinds present here. Passing no audio track is
       // deliberate: the established microphone and its processing stay put.
-      await sdh.setLocalMediaStream(new MediaStream([track]));
+      await sdh.setLocalMediaStream(this.runtime.createStream([track]));
       this.videoTrack = track;
       await this.offerVideoChange(session);
     } catch (error) {
@@ -2518,7 +2526,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   async openInput(constraints: MediaTrackConstraints): Promise<OpenedInput> {
     return this.openStream(() => {
       this.initialInput.supersede();
-      return navigator.mediaDevices.getUserMedia({
+      return this.runtime.getUserMedia({
         audio: Object.keys(constraints).length > 0 ? constraints : true,
       });
     });

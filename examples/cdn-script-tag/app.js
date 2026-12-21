@@ -22,7 +22,7 @@
   // The token server must allow this page's origin: set ALLOWED_ORIGIN there
   // (for example http://localhost:8080).
   async function fetchToken(identity) {
-    const url = `${$('server').value.replace(/\/+$/, '')}/api/voiceml/token?identity=${encodeURIComponent(identity)}`;
+    const url = `${$('server').value.replace(/\/+$/, '')}/api/token?identity=${encodeURIComponent(identity)}`;
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Token server answered ${response.status}`);
     return (await response.json()).token;

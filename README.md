@@ -142,7 +142,7 @@ const device = new Device(token, {
 
 ```ts
 // Your server answers with the VoiceML token and Cloudflare's iceServers.
-const session = (await fetch('/api/voiceml/token').then((r) => r.json())) as {
+const session = (await fetch('/api/token').then((r) => r.json())) as {
   token: string;
   iceServers: RTCIceServer[];
 };
@@ -155,7 +155,7 @@ The TURN key never reaches the browser. [examples/cloudflare-turn](examples/clou
 
 ### 1. Mint an access token on your server
 
-The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. Use the dependency-free [token server](examples/token-server) or your own endpoint; it returns the token as plain text.
+The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. Use the dependency-free [token server](examples/token-server) or your own endpoint; the examples read the token from the endpoint's JSON response.
 
 `outgoing.application_sid` selects the TwiML application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](examples/token-server).
 
@@ -165,7 +165,7 @@ The browser never sees your API key. Your backend signs a short-lived VoiceML ac
 import { Device, type Call, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
 
 // Fetch a short-lived VoiceML access token from your backend
-const token = await fetch('/api/voiceml/token').then((r) => r.text());
+const { token } = await fetch('/api/token').then((r) => r.json());
 
 const device = new Device(token, { logLevel: 'warn' });
 
@@ -183,7 +183,7 @@ device.on('incoming', (call: Call) => {
 });
 
 device.on('tokenWillExpire', async () => {
-  const freshToken = await fetch('/api/voiceml/token').then((r) => r.text());
+  const { token: freshToken } = await fetch('/api/token').then((r) => r.json());
   device.updateToken(freshToken);
 });
 
@@ -251,10 +251,10 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
 | `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists, except a microphone the browser refused, which ends the call with `disconnect`, then `error` 31401 or 31402. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
-| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `sounds`, `tokenRefreshMs` |
+| `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `edge`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `reportEdgeHint`, `sounds`, `tokenRefreshMs` |
 | `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
-| `state`, `token`, `identity`, `isBusy`, `calls` | accessor | Current device state and call list |
+| `state`, `token`, `identity`, `edge`, `home`, `isBusy`, `calls` | accessor | Current device state and call list, plus actual platform-reported edge/home metadata when available |
 | `capabilities` | accessor | Which additive multi-call controls this device and transport support, and why an unsupported control is not available |
 | `connectAdditional()`, `answerWaiting()`, `swapCall()`, `handoffMedia()`, `consult()`, `cancelConsult()`, `completeConsultTransfer()`, `startThreeWay()`, `handoffCall()` | method | Additive multi-call controls: second calls, waiting calls, swap, consultation, media handoff and device handoff; capability-detected, reporting `unsupported` with a reason instead of emulating. See [docs/multi-call.md](docs/multi-call.md) |
 | `activeCalls`, `heldCalls`, `waitingCalls` | accessor | Snapshots of calls being set up or active, calls on hold, and pending incoming calls |
@@ -262,6 +262,8 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `meeting` | accessor | Camera selection and opt-in camera video on an open call, with explicit capability results and complete track cleanup. Calls start audio-only; screen sharing and meeting handoff remain unsupported. See [docs/meeting-media.md](docs/meeting-media.md) |
 | `messages` | accessor | Text messages: `setHandler()`, `send()`, `markRead()` and the `receipt` event. Without a handler texts are refused, so the platform keeps them. See [docs/messaging.md](docs/messaging.md) |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
+
+For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and per-Device `enumerateDevices`, `getUserMedia`, `MediaStream` and `RTCPeerConnection` overrides. Edge names are opaque hints: VoiceML automatic account-domain routing or explicit SIP settings always choose the route. Constructor overrides are creation-only and isolated to one Device. See the [compatibility matrix](docs/twilio-compatibility.md).
 
 ### `Call`
 
@@ -274,7 +276,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO`. Digits given while the call rings are kept and sent once it opens |
 | `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. A message given while the call rings is kept and sent once the call opens. After acceptance, `messageSent` carries exactly `{ content, contentType, messageType, voiceEventSid }`: the first three as the application passed them, with the generated `voiceEventSid`. An omitted `contentType` stays `undefined` there and defaults to `application/json` only on the wire |
 | `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously || `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
-| `parameters`, `customParameters`, `direction`, `codec`, `callerInfo` | accessor | Call metadata, custom parameters, negotiated codec, and caller verification |
+| `parameters`, `customParameters`, `direction`, `codec`, `callerInfo`, `outboundConnectionId` | accessor | Call metadata, custom parameters, negotiated codec, caller verification and the stable client-minted temporary connection ID where the transport supplies one |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
 | `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
 
@@ -288,6 +290,8 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | --- | --- | --- |
 | `domain` | from the token | SIP registrar domain. The token names its account, and the platform takes the device to the account's first domain with registration enabled, which is where `client:` calls are sent. Set it for another domain (`<tenant>.vml.voice.tel`), or for a token that names no account |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
+| `edge` | none | Opaque Twilio-compatible routing hint. Names, arrays and `roaming` never override account-domain or explicit SIP routing |
+| `reportEdgeHint` | `false` | Sends a bounded, sanitized `X-VoiceML-Edge-Hint` on REGISTER/outgoing INVITE for debugging; has no routing effect |
 | `iceServers` | Public Google and Cloudflare STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
 | `codecPreferences` | `['pcmu', 'opus']` | Audio codecs this device lists first in its SDP, in order. The others the browser has follow. The answering side selects the codec. `['opus', 'pcmu']` puts Opus, with its in-band error correction, first |
@@ -482,7 +486,7 @@ These are the behaviours a migration is most likely to meet:
 - A call whose signalling connection is back reports `reconnecting` until the media is back too: nobody can hear anything before that. `reconnecting` and `reconnected` follow the media as well as the signalling.
 - `updateOptions({ fileInputStream })` changes the calls in progress over to the new stream as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. `device.audio` is not told of the stream.
 - With `fileInputStream` set, the microphone selection replaces file input for later calls too. Call `updateOptions({ fileInputStream })` again to return to file input.
-- The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others.
+- The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others. `edge` names, arrays and `roaming` are accepted as opaque migration hints; they never become hostnames or replace those trusted routes. `device.edge` and `device.home` report actual authenticated platform metadata when it is supplied. `edge` names, arrays and `roaming` are accepted as opaque migration hints; they never become hostnames or replace those trusted routes. `device.edge` and `device.home` report actual authenticated platform metadata when it is supplied, with safe null/domain defaults otherwise.
 - A call's `rtcConfiguration` goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio.
 - The codec default is PCMU then Opus (`sip.codecPreferences`); `['opus', 'pcmu']` puts Opus first, with its in-band error correction.
 - A hangup made while the signalling connection is lost is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends.
@@ -494,9 +498,7 @@ From JavaScript, an option that is not supported is ignored without a warning. I
 
 | Where | Not in this SDK | Instead |
 | --- | --- | --- |
-| `Device` options | `edge`, `enableImprovedSignalingErrorPrecision`, `enumerateDevices`, `forceAggressiveIceNomination`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | `sip.codecPreferences` and `sip.server` for codecs and edge |
-| `Device` members | `edge`, `home` | |
-| `Call` members | `outboundConnectionId` | |
+| `Device` options | `enableImprovedSignalingErrorPrecision`, `forceAggressiveIceNomination` | Automatic VoiceML signalling and ICE behavior |
 
 ### Sounds
 

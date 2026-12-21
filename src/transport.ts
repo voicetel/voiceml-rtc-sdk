@@ -55,6 +55,8 @@ export interface TransportUpdateOptions {
   dscp?: boolean | undefined;
   maxAverageBitrate?: number | undefined;
   maxCallSignalingTimeoutMs?: number | undefined;
+  edge?: string | string[] | undefined;
+  reportEdgeHint?: boolean | undefined;
 }
 
 /**
@@ -126,6 +128,12 @@ export interface Transport extends Emitter<TransportEvents> {
    * identity that token grants.
    */
   readonly identity?: string | undefined;
+
+  /** Actual platform-reported edge, when the transport knows it. */
+  readonly edge?: string | null | undefined;
+
+  /** Reported home or registrar/credential domain, when the transport knows it. */
+  readonly home?: string | null | undefined;
 
   /**
    * Gives the transport the device's log to write to. Called once, when the

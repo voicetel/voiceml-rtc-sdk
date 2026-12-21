@@ -45,7 +45,7 @@ try {
 
   await page.route('**/*', (route) => {
     const url = route.request().url();
-    if (url.startsWith('http://localhost:3000/api/voiceml/token')) {
+    if (url.startsWith('http://localhost:3000/api/token')) {
       return route.fulfill({ contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ token }) });
     }
     const file = files[url];

@@ -6,7 +6,7 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 
 ## What it does
 
-`GET /api/voiceml/token?identity=alice` answers:
+`GET /api/token?identity=alice` answers (the legacy `/api/voiceml/token` path is an alias):
 
 ```json
 { "identity": "alice", "token": "eyJhbGciOiJIUzI1NiIs…", "expiresAt": "2026-12-19T13:00:00.000Z" }
