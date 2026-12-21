@@ -10,6 +10,7 @@
 import type {
   Core,
   Invitation,
+  Message,
   Registerer,
   Session,
   SessionDescriptionHandler,
@@ -20,7 +21,7 @@ import type {
   UserAgentOptions,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ErrorCode, InvalidArgumentError, asVoiceMLError, isMicrophoneError, isVoiceMLError, voiceMLError } from '../errors.js';
+import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError, isVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
 import { buildPushContactParams } from '../push/contact-params.js';
@@ -29,11 +30,12 @@ import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
 import { PushWakeController, parsePushNotification } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../push/types.js';
 import type { AcceptOptions } from '../types.js';
-import type { Transport, TransportCapabilities, TransportEvents, TransportUpdateOptions } from '../transport.js';
+import type { Transport, TransportCapabilities, TransportEvents, TransportTexting, TransportUpdateOptions } from '../transport.js';
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
   mapRegisterResponseError,
+  mapSipResponseError,
   requireMembers,
   resolveTokenCredentials,
 } from './auth.js';
@@ -104,6 +106,8 @@ const DEFAULT_OUTGOING_TARGET = 'client';
  * a <Dial> rings for 600 seconds at most. sip.js would give up after 60.
  */
 const NO_ANSWER_TIMEOUT_S = 660;
+/** The platform answers a text after it tried the recipient, which can take it several seconds. */
+const TEXT_ANSWER_TIMEOUT_MS = 15_000;
 /** How long a REGISTER may go unanswered before the connection is checked. */
 const REGISTER_ANSWER_MS = 10_000;
 
@@ -541,6 +545,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private wantRegistered = false;
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
+  /** Text messages outside a call. */
+  readonly texting: TransportTexting = this.createTexting();
   private registeredAt = 0;
   /** The lifetime the registrar granted the latest registration, when its answer said one. */
   private grantedExpires: number | undefined;
@@ -1994,11 +2000,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
           this.onIncomingInvite(ua, invitation);
         },
         onMessage: (message) => {
-          // A text message for the extension, outside any call. This SDK does
-          // not carry those, and without this sip.js answers 200, which says
-          // it was delivered. A refusal leaves it to the other devices.
-          this.log.debug('Refused a text message outside a call: not supported');
-          void message.reject({ statusCode: 480 }).catch(() => undefined);
+          void this.onText(ua, message).catch((error: unknown) => {
+            this.log.debug(`A text message could not be answered: ${asVoiceMLError(error).message}`);
+          });
         },
       },
     };
@@ -2037,6 +2041,81 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.contact = new PushContact(ua.contact.uri, `${creds.identity}@${creds.domain}`);
     this.updateContact();
     this.attachBrowserListeners();
+  }
+
+  // A text message for the address, outside any call. sip.js answers 200 to
+  // one that nobody handles, and the platform then lets go of it; a refusal
+  // leaves it stored there for a device that takes it.
+  private async onText(ua: UserAgent, message: Message): Promise<void> {
+    const { request } = message;
+    const { from } = request;
+    let statusCode = 480;
+    try {
+      if (ua === this.userAgent && this.texting.receiver) {
+        statusCode = await this.texting.receiver({
+          from: `sip:${from.uri.user ?? ''}@${from.uri.host}`,
+          contentType: request.getHeader('Content-Type'),
+          body: request.body,
+          requestId: `${request.cseq}:${request.callId}`,
+        });
+      }
+    } finally {
+      await (statusCode < 300 ? message.accept({ statusCode }) : message.reject({ statusCode }));
+    }
+  }
+
+  private createTexting(): TransportTexting {
+    const address = (): string | undefined => this.textAddress();
+    const ready = (): boolean => this.registered;
+    return {
+      receiver: undefined,
+      get address() {
+        return address();
+      },
+      get ready() {
+        return ready();
+      },
+      send: (to, body, contentType) => this.sendText(to, body, contentType),
+    };
+  }
+
+  private textAddress(): string | undefined {
+    try {
+      const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
+      return `sip:${creds.identity}@${creds.domain}`;
+    } catch {
+      // No token yet, or one that names nobody.
+      return undefined;
+    }
+  }
+
+  private async sendText(to: string, body: string, contentType: string): Promise<void> {
+    const { sip, userAgent: ua } = this;
+    if (!sip || !ua || !this.registered) {
+      throw new InvalidStateError('A text can be sent only while the device is registered.');
+    }
+    const target = sip.UserAgent.makeURI(to);
+    if (!target) {
+      throw new InvalidArgumentError(`Not an address a text can be sent to: ${to}`);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(voiceMLError(ErrorCode.SignalingConnectionError, 'The platform did not say whether it took the text.'));
+      }, TEXT_ANSWER_TIMEOUT_MS);
+      void new sip.Messager(ua, target, body, contentType).message({
+        requestDelegate: {
+          onAccept: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          onReject: ({ message }) => {
+            clearTimeout(timer);
+            reject(mapSipResponseError(message.statusCode ?? 0, message.reasonPhrase, message.getHeader('X-Twilio-Error')));
+          },
+        },
+      });
+    });
   }
 
   // The credentials for the next challenge: the current token, resolved

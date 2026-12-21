@@ -1,0 +1,63 @@
+# Text messages
+
+`device.messages` receives and sends text messages at the device's own address: SMS that reach its extension, and messages between extensions. It is a VoiceML extension, separate from `call.sendMessage()`, which carries an application's data inside a call.
+
+```ts
+device.messages.setHandler(async (message) => {
+  await store.add(message); // keyed by message.from and message.id
+  show(message.sender, message.text);
+});
+device.messages.on('receipt', ({ id, status }) => store.update(id, status));
+
+await device.register();
+```
+
+## Receiving
+
+The platform stores a text until a device takes it, and lets go of it when one does. So a text counts as taken only when your handler returns, or its promise resolves:
+
+| The handler | The platform |
+|---|---|
+| returns or resolves | considers the text delivered to this device |
+| throws, rejects, or takes longer than 4 seconds | keeps the text and delivers it again after a later registration |
+| is not set | keeps the text for another device, or until there is a handler |
+
+**Save the text before the handler returns.** Afterwards nothing else may have a copy.
+
+- Set the handler before `device.register()`: stored texts arrive with the registration.
+- A text can be delivered more than once, to several devices or after a reload. The SDK gives the same text to the handler once per page. Across reloads, compare `from` and `id` with your own store.
+- Reply to `message.from` as it is. For an SMS that address leads back to the person who sent it; `message.sender` is their phone number.
+- `message.media` lists the media the text links to.
+
+A handler makes this device one that takes texts. If the page cannot show them, do not set one.
+
+## Sending
+
+```ts
+const { id } = await device.messages.send('+16313530000', 'On my way');
+```
+
+`to` is an extension, a phone number, or a SIP address. The device must be registered. The promise resolves when the platform took the text. That means **sent**, not delivered.
+
+It rejects when the platform refused the text, and also when no answer came within 15 seconds. In that case the text may have gone out: send it again with `{ id }` set to an ID of your own that you used the first time, so that the recipient's application can tell it is the same one.
+
+## Receipts
+
+| Status | When |
+|---|---|
+| sent | `send()` resolved |
+| `delivered` | the recipient's application took the text |
+| `read` | the recipient opened it |
+| `failed` | the recipient's side reported that it could not be delivered |
+
+Receipts come from the recipient's application, by the `receipt` event. Applications that send none, and phones reached by SMS, leave a text at sent: do not show it as delivered. Receipts can arrive in any order. Never replace `read` with `delivered`, or either of them with `failed`.
+
+For the texts you receive, the SDK sends `delivered` itself, once your handler has taken the text and if the sender asked. Say that a text was read with `device.messages.markRead(message)`; a message loaded from your store will do. A receipt that cannot be sent waits for the next registration, as long as the page lives.
+
+Receipts that arrive while no handler is set are refused with everything else and stay with the platform.
+
+## Custom transports
+
+`device.messages.isSupported` is false for a transport without `texting` (see `TransportTexting`). `send()` and `setHandler()` then fail with `NotSupportedError`.
+
+With the log level at `trace`, the SDK logs whole SIP messages, the text of messages included.
