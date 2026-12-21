@@ -20,6 +20,7 @@ import type { CallControlResult, DeviceCallCapabilities } from './multicall.js';
 import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
 import { MeetingMedia } from './media/meeting.js';
+import { MediaRuntime } from './media/runtime.js';
 import { Messages } from './messaging/messages.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
@@ -29,7 +30,7 @@ import type { PreflightTestOptions } from './preflight.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
 import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
-import type { Transport, TransportCall, TransportEvents } from './transport.js';
+import type { Transport, TransportCall, TransportEvents, TransportUpdateOptions } from './transport.js';
 import { SoundName, Sounds, sharedAudioContext } from './media/sounds.js';
 import type { SoundUrls } from './media/sounds.js';
 import type { PushNotification } from './push/types.js';
@@ -97,6 +98,32 @@ export interface DeviceOptions {
    * ringing wherever else the identity is registered.
    */
   allowIncomingWhileBusy?: boolean;
+
+  /**
+   * Twilio Voice SDK-compatible edge selection hint. VoiceML deliberately
+   * treats names, arrays and `roaming` as opaque: account-domain routing or
+   * explicit `sip.domain` / `sip.server` settings always choose the route.
+   * Unknown values never become hostnames and never prevent a call.
+   */
+  edge?: string | string[];
+
+  /**
+   * Reports the sanitized edge hint on REGISTER and outgoing INVITE for
+   * platform-side debugging. Default false. Reporting never affects routing.
+   */
+  reportEdgeHint?: boolean;
+
+  /** Override browser media enumeration for this Device only. */
+  enumerateDevices?: MediaDevices['enumerateDevices'];
+
+  /** Override browser microphone/camera capture for this Device only. */
+  getUserMedia?: MediaDevices['getUserMedia'];
+
+  /** Override the MediaStream constructor for this Device and its SIP media handler. */
+  MediaStream?: typeof MediaStream;
+
+  /** Override the RTCPeerConnection constructor for this Device and its SIP media handler. */
+  RTCPeerConnection?: typeof RTCPeerConnection;
 
   /**
    * The name of the application, included as publisher metadata with call
@@ -214,7 +241,7 @@ export interface DeviceOptions {
 /**
  * The options that may be changed after a Device is created.
  */
-export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport' | 'sip'>;
+export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport' | 'sip' | 'enumerateDevices' | 'getUserMedia' | 'MediaStream' | 'RTCPeerConnection'>;
 
 interface ResolvedOptions {
   allowIncomingWhileBusy: boolean;
@@ -267,10 +294,10 @@ function refreshLead(given: number | undefined): number {
 }
 
 /** The options of the Device that are the transport's here. */
-const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'dscp', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs'] as const;
+const TRANSPORT_OPTIONS = ['appName', 'appVersion', 'codecPreferences', 'dscp', 'edge', 'maxAverageBitrate', 'maxCallSignalingTimeoutMs', 'reportEdgeHint'] as const;
 
 /** The transport that was given, or the built-in one. */
-function transportOf(token: string, options: DeviceOptions | undefined): Transport {
+function transportOf(token: string, options: DeviceOptions | undefined, runtime: MediaRuntime): Transport {
   if (options?.transport) {
     return options.transport;
   }
@@ -286,13 +313,9 @@ function transportOf(token: string, options: DeviceOptions | undefined): Transpo
   return new SipTransport({
     ...sip,
     domain,
+    mediaRuntime: runtime,
     ...Object.fromEntries(TRANSPORT_OPTIONS.map((name) => [name, sip[name] ?? options?.[name]])),
   });
-}
-
-/** The browser's media devices, when the page has them. */
-function mediaDevicesOf(): MediaDevices | undefined {
-  return typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
 }
 
 function supportsVideo(transport: Transport): boolean {
@@ -419,6 +442,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   private readonly log: Logger;
+  private readonly mediaRuntime: MediaRuntime;
   private readonly transport: Transport;
   private readonly options: ResolvedOptions;
   /**
@@ -481,7 +505,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
 
-    this.transport = transportOf(token, options);
+    this.mediaRuntime = new MediaRuntime(options);
+    this.transport = transportOf(token, options, this.mediaRuntime);
     if (options.fileInputStream) {
       // No microphone is opened for a call of this device: each takes a clone
       // of the stream, as it does of a microphone chosen with setInputDevice.
@@ -505,7 +530,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => this.audio?.digits() ?? true,
     );
     this.audio = this.createAudio();
-    this.meeting = new MeetingMedia(mediaDevicesOf(), supportsVideo(this.transport));
+    this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
@@ -558,6 +583,16 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   get identity(): string | null {
     return this.identityValue;
+  }
+
+  /** The actual platform-reported edge, or null when it is not known. */
+  get edge(): string | null {
+    return this.transport.edge ?? null;
+  }
+
+  /** The reported home, registered domain or current credential domain, when known. */
+  get home(): string | null {
+    return this.transport.home ?? null;
   }
 
   /**
@@ -1404,20 +1439,19 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   /** The options of later calls that are the transport's to change. */
   private forwardTransportOptions(options: UpdateDeviceOptions): void {
-    const { appName, appVersion, codecPreferences, dscp, maxAverageBitrate, maxCallSignalingTimeoutMs } = options;
+    const { appName, appVersion, codecPreferences, dscp, edge, maxAverageBitrate, maxCallSignalingTimeoutMs, reportEdgeHint } = options;
     const hasAppName = Object.prototype.hasOwnProperty.call(options, 'appName');
     const hasAppVersion = Object.prototype.hasOwnProperty.call(options, 'appVersion');
-    if (hasAppName || hasAppVersion || codecPreferences !== undefined || dscp !== undefined || maxAverageBitrate !== undefined || maxCallSignalingTimeoutMs !== undefined) {
-      this.transport.updateOptions?.({
-        ...(hasAppName ? { appName } : {}),
-        ...(hasAppVersion ? { appVersion } : {}),
-        codecPreferences, dscp, maxAverageBitrate, maxCallSignalingTimeoutMs,
-      });
+    const changes: TransportUpdateOptions = { codecPreferences, dscp, edge, maxAverageBitrate, maxCallSignalingTimeoutMs, reportEdgeHint };
+    if (hasAppName) changes.appName = appName;
+    if (hasAppVersion) changes.appVersion = appVersion;
+    if (Object.values(changes).some((value) => value !== undefined) || hasAppName || hasAppVersion) {
+      this.transport.updateOptions?.(changes);
     }
   }
 
   private createAudio(): AudioHelper | null {
-    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    const devices = this.mediaRuntime.devices;
     const { transport } = this;
     if (
       typeof devices?.enumerateDevices !== 'function' || !transport.useInput ||

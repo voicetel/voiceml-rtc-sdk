@@ -6,7 +6,7 @@ import { Device, isVoiceMLError, type Call } from '@voicetel.com/voiceml-rtc';
 
 // Set VITE_TOKEN_URL in .env (see .env.example). The token server must allow
 // the app's origin: https://localhost on Android, capacitor://localhost on iOS.
-const TOKEN_URL = import.meta.env.VITE_TOKEN_URL ?? '/api/voiceml/token';
+const TOKEN_URL = import.meta.env.VITE_TOKEN_URL ?? '/api/token';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => $<HTMLButtonElement>(id);

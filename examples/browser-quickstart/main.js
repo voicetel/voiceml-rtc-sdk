@@ -24,7 +24,7 @@ function describe(error) {
 
 // 1. Fetch a short-lived access token from your backend (see ../token-server).
 async function fetchToken(identity) {
-  const response = await fetch(`/api/voiceml/token?identity=${encodeURIComponent(identity)}`);
+  const response = await fetch(`/api/token?identity=${encodeURIComponent(identity)}`);
   if (!response.ok) throw new Error(`Token server answered ${response.status}`);
   const { token } = await response.json();
   return token;

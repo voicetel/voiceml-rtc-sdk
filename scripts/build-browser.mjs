@@ -35,8 +35,13 @@ export const BUNDLES = Object.freeze({
 /**
  * The size budget of each bundle, in bytes, minified and gzipped. A change
  * that crosses it has to say why, and raise it here.
+ *
+ * Constructor injection carries a runtime-adapted SIP.js session-description
+ * handler beside the original browser handler: ordinary calls keep upstream
+ * behavior, while custom constructors need the adapted media lifecycle. That
+ * explicit parity copy accounts for the increase to these limits.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 520_000, gzipped: 128_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 540_000, gzipped: 132_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
