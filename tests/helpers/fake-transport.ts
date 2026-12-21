@@ -21,6 +21,7 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   customParameters = new Map<string, string>();
   codec: Codec | undefined;
   callerInfo: CallerInfo | null = null;
+  outboundConnectionId: string | undefined;
 
   // What the SDK asked of this call.
   accepted = 0;
@@ -184,6 +185,8 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
 
 export class FakeTransport extends Emitter<TransportEvents> implements Transport {
   token = '';
+  edge: string | null = null;
+  home: string | null = null;
   calls: FakeTransportCall[] = [];
   registered = false;
   suspended = false;

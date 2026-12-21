@@ -27,7 +27,7 @@ npm install @voicetel.com/voiceml-rtc sip.js@0.21.2
 ```ts
 import { Device, type Call } from '@twilio/voice-sdk';
 
-const token = await fetch('/api/token').then((response) => response.text());
+const { token } = await fetch('/api/token').then((response) => response.json());
 const device = new Device(token, { logLevel: 'warn' });
 
 device.on('error', (error) => console.error(error.code, error.message));
@@ -51,7 +51,7 @@ call.on('disconnect', () => console.log('Call ended'));
 ```ts
 import { Device, type Call } from '@voicetel.com/voiceml-rtc';
 
-const token = await fetch('/api/voiceml/token').then((response) => response.text());
+const { token } = await fetch('/api/token').then((response) => response.json());
 const device = new Device(token, { logLevel: 'warn' });
 
 device.on('error', (error) => console.error(error.code, error.message));
@@ -80,12 +80,12 @@ as promise rejections at the setup boundaries.
 | Twilio Voice SDK | VoiceML RTC SDK | Migration note |
 | --- | --- | --- |
 | `Device.Options.codecPreferences` | `sip.codecPreferences` | The default remains PCMU, then Opus |
-| `Device.Options.edge`, `device.edge`, `device.home` | Account domain routing; `sip.domain` and `sip.server` for an explicit deployment | There is no drop-in edge-name or home-region equivalent |
+| `Device.Options.edge`, `device.edge`, `device.home` | The same options/accessors; edge names are opaque compatibility hints and actual platform metadata is exposed when supplied | VoiceML automatic account-domain routing always selects the working route; names do not guarantee geographic placement |
 | `TwilioError` subclasses | `VoiceMLError`, `isVoiceMLError()` and `ErrorCode` | Numeric codes and names carry over; class checks do not |
-| `Call.outboundConnectionId` | No public equivalent | Use VoiceML call metadata or your own correlation parameter |
+| `Call.outboundConnectionId` | The same public accessor | The stable client-minted temporary ID is available before the platform's final CallSid arrives |
 | `Call.AcceptOptions.rtcConfiguration` / `Device.ConnectOptions.rtcConfiguration` | The same per-call options | VoiceML merges it over its call configuration instead of treating it as the whole configuration |
 | `fileInputStream` | The same option | VoiceML applies an update to current and future calls; check the behavioral notes |
-| Constructor injection for `enumerateDevices`, `getUserMedia` or `RTCPeerConnection` | Not supported | Use the documented browser runtime or a VoiceML custom `Transport` where appropriate |
+| Constructor injection for `enumerateDevices`, `getUserMedia`, `MediaStream` or `RTCPeerConnection` | The same four constructor options | Overrides are creation-only, isolated per Device and used throughout audio, camera and SIP media setup |
 
 VoiceML reports `reconnecting` until both signalling and media return. Code
 that assumes a call is `open` as soon as signalling is back should use the
@@ -100,5 +100,5 @@ that assumes a call is `open` as soon as signalling is back should use the
 - [Push wake](../../docs/push.md)
 
 The [compatibility matrix](../../docs/twilio-compatibility.md) also lists what
-VoiceML does not replace, including Twilio edge selection, older-runtime
-support and separate Twilio platform products.
+VoiceML does not replace, including geographic Twilio edge pinning,
+older-runtime support and separate Twilio platform products.

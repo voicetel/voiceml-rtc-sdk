@@ -24,6 +24,7 @@ import { Emitter } from '../emitter.js';
 import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, isMicrophoneError, isVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import { Logger } from '../logger.js';
+import { MediaRuntime } from '../media/runtime.js';
 import { buildPushContactParams } from '../push/contact-params.js';
 import { PushContact } from '../push/push-contact.js';
 import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
@@ -52,6 +53,7 @@ import { decodeConnectToken } from '../connect-token.js';
 import type { ConnectTokenEnvelope } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
+import { RuntimeSessionDescriptionHandler } from './runtime-session-description-handler.js';
 
 type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' } });
 let cachedSipModule: Promise<SipModule> | undefined;
@@ -110,11 +112,34 @@ const NO_ANSWER_TIMEOUT_S = 660;
 const TEXT_ANSWER_TIMEOUT_MS = 15_000;
 /** Names the domain the registrar keeps a device under that registered on its account's own name. */
 const DOMAIN_HEADER = 'X-VoiceML-Domain';
+const EDGE_HEADER = 'X-VoiceML-Edge';
+const HOME_HEADER = 'X-VoiceML-Home';
+const EDGE_HINT_HEADER = 'X-VoiceML-Edge-Hint';
 
 function domainNamed(header: string | undefined): string | undefined {
   const domain = header?.trim().toLowerCase();
   return domain && /^[a-z\d-]+(\.[a-z\d-]+)+$/.test(domain) ? domain : undefined;
 }
+
+function routeNamed(header: string | undefined): string | undefined {
+  const name = header?.trim().toLowerCase();
+  return name && /^[a-z\d](?:[a-z\d.-]{0,126}[a-z\d])?$/i.test(name) ? name : undefined;
+}
+
+function sanitizedEdgeHint(value: unknown): string | undefined {
+  const entries = Array.isArray(value) ? value : [value];
+  const hint = entries
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim().replace(/[^a-z\d_-]/gi, '?').slice(0, 64))
+    .filter(Boolean)
+    .join(',')
+    .slice(0, 160);
+  return hint || undefined;
+}
+function mediaRuntimeOf(options: SipTransportOptions): MediaRuntime {
+  return options.mediaRuntime ?? new MediaRuntime();
+}
+
 /** How long a REGISTER may go unanswered before the connection is checked. */
 const REGISTER_ANSWER_MS = 10_000;
 
@@ -128,6 +153,12 @@ export interface SipTransportOptions {
    * other domain needs it.
    */
   server?: string | undefined;
+
+  /** Opaque Twilio-compatible edge hint; it never selects or constructs a route. */
+  edge?: string | string[] | undefined;
+
+  /** Send the sanitized hint for debugging on REGISTER/INVITE. Default false. */
+  reportEdgeHint?: boolean | undefined;
 
   /** SIP registrar domain for this client (e.g. `example.vml.voice.tel`). */
   domain: string;
@@ -238,6 +269,9 @@ export interface SipTransportOptions {
    * or custom WebRTC environments).
    */
   sessionDescriptionHandlerFactory?: SessionDescriptionHandlerFactory | undefined;
+
+  /** @internal Device supplies its isolated media runtime here. */
+  mediaRuntime?: MediaRuntime | undefined;
 }
 
 // Every name in the platform's zone resolves to its nearest node, whose
@@ -458,6 +492,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   private readonly server: string;
   private readonly defaultDomain: string;
+  private readonly mediaRuntime: MediaRuntime;
+  private edgeHint: unknown;
+  private reportEdgeHint: boolean;
+  private edgeValue: string | undefined;
+  private homeValue: string | undefined;
   private readonly resolveCredentials: CredentialsResolver;
   private readonly iceServers: RTCIceServer[];
   private readonly iceGatheringTimeoutMs: number;
@@ -600,6 +639,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.defaultDomain = hostName(options?.domain);
     this.server = secureServer(options.server === undefined ? defaultServer(this.defaultDomain) : options.server);
+    this.mediaRuntime = mediaRuntimeOf(options);
+    this.edgeHint = options.edge;
+    this.reportEdgeHint = options.reportEdgeHint === true;
     this.resolveCredentials = options.credentials ?? resolveTokenCredentials;
     this.iceServers = [...(options.iceServers ?? DEFAULT_ICE_SERVERS)];
     this.codecs = options.codecs;
@@ -679,6 +721,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** The identity of the credentials in use: not yet that of a token that waits for a call to end. */
   get identity(): string | undefined {
     return this.currentCredentials?.identity;
+  }
+
+  get edge(): string | null {
+    return this.edgeValue ?? null;
+  }
+
+  get home(): string | null {
+    return this.homeValue ?? this.registeredDomain ?? this.currentCredentials?.domain ?? null;
   }
 
   /** Forwards a host push payload, including an unchanged Client Call Notification. */
@@ -808,6 +858,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         0,
       );
     }
+    if (options.edge !== undefined) {
+      this.edgeHint = options.edge;
+    }
+    if (options.reportEdgeHint !== undefined) {
+      this.reportEdgeHint = options.reportEdgeHint;
+    }
   }
 
   /**
@@ -906,6 +962,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.userAgent = undefined;
     this.registerer = undefined;
     this.contact = undefined;
+    this.edgeValue = undefined;
+    this.homeValue = undefined;
+    this.registeredDomain = undefined;
     this.socketGeneration += 1;
     this.startPromise = undefined;
     // Keep the queued dialog terminations (BYE/CANCEL/refusal) so the old
@@ -1239,11 +1298,22 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  private edgeHintHeaders(): string[] {
+    const hint = this.reportEdgeHint ? sanitizedEdgeHint(this.edgeHint) : undefined;
+    return hint ? [`${EDGE_HINT_HEADER}: ${hint}`] : [];
+  }
+
+  private captureRoute(message: { getHeader(name: string): string | undefined }): void {
+    this.edgeValue = routeNamed(message.getHeader(EDGE_HEADER)) ?? this.edgeValue;
+    this.homeValue = routeNamed(message.getHeader(HOME_HEADER)) ?? this.homeValue;
+  }
+
   private mediaConfig(): SipCallMediaConfig {
     let generation = this.events.currentGeneration;
     const metadata = this.events.metadataSnapshot();
     return {
       codecModifier: this.codecModifier,
+      runtime: this.mediaRuntime,
       sdhOptions: () => this.sdhOptions(),
       pendingSelection: () => this.inputChange,
       outputDeviceIds: () => this.outputDeviceIds,
@@ -1254,6 +1324,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       discoverEvents: (url) => {
         if (generation === this.events.currentGeneration) this.events.setEndpoint(url);
       },
+      discoverRoute: (message) => this.captureRoute(message),
       postFeedback: (score, issue, direction, call) => this.events.postFeedback(score, issue, direction, call, metadata),
       dscp: () => this.dscp,
       processRemote: (stream) => this.remoteStreamProcessor?.(stream) ?? Promise.resolve(stream),
@@ -1622,6 +1693,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const extraHeaders = encodeParamHeaders(params);
+    extraHeaders.push(...this.edgeHintHeaders());
     if (call.outboundConnectionId) {
       extraHeaders.push(`X-VoiceML-Outbound-Connection-Id: ${call.outboundConnectionId}`);
     }
@@ -1955,6 +2027,37 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  private createBrowserHandler(
+    sip: SipModule,
+    session: Session,
+    options: Parameters<SessionDescriptionHandlerFactory>[1],
+  ): SessionDescriptionHandler {
+    const mediaFactory = (constraints: MediaStreamConstraints, handler: SessionDescriptionHandler) =>
+      this.acquireInitialMedia(session, constraints, handler);
+    if (!this.mediaRuntime.customConstructors) {
+      const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory(mediaFactory);
+      return supportIceRestart(browserHandler(session, options));
+    }
+
+    const given = options as {
+      iceGatheringTimeout?: number;
+      peerConnectionConfiguration?: RTCConfiguration;
+    } | undefined;
+    const logger = session.userAgent.getLogger('sip.SessionDescriptionHandler');
+    return supportIceRestart(new RuntimeSessionDescriptionHandler(
+      logger,
+      mediaFactory,
+      {
+        iceGatheringTimeout: given?.iceGatheringTimeout ?? 5000,
+        peerConnectionConfiguration: {
+          ...sip.Web.defaultPeerConnectionConfiguration(),
+          ...given?.peerConnectionConfiguration,
+        },
+      },
+      this.mediaRuntime,
+    ));
+  }
+
   private createUserAgent(sip: SipModule): void {
     const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
     this.currentCredentials = creds;
@@ -2022,12 +2125,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const makeHandler: SessionDescriptionHandlerFactory =
       this.sessionDescriptionHandlerFactory ??
-      ((session, options) => {
-        const browserHandler = sip.Web.defaultSessionDescriptionHandlerFactory((constraints, handler) =>
-          this.acquireInitialMedia(session, constraints, handler),
-        );
-        return supportIceRestart(browserHandler(session, options));
-      });
+      ((session, options) => this.createBrowserHandler(sip, session, options));
     uaOptions.sessionDescriptionHandlerFactory = (session, options) =>
       limitAverageBitrate(this.makeHandler(makeHandler, session, options), this.maxAverageBitrate);
 
@@ -2288,6 +2386,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.bridgeRegisterer = reg;
         unanswered = setTimeout(() => this.liveness.check(), REGISTER_ANSWER_MS);
         return reg.register({
+          requestOptions: { extraHeaders: this.edgeHintHeaders() },
           requestDelegate: {
             onAccept: (response) => {
               clearRegistererAuthHeaders(reg);
@@ -2297,6 +2396,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
                 return;
               }
               this.registeredDomain = domainNamed(response.message.getHeader(DOMAIN_HEADER));
+              this.captureRoute(response.message);
               const endpoint = response.message.getHeader('X-VoiceML-Endpoint-Events');
               if (endpoint && discoveryGeneration === this.events.currentGeneration) {
                 this.events.setEndpoint(endpoint);
@@ -2339,7 +2439,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.discardRegisterer(this.registerer);
     }
 
-    const reg = new sip.Registerer(ua, { expires: this.registerExpires, logConfiguration: false });
+    const reg = new sip.Registerer(ua, {
+      expires: this.registerExpires,
+      logConfiguration: false,
+      extraHeaders: this.edgeHintHeaders(),
+    });
     requireMembers('Registerer', reg, ['waiting', 'waitingChange', 'request', 'clearTimers']);
 
     // Each answer that leaves it registered, to the refreshes of sip.js too.

@@ -1,6 +1,7 @@
 // A minimal token server for the VoiceML RTC SDK examples.
 //
-//   GET /api/voiceml/token?identity=alice
+//   GET /api/token?identity=alice
+//   GET /api/voiceml/token?identity=alice (backward-compatible alias)
 //   → 200 { "identity": "alice", "token": "<JWT>", "expiresAt": "2026-…Z" }
 //
 // With TURN_KEY_ID and TURN_KEY_API_TOKEN set, the answer also carries
@@ -70,10 +71,12 @@ function send(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+const TOKEN_PATHS = new Set(['/api/token', '/api/voiceml/token']);
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
 
-  if (request.method !== 'GET' || url.pathname !== '/api/voiceml/token') {
+  if (request.method !== 'GET' || !TOKEN_PATHS.has(url.pathname)) {
     send(response, 404, { error: 'Not found' });
     return;
   }
@@ -106,5 +109,5 @@ const server = createServer(async (request, response) => {
 });
 
 server.listen(port, () => {
-  console.log(`Token server on http://localhost:${port}/api/voiceml/token?identity=alice`);
+  console.log(`Token server on http://localhost:${port}/api/token?identity=alice`);
 });

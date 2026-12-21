@@ -420,6 +420,8 @@ export interface RegistrarScript {
   messageStatus: number;
   /** The domain the registrar names on the 200, for a device it keeps under another than it registered on. */
   registeredDomain?: string | undefined;
+  /** Actual route metadata returned by the platform on REGISTER and INVITE. */
+  route?: { edge?: string; home?: string } | undefined;
   /** The answer to a text, a MESSAGE outside a call (default 202); undefined leaves it unanswered. */
   textStatus?: number | undefined;
 }
@@ -835,6 +837,14 @@ export class FakeRegistrar {
     );
   }
 
+  private routeHeaders(): string[] {
+    const { edge, home } = this.script.route ?? {};
+    return [
+      ...(edge ? [`X-VoiceML-Edge: ${edge}`] : []),
+      ...(home ? [`X-VoiceML-Home: ${home}`] : []),
+    ];
+  }
+
   private handleRegister(msg: ParsedSipMessage): void {
     const auth = headerOf(msg, 'authorization');
     if (this.script.challengeRegister && !this.authenticate(msg, auth, 'REGISTER', 401)) {
@@ -878,7 +888,7 @@ export class FakeRegistrar {
       this.bind(headerOf(msg, 'to') ?? '', contactHeader);
       const others = (this.script.otherBindings ?? []).map((binding) => `Contact: ${binding}`);
       const domain = this.script.registeredDomain ? [`X-VoiceML-Domain: ${this.script.registeredDomain}`] : [];
-      this.reply(msg, 200, 'OK', [...others, ...domain, `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
+      this.reply(msg, 200, 'OK', [...others, ...domain, ...this.routeHeaders(), `Contact: ${contactHeader}`, `Expires: ${expires}`], '', undefined, endpointEventsUrl);
     };
     if (gate) {
       void gate.then(answer);
@@ -923,7 +933,7 @@ export class FakeRegistrar {
 
     const ringCode = behavior.ringCode ?? 180;
     const ringReason = ringCode === 183 ? 'Session Progress' : 'Ringing';
-    const ringHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
+    const ringHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`, ...this.routeHeaders()];
     if (behavior.callSid) {
       ringHeaders.push(`X-Twilio-CallSid: ${behavior.callSid}`);
     }
@@ -935,7 +945,7 @@ export class FakeRegistrar {
     this.reply(msg, ringCode, ringReason, ringHeaders, behavior.ringWithSdp ? SAMPLE_ANSWER_SDP : '', toTag);
 
     if (behavior.mode === 'answer') {
-      const okHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`];
+      const okHeaders: string[] = [`Contact: <sip:edge@${this.domain};transport=ws>`, ...this.routeHeaders()];
       if (behavior.callSid) {
         okHeaders.push(`X-Twilio-CallSid: ${behavior.callSid}`);
       }

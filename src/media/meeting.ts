@@ -16,6 +16,7 @@ import type { Call } from '../call.js';
 import { PublicEmitter, detached } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError } from '../errors.js';
 import type { TransportCall } from '../transport.js';
+import type { MediaRuntime } from './runtime.js';
 
 /** Whether a meeting media control can be used on this device and browser. */
 export type MeetingMediaStatus = 'supported' | 'unsupported';
@@ -146,6 +147,7 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
 
   private readonly media: MediaDevices | undefined;
   private readonly transportVideo: boolean;
+  private readonly runtime: MediaRuntime | undefined;
   private readonly videos = new Map<Call, ActiveVideo>();
   private cameraValue: MediaDeviceInfo | null = null;
   private destroyed = false;
@@ -158,10 +160,11 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
   };
 
   /** Made by the Device, with the browser's media devices when there are any. */
-  constructor(media: MediaDevices | undefined, transportVideo = false) {
+  constructor(media: MediaDevices | undefined, transportVideo = false, runtime?: MediaRuntime) {
     super();
     this.media = media;
     this.transportVideo = transportVideo;
+    this.runtime = runtime;
     if (typeof media?.addEventListener === 'function' && this.cameraSelectionCapability().status === 'supported') {
       media.addEventListener('devicechange', this.onDeviceChange);
     }
@@ -198,7 +201,7 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
   }
 
   private videoCapability(): MeetingCapability {
-    if (typeof this.media?.getUserMedia !== 'function' || typeof RTCPeerConnection !== 'function') {
+    if (typeof this.media?.getUserMedia !== 'function' || !this.peerConnectionSupported()) {
       return unsupported(BROWSER_VIDEO_REASON);
     }
     if (!this.transportVideo) {
@@ -206,6 +209,10 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     }
 
     return supported();
+  }
+
+  private peerConnectionSupported(): boolean {
+    return this.runtime?.peerConnectionSupported ?? typeof RTCPeerConnection === 'function';
   }
 
   private screenShareCapability(): MeetingCapability {

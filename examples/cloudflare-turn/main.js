@@ -26,7 +26,7 @@ let activeCall;
 let iceServers;
 
 async function fetchSession(identity) {
-  const response = await fetch(`/api/voiceml/token?identity=${encodeURIComponent(identity)}`);
+  const response = await fetch(`/api/token?identity=${encodeURIComponent(identity)}`);
   if (!response.ok) throw new Error(`Token server answered ${response.status}`);
   return response.json();
 }
