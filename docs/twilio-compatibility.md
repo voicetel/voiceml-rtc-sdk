@@ -22,6 +22,10 @@ not remove the need to configure the VoiceML application or remote peer.
 | `Device` registration and incoming calls | Yes | Yes | `register()`, `unregister()`, `incoming`, `accept()`, `reject()` and `ignore()` carry over |
 | Outgoing calls and custom parameters | Yes | Yes | `device.connect({ params })` carries over; VoiceML has an 800 UTF-8-byte parameter cap |
 | `Device` / `Call` state and event models | Yes | Compatible core, with additions | Reconnect state semantics differ below |
+| `edge` / `roaming` routing option | Selects Twilio geographic edges and fallback candidates | Accepted as an opaque compatibility hint; VoiceML automatic account-domain routing or explicit SIP settings choose the working route | Unknown names cannot become hosts or prevent calls; no geographic pinning is implied |
+| `device.edge` / `device.home` | Twilio selected edge and home region | Actual authenticated VoiceML edge/home metadata when supplied, otherwise null or the registrar domain | Informational only; not a strict geographic-placement API |
+| `Call.outboundConnectionId` | Yes | Public stable transport value | Custom transports may omit it |
+| Browser capture/constructor overrides | `enumerateDevices`, `getUserMedia`, `MediaStream`, `RTCPeerConnection` | The same four constructor options, isolated per Device and threaded through SIP media | Overrides are creation-only and never mutate globals |
 | Mute, disconnect, DTMF and early media | Yes | Yes | `sendDigits()` remains synchronous and accepts `w` pauses |
 | In-call application messages | `Call.sendMessage()` and `messageSent` | Compatible `CallMessage` API | VoiceML also queues sends made while the call rings |
 | Local and remote media streams | Yes | Yes | VoiceML streams can contain camera video after an explicit upgrade |
@@ -92,14 +96,11 @@ exhaustive criticism of Twilio or its platform.
 
 VoiceML is not a complete drop-in replacement for every Twilio feature.
 
-- **No Twilio edge-name API.** `Device.Options.edge`, `device.edge`,
-  `device.home` and Twilio's edge-fallback controls have no direct equivalent.
-  VoiceML uses account-domain routing or explicit `sip.domain` / `sip.server`.
-- **Some constructor injection points are absent.** VoiceML does not accept
-  Twilio's `enumerateDevices`, `getUserMedia`, `MediaStream` or
-  `RTCPeerConnection` constructor overrides.
-- **`Call.outboundConnectionId` is not public.** Use call metadata or an
-  application correlation parameter instead.
+- **Edge names are compatibility hints, not geographic pinning.** Twilio `edge`
+  names, arrays and `roaming` are accepted without changing the trusted
+  VoiceML route. Use explicit `sip.domain` / `sip.server` for a specific
+  deployment. Actual `device.edge` / `device.home` metadata depends on the
+  platform response, and optional hint reporting has no routing effect.
 - **Modern runtime floor.** VoiceML ships ES2022 without polyfills and its
   build/test tooling requires Node 20.19 or later. Twilio 2.19.2 ships ES5 and
   ESM builds and declares Node 12 or later for the package. Check the actual

@@ -446,6 +446,14 @@ export class Call extends PublicEmitter<CallEvents> {
   }
 
   /**
+   * The client-minted temporary outbound connection identifier, where the
+   * transport supplies one. It remains stable as the call is recovered.
+   */
+  get outboundConnectionId(): string | undefined {
+    return this.media.outboundConnectionId;
+  }
+
+  /**
    * The parameters the platform sent with the call. For an incoming call:
    * From, CallSid, To, AccountSid. For an outgoing call: CallSid and
    * AccountSid, once the platform has the call. Who was called is what was

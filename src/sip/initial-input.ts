@@ -3,6 +3,7 @@
 // closing the call releases a result that arrives too late.
 
 import type { SessionDescriptionHandler } from 'sip.js' with { 'resolution-mode': 'import' };
+import { MediaRuntime } from '../media/runtime.js';
 
 interface MediaHandler extends SessionDescriptionHandler {
   setLocalMediaStream?(stream: MediaStream): Promise<void>;
@@ -12,6 +13,7 @@ interface InitialInputOptions {
   readonly ended: () => boolean;
   readonly constraints: () => MediaStreamConstraints | undefined;
   readonly pendingSelection: () => Promise<void>;
+  readonly runtime?: MediaRuntime | undefined;
 }
 
 function stop(stream: MediaStream): void {
@@ -25,8 +27,11 @@ export class InitialInput {
   private guarded: MediaHandler | undefined;
   private held: (() => MediaStream | undefined) | undefined;
   private readonly tickets = new WeakMap<MediaStream, number>();
+  private readonly runtime: MediaRuntime;
 
-  constructor(private readonly options: InitialInputOptions) {}
+  constructor(private readonly options: InitialInputOptions) {
+    this.runtime = options.runtime ?? new MediaRuntime();
+  }
 
   private isClosed(): boolean {
     return this.closed || this.options.ended();
@@ -71,7 +76,7 @@ export class InitialInput {
     for (;;) {
       await this.options.pendingSelection().catch(() => undefined);
       if (this.obsolete()) {
-        return new MediaStream();
+        return this.runtime.createStream();
       }
 
       const generation = this.generation;
@@ -86,7 +91,7 @@ export class InitialInput {
 
       stop(stream);
       if (this.obsolete()) {
-        return new MediaStream();
+        return this.runtime.createStream();
       }
     }
   }
@@ -94,12 +99,12 @@ export class InitialInput {
   private async open(constraints: MediaStreamConstraints, generation: number): Promise<MediaStream | undefined> {
     try {
       const held = this.held?.();
-      return held ? held.clone() : await navigator.mediaDevices.getUserMedia(constraints);
+      return held ? held.clone() : await this.runtime.getUserMedia(constraints);
     } catch (error) {
       if (generation === this.generation && !this.obsolete()) {
         throw error;
       }
-      return this.obsolete() ? new MediaStream() : undefined;
+      return this.obsolete() ? this.runtime.createStream() : undefined;
     }
   }
 

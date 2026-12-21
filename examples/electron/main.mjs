@@ -9,7 +9,7 @@ import { app, BrowserWindow, ipcMain, session } from 'electron';
 import { fileURLToPath } from 'node:url';
 
 // Where to get tokens: the token-server example by default.
-const TOKEN_URL = process.env.VOICEML_TOKEN_URL || 'http://localhost:3000/api/voiceml/token';
+const TOKEN_URL = process.env.VOICEML_TOKEN_URL || 'http://localhost:3000/api/token';
 
 ipcMain.handle('voiceml:token', async (_event, identity) => {
   const url = new URL(TOKEN_URL);

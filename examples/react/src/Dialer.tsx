@@ -8,7 +8,7 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
 
 async function fetchToken(identity: string): Promise<string> {
   // The token server example; see ../token-server.
-  const response = await fetch(`/api/voiceml/token?identity=${encodeURIComponent(identity)}`);
+  const response = await fetch(`/api/token?identity=${encodeURIComponent(identity)}`);
   if (!response.ok) throw new Error(`Token server answered ${response.status}`);
   const { token } = (await response.json()) as { token: string };
   return token;

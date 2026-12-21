@@ -7,7 +7,7 @@ By default the call audio goes over UDP, straight to VoiceML's media servers. On
 ## How it fits together
 
 ```
-browser ──GET /api/voiceml/token──▶ your server ──POST generate-ice-servers──▶ Cloudflare
+browser ──GET /api/token──▶ your server ──POST generate-ice-servers──▶ Cloudflare
         ◀── { token, iceServers } ──             ◀── 201 { iceServers: [...] } ──
 browser: new Device(token, { sip: { iceServers } })
 ```
@@ -49,7 +49,7 @@ browser: new Device(token, { sip: { iceServers } })
 ## Use them in the SDK
 
 ```js
-const { token, iceServers } = await fetch('/api/voiceml/token').then((r) => r.json());
+const { token, iceServers } = await fetch('/api/token').then((r) => r.json());
 
 // Every call's ICE servers. sip.iceServers is fixed when the Device is created.
 const device = new Device(token, { sip: { iceServers } });
@@ -59,7 +59,7 @@ const device = new Device(token, { sip: { iceServers } });
 
 ```js
 device.on('tokenWillExpire', async () => {
-  const fresh = await fetch('/api/voiceml/token').then((r) => r.json());
+  const fresh = await fetch('/api/token').then((r) => r.json());
   device.updateToken(fresh.token);
   iceServers = fresh.iceServers;
 });
