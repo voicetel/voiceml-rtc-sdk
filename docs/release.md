@@ -93,11 +93,11 @@ settings live on the package, so set it up after the first publish:
 
 On a claim branch, open a pull request that:
 
-- sets the release version in every place that carries it, which
-  `tests/docs.test.ts` requires to agree: `package.json` and
-  `package-lock.json` (both its `version` and `packages[""].version`;
-  `npm version <version> --no-git-tag-version` sets the three), `src/version.ts`,
-  and the version badge of `README.md`,
+- sets the release version in `package.json` and `package-lock.json` (both
+  its `version` and `packages[""].version`;
+  `npm version <version> --no-git-tag-version` sets the three), and in `src/version.ts`,
+- updates the version badge and CDN script-tag URL in `README.md`, and both
+  CDN URLs in `docs/browser-bundle.md` (`tests/browser-bundle.test.ts` enforces all of them),
 - updates the pinned CDN package version in `examples/cdn-script-tag/index.html`
   (the Examples workflow enforces that it matches `package.json`),
 - renames the `[Unreleased]` entry of `CHANGELOG.md` to the version and date
