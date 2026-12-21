@@ -20,6 +20,7 @@ import type { CallControlResult, DeviceCallCapabilities } from './multicall.js';
 import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
 import { MeetingMedia } from './media/meeting.js';
+import { Messages } from './messaging/messages.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
@@ -435,6 +436,14 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   readonly meeting: MeetingMedia;
 
+  /**
+   * Text messages to and from this device's address, outside any call: SMS
+   * and messages between extensions. A VoiceML extension. Texts are refused,
+   * and the platform keeps them, until `device.messages.setHandler()` is
+   * given something to take them with. See [docs/messaging.md](docs/messaging.md).
+   */
+  readonly messages: Messages;
+
   private readonly sounds: Sounds;
   private readonly callsList = new Set<Call>();
   /** The incoming calls that were neither connected nor ended yet. */
@@ -497,6 +506,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     );
     this.audio = this.createAudio();
     this.meeting = new MeetingMedia(mediaDevicesOf(), supportsVideo(this.transport));
+    this.messages = new Messages(this.transport, this.log);
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
@@ -1254,6 +1264,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => {
         this.audio?.destroy();
         this.meeting.destroy();
+        this.messages.destroy();
         this.transport.destroy({ pageClosing });
       },
       () => this.setState('destroyed'),
