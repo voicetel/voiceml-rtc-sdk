@@ -144,6 +144,7 @@ function makeDevice(overrides: Pick<DeviceOptions, 'enumerateDevices' | 'getUser
 }
 
 beforeEach(() => {
+  TestPeerConnection.instances.length = 0;
   vi.stubGlobal('MediaStream', ForbiddenStream);
   vi.stubGlobal('RTCPeerConnection', ForbiddenPeerConnection);
   vi.stubGlobal('navigator', {
