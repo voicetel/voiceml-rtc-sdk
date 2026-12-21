@@ -48,7 +48,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ### 🎧 Audio, Preflight and Push
 - **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](docs/headsets.md).
-- **`device.meeting`** — capability-detected meeting media: browser-side camera selection with complete probe-track cleanup, and explicit `supported` / `unsupported` reports with reasons for camera video, screen sharing and meeting handoff. The call transport negotiates audio only, so video, screen sharing and meeting handoff report `unsupported` and never prompt or emulate media; audio calls continue unchanged. See [docs/meeting-media.md](docs/meeting-media.md).
+- **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](docs/meeting-media.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
 
@@ -256,7 +256,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `connectAdditional()`, `answerWaiting()`, `swapCall()`, `handoffMedia()`, `consult()`, `cancelConsult()`, `completeConsultTransfer()`, `startThreeWay()`, `handoffCall()` | method | Additive multi-call controls: second calls, waiting calls, swap, consultation, media handoff and device handoff; capability-detected, reporting `unsupported` with a reason instead of emulating. See [docs/multi-call.md](docs/multi-call.md) |
 | `activeCalls`, `heldCalls`, `waitingCalls` | accessor | Snapshots of calls being set up or active, calls on hold, and pending incoming calls |
 | `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
-| `meeting` | accessor | Meeting media capability report and browser-side camera selection. Video, screen sharing and meeting handoff report `unsupported` with a reason because calls are audio-only; camera selection stops every probe track before resolving. See [docs/meeting-media.md](docs/meeting-media.md) |
+| `meeting` | accessor | Camera selection and opt-in camera video on an open call, with explicit capability results and complete track cleanup. Calls start audio-only; screen sharing and meeting handoff remain unsupported. See [docs/meeting-media.md](docs/meeting-media.md) |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
 
 ### `Call`
@@ -323,9 +323,9 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | `capabilities()` | method | Fresh report of `cameraSelection`, `video`, `screenShare` and `meetingHandoff`, each `supported` or `unsupported` with a reason |
 | `availableCameras` / `camera` | accessor | Browser video inputs by device ID, and the chosen camera or `null` |
 | `refreshCameras()` / `selectCamera(id)` / `unsetCamera()` | method | Read the camera list, verify and choose a camera (stopping every probe track before resolving), or clear the choice |
-| `startVideo(call)` / `stopVideo(call)` | method | Camera video control; reports `unsupported` and acquires nothing on the audio-only transport |
-| `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports `unsupported` and never calls `getDisplayMedia` on the audio-only transport |
-| `getVideoTracks(call)` / `getScreenShareTracks(call)` | method | Video or screen-share tracks the device has on the call; empty while the transport is audio-only |
+| `startVideo(call)` / `stopVideo(call)` | method | Add the selected/default camera to an open call with a re-INVITE, or remove SDK-owned video and stop its tracks. Start is idempotent; stop also accepts no call to stop all video owned by this device |
+| `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports `unsupported` and never calls `getDisplayMedia` |
+| `getVideoTracks(call)` / `getScreenShareTracks(call)` | method | Local camera video tracks on the call, or an empty screen-share list while screen sharing is unsupported |
 | `handoff(call)` | method | Meeting handoff; reports `unsupported` because the SDK has no meeting service interface |
 | `deviceChange` | event | The camera list changed, with a selected camera that was taken out |
 
