@@ -38,9 +38,15 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   acceptError: unknown;
   sendError: unknown;
   feedbackError: unknown;
+  videoError: unknown;
 
-  // What the call captures, when a test supplies one.
+  // Camera tracks the meeting controls handed to this call.
+  readonly videoStarts: MediaStreamTrack[] = [];
+  readonly videoStops: MediaStreamTrack[] = [];
+
+  // What the call captures or receives, when a test supplies it.
   localStream: MediaStream | undefined;
+  remoteStream: MediaStream | undefined;
 
   constructor(parameters: Record<string, string> = {}, custom: Record<string, string> = {}) {
     super();
@@ -119,7 +125,23 @@ export class FakeTransportCall extends Emitter<TransportCallEvents> implements T
   }
 
   getRemoteStream(): MediaStream | undefined {
-    return undefined;
+    return this.remoteStream;
+  }
+
+  async startVideo(track: MediaStreamTrack): Promise<void> {
+    this.videoStarts.push(track);
+    if (this.videoError !== undefined) {
+      throw this.videoError;
+    }
+    this.localStream?.addTrack(track);
+  }
+
+  async stopVideo(track: MediaStreamTrack): Promise<void> {
+    this.videoStops.push(track);
+    if (this.videoError !== undefined) {
+      throw this.videoError;
+    }
+    this.localStream?.removeTrack(track);
   }
 
   // --- what the far side did ---

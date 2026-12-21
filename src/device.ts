@@ -294,6 +294,10 @@ function mediaDevicesOf(): MediaDevices | undefined {
   return typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
 }
 
+function supportsVideo(transport: Transport): boolean {
+  return transport.capabilities?.video === true;
+}
+
 // Has the calls of a transport played on these speakers.
 async function playOn(transport: Transport, deviceIds: readonly string[]): Promise<void> {
   if (transport.useOutputs) {
@@ -423,10 +427,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
   readonly audio: AudioHelper | null;
 
   /**
-   * Meeting media capabilities and browser-side camera selection. Video,
-   * screen sharing and meeting handoff report `unsupported` with a reason
-   * because the call transport negotiates audio only; camera selection is
-   * available where the browser exposes media devices. See
+   * Meeting media capabilities, camera selection and opt-in camera video.
+   * Calls start audio-only; a supported SIP transport adds video with a
+   * re-INVITE when the application calls `device.meeting.startVideo(call)`.
+   * Screen sharing and meeting handoff remain unsupported. See
    * [docs/meeting-media.md](docs/meeting-media.md).
    */
   readonly meeting: MeetingMedia;
@@ -492,7 +496,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => this.audio?.digits() ?? true,
     );
     this.audio = this.createAudio();
-    this.meeting = new MeetingMedia(mediaDevicesOf());
+    this.meeting = new MeetingMedia(mediaDevicesOf(), supportsVideo(this.transport));
     this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());

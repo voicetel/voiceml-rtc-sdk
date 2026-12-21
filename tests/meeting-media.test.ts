@@ -31,6 +31,17 @@ class Stream {
   getAudioTracks(): Track[] {
     return this.tracks.filter(({ kind }) => kind === 'audio');
   }
+  addTrack(track: Track): void {
+    if (!this.tracks.includes(track)) {
+      this.tracks.push(track);
+    }
+  }
+  removeTrack(track: Track): void {
+    const index = this.tracks.indexOf(track);
+    if (index >= 0) {
+      this.tracks.splice(index, 1);
+    }
+  }
   clone(): Stream {
     return new Stream(this.tracks.map(({ kind, source }) => new Track(kind, `${source}-clone`)));
   }
@@ -131,8 +142,8 @@ async function flush(): Promise<void> {
 const cameras: MeetingMedia[] = [];
 const devices: Device[] = [];
 
-function meetingFor(media: MediaDevices | undefined): MeetingMedia {
-  const meeting = new MeetingMedia(media);
+function meetingFor(media: MediaDevices | undefined, transportVideo = false): MeetingMedia {
+  const meeting = new MeetingMedia(media, transportVideo);
   cameras.push(meeting);
   return meeting;
 }
@@ -144,6 +155,10 @@ function deviceWith(transport: FakeTransport, media: MediaDevices | undefined): 
   const device = new Device(TOKEN, { transport });
   devices.push(device);
   return device;
+}
+
+function videoTransport(): FakeTransport {
+  return Object.assign(new FakeTransport(), { capabilities: { video: true } });
 }
 
 beforeEach(() => {
@@ -181,11 +196,11 @@ describe('capability report', () => {
     expect(report.cameraSelection).toEqual({ status: 'supported' });
     expect(report.video).toEqual({
       status: 'unsupported',
-      reason: expect.stringContaining('audio only'),
+      reason: expect.stringContaining('does not support camera video'),
     });
     expect(report.screenShare).toEqual({
       status: 'unsupported',
-      reason: expect.stringContaining('audio only'),
+      reason: expect.stringContaining('not supported'),
     });
     expect(report.meetingHandoff).toEqual({
       status: 'unsupported',
@@ -193,6 +208,13 @@ describe('capability report', () => {
     });
     expect([...meeting.availableCameras.keys()]).toEqual(['cam-1', 'cam-2']);
     expect(meeting.camera).toBeNull();
+  });
+
+  it('reports camera video supported when both browser capture and the transport allow it', () => {
+    const rig = cameraRig();
+    const meeting = meetingFor(rig.media, true);
+
+    expect(meeting.capabilities().video).toEqual({ status: 'supported' });
   });
 
   it('names the browser reason for screen share when getDisplayMedia is absent', () => {
@@ -434,6 +456,174 @@ describe('camera selection', () => {
   });
 });
 
+describe('camera video', () => {
+  async function openVideoCall(rig: CameraRig) {
+    const transport = videoTransport();
+    const device = deviceWith(transport, rig.media);
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    const media = transport.calls[0];
+    media.answer();
+    const audio = new Track('audio', 'mic');
+    media.localStream = streamOf(audio);
+    return { transport, device, call, media, audio };
+  }
+
+  it('starts the selected camera with a video-only capture, preserves audio, and stops idempotently', async () => {
+    const rig = cameraRig();
+    const { device, call, media, audio } = await openVideoCall(rig);
+    await flush();
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(new Track('video', 'probe')));
+    await device.meeting.selectCamera('cam-2');
+    const camera = new Track('video', 'camera');
+    const unexpectedMic = new Track('audio', 'camera-mic');
+    const extraCamera = new Track('video', 'extra-camera');
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(camera, unexpectedMic, extraCamera));
+
+    const started = await device.meeting.startVideo(call);
+
+    expect(started).toEqual({ status: 'supported' });
+    expect(rig.getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: false,
+      video: { deviceId: { exact: 'cam-2' } },
+    });
+    expect(media.videoStarts).toEqual([camera]);
+    expect(device.meeting.getVideoTracks(call)).toEqual([camera]);
+    expect(unexpectedMic.stopped).toBe(true);
+    expect(extraCamera.stopped).toBe(true);
+    expect(camera.stopped).toBe(false);
+    expect(audio.stopped).toBe(false);
+
+    // Already-active video does not acquire or renegotiate again.
+    await expect(device.meeting.startVideo(call)).resolves.toEqual({ status: 'supported' });
+    expect(rig.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(media.videoStarts).toHaveLength(1);
+
+    await device.meeting.stopVideo(call);
+    await device.meeting.stopVideo(call);
+    expect(media.videoStops).toEqual([camera]);
+    expect(camera.stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
+    expect(call.status()).toBe('open');
+    expect(audio.enabled).toBe(true);
+    expect(audio.stopped).toBe(false);
+  });
+
+  it('uses the default camera when none was selected and can start again after stopping', async () => {
+    const rig = cameraRig();
+    const { device, call, media } = await openVideoCall(rig);
+    const first = new Track('video', 'first');
+    const second = new Track('video', 'second');
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(first)).mockResolvedValueOnce(streamOf(second));
+
+    await expect(device.meeting.startVideo(call)).resolves.toEqual({ status: 'supported' });
+    expect(rig.getUserMedia).toHaveBeenCalledWith({ audio: false, video: true });
+    await device.meeting.stopVideo(call);
+    await expect(device.meeting.startVideo(call)).resolves.toEqual({ status: 'supported' });
+
+    expect(media.videoStarts).toEqual([first, second]);
+    expect(first.stopped).toBe(true);
+    expect(second.stopped).toBe(false);
+  });
+
+  it('maps camera permission denial without touching the call or its audio', async () => {
+    const rig = cameraRig();
+    const { device, call, media, audio } = await openVideoCall(rig);
+    const failure = new DOMException('Permission denied', 'NotAllowedError');
+    rig.getUserMedia.mockRejectedValueOnce(failure);
+
+    const result = await device.meeting.startVideo(call);
+
+    expect(result).toEqual({
+      status: 'denied',
+      reason: expect.stringContaining('Camera permission was denied'),
+      originalError: failure,
+    });
+    expect(media.videoStarts).toEqual([]);
+    expect(call.status()).toBe('open');
+    expect(audio.enabled).toBe(true);
+    expect(audio.stopped).toBe(false);
+  });
+
+  it('rolls back and stops the camera when the transport refuses the video change', async () => {
+    const rig = cameraRig();
+    const { device, call, media, audio } = await openVideoCall(rig);
+    const camera = new Track('video', 'camera');
+    const failure = new Error('re-INVITE rejected');
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(camera));
+    media.videoError = failure;
+
+    const result = await device.meeting.startVideo(call);
+
+    expect(result).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('audio call is unchanged'),
+      originalError: failure,
+    });
+    expect(camera.stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
+    expect(call.status()).toBe('open');
+    expect(audio.stopped).toBe(false);
+
+    // A later stop has nothing left to change after the rollback.
+    await device.meeting.stopVideo(call);
+    expect(media.videoStops).toEqual([]);
+  });
+
+  it('does not prompt for a call that is not open', async () => {
+    const rig = cameraRig();
+    const { device, call, media } = await openVideoCall(rig);
+    media.hangUp();
+    expect(call.status()).toBe('closed');
+
+    const result = await device.meeting.startVideo(call);
+
+    expect(result).toEqual({ status: 'failed', reason: expect.stringContaining('open call') });
+    expect(rig.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('stops a capture that arrives after the call ends', async () => {
+    const rig = cameraRig();
+    const { device, call, media, audio } = await openVideoCall(rig);
+    const pending = deferred<MediaStream>();
+    rig.getUserMedia.mockReturnValueOnce(pending.promise);
+    const starting = device.meeting.startVideo(call);
+    await flush();
+
+    media.hangUp();
+    const late = new Track('video', 'late');
+    pending.resolve(streamOf(late));
+
+    await expect(starting).resolves.toMatchObject({ status: 'failed', reason: expect.stringContaining('open call') });
+    expect(late.stopped).toBe(true);
+    expect(media.videoStarts).toEqual([]);
+    expect(audio.stopped).toBe(false);
+  });
+
+  it('stops active and late camera tracks when the device is destroyed', async () => {
+    const rig = cameraRig();
+    const first = await openVideoCall(rig);
+    const active = new Track('video', 'active');
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(active));
+    await first.device.meeting.startVideo(first.call);
+
+    first.device.destroy();
+    expect(active.stopped).toBe(true);
+
+    const rig2 = cameraRig();
+    const second = await openVideoCall(rig2);
+    const pending = deferred<MediaStream>();
+    rig2.getUserMedia.mockReturnValueOnce(pending.promise);
+    const starting = second.device.meeting.startVideo(second.call);
+    await flush();
+    second.device.destroy();
+    const late = new Track('video', 'late');
+    pending.resolve(streamOf(late));
+
+    await expect(starting).rejects.toThrow(InvalidStateError);
+    expect(late.stopped).toBe(true);
+  });
+});
+
 describe('video, screen share and meeting handoff', () => {
   it('report unsupported, never prompt, and leave an audio call open through a reconnect', async () => {
     const rig = cameraRig();
@@ -460,6 +650,7 @@ describe('video, screen share and meeting handoff', () => {
     expect(video.status).toBe('unsupported');
     expect(share.status).toBe('unsupported');
     expect(handoff.status).toBe('unsupported');
+    expect(rig.getUserMedia).not.toHaveBeenCalled();
     expect(rig.getDisplayMedia).not.toHaveBeenCalled();
     expect(call.status()).toBe('open');
     expect(audio.enabled).toBe(true);
@@ -490,6 +681,11 @@ describe('video, screen share and meeting handoff', () => {
     expect(device.meeting.getVideoTracks(call)).toContain(video);
     expect(device.meeting.getVideoTracks(call)).not.toContain(audio);
     expect(device.meeting.getScreenShareTracks(call)).toEqual([]);
+
+    const remoteVideo = new Track('video', 'remote-camera');
+    media.remoteStream = streamOf(new Track('audio', 'remote-mic'), remoteVideo);
+    expect(call.getRemoteStream()?.getVideoTracks()).toEqual([remoteVideo]);
+    expect(call.getRemoteStream()?.getAudioTracks()).toHaveLength(1);
   });
 
   it('keeps the call audio when camera permission is denied', async () => {

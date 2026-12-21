@@ -188,7 +188,7 @@ class SimpleSipEmitter<T> implements SipEmitter<T> {
 }
 
 export interface FakeMediaTrack {
-  kind: 'audio';
+  kind: 'audio' | 'video';
   enabled: boolean;
 }
 

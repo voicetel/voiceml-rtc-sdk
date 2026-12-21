@@ -205,7 +205,7 @@ const {
 | Capability | What it detects | When it is unsupported |
 | --- | --- | --- |
 | `getUserMedia` | `MediaDevices.getUserMedia` | The browser or WebView has no microphone capture |
-| `getDisplayMedia` | `MediaDevices.getDisplayMedia` | Reported for diagnostics only; calls are audio-only and never request display capture |
+| `getDisplayMedia` | `MediaDevices.getDisplayMedia` | Reported for diagnostics only; in-call screen sharing is unsupported and never requests display capture |
 | `enumerateDevices` | `MediaDevices.enumerateDevices` | The browser cannot list devices |
 | `deviceChange` | `MediaDevices.addEventListener` | The browser gives no plug/unplug event |
 | `outputSelection` | `HTMLMediaElement.setSinkId` on the runtime | Choosing speakers is unsupported; calls play on the default output |
