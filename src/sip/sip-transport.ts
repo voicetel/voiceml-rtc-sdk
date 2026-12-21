@@ -47,8 +47,8 @@ import { supportIceRestart } from './ice-restart.js';
 import { Liveness } from './liveness.js';
 import { PlaybackError } from './playback.js';
 import { EndpointEvents } from '../endpoint-events.js';
-import { decodeToken } from '../token.js';
-import { SipTransportCall, encodeParamHeaders, RECONNECT_HEADER } from './sip-call.js';
+import { decodeToken, directIdentity } from '../token.js';
+import { SipTransportCall, DIRECT_HEADER, encodeParamHeaders, RECONNECT_HEADER } from './sip-call.js';
 import { decodeConnectToken } from '../connect-token.js';
 import type { ConnectTokenEnvelope } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
@@ -373,6 +373,27 @@ function makeTargetUri(
     }
   }
   return uri;
+}
+
+/** Who an INVITE is addressed to. A direct call is routed by that address, which names the client alone. */
+function targetOf(call: SipTransportCall, params: Record<string, string>): { target: string; direct: boolean } {
+  const client = call.direct ? directIdentity(params.To) : undefined;
+  return { target: client ?? (params.To || DEFAULT_OUTGOING_TARGET), direct: client !== undefined };
+}
+
+/** The headers an INVITE carries about the call itself. */
+function callHeaders(call: SipTransportCall, direct: boolean): string[] {
+  const headers: string[] = [];
+  if (call.outboundConnectionId) {
+    headers.push(`X-VoiceML-Outbound-Connection-Id: ${call.outboundConnectionId}`);
+  }
+  if (direct) {
+    headers.push(`${DIRECT_HEADER}: true`);
+  }
+  if (call.reconnect) {
+    headers.push(`${RECONNECT_HEADER}: ${call.reconnect}`);
+  }
+  return headers;
 }
 
 /** The least wait before a kept registration is refreshed, however little time it has left. */
@@ -1686,28 +1707,21 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport is no longer available.');
     }
 
-    const targetName = params.To && params.To.length > 0 ? params.To : DEFAULT_OUTGOING_TARGET;
-    const targetUri = makeTargetUri(this.sip, targetName, this.currentCredentials.domain);
+    const { target, direct } = targetOf(call, params);
+    const targetUri = makeTargetUri(this.sip, target, this.currentCredentials.domain);
     if (!targetUri) {
-      throw voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${targetName}`);
+      throw voiceMLError(ErrorCode.MalformedRequest, `Invalid call target: ${target}`);
     }
 
-    const extraHeaders = encodeParamHeaders(params);
-    extraHeaders.push(...this.edgeHintHeaders());
-    if (call.outboundConnectionId) {
-      extraHeaders.push(`X-VoiceML-Outbound-Connection-Id: ${call.outboundConnectionId}`);
-    }
-    if (call.reconnect) {
-      extraHeaders.push(`${RECONNECT_HEADER}: ${call.reconnect}`);
-    }
+    const extraHeaders = [...encodeParamHeaders(params), ...this.edgeHintHeaders(), ...callHeaders(call, direct)];
     const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
       extraHeaders,
       sessionDescriptionHandlerModifiers: [this.codecModifier],
       sessionDescriptionHandlerOptions: call.captureOptions(),
       // Plays what comes with a 183: the ringback, or an announcement.
       // sip.js needs an INVITE that does not fork, and the edge sends this
-      // one to a single server.
-      earlyMedia: true,
+      // one to a single server; a direct call rings every device of the client.
+      earlyMedia: !direct,
     });
 
     logCall(this.log, call, inviter, 'outgoing');
