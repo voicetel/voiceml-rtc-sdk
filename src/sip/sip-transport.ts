@@ -1993,6 +1993,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         onInvite: (invitation: Invitation) => {
           this.onIncomingInvite(ua, invitation);
         },
+        onMessage: (message) => {
+          // A text message for the extension, outside any call. This SDK does
+          // not carry those, and without this sip.js answers 200, which says
+          // it was delivered. A refusal leaves it to the other devices.
+          this.log.debug('Refused a text message outside a call: not supported');
+          void message.reject({ statusCode: 480 }).catch(() => undefined);
+        },
       },
     };
 
