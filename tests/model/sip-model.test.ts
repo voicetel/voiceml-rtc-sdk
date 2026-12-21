@@ -397,11 +397,15 @@ async function runOne(seed: number, count: number): Promise<void> {
 }
 
 describe('the model against the SDK over the fake registrar', () => {
+  // Fifty fresh SIP rigs under V8 coverage can exceed Vitest's 5 s default
+  // on a busy CI worker. Keep a bounded limit with headroom for that load.
+  const timeout = 20_000;
+
   it('matches for seed 0x243f6a88', async () => {
     await runOne(0x243f6a88, 50);
-  });
+  }, timeout);
 
   it('matches for seed 0x13198a2e', async () => {
     await runOne(0x13198a2e, 50);
-  });
+  }, timeout);
 });

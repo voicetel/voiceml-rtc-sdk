@@ -98,6 +98,8 @@ On a claim branch, open a pull request that:
   `package-lock.json` (both its `version` and `packages[""].version`;
   `npm version <version> --no-git-tag-version` sets the three), `src/version.ts`,
   and the version badge of `README.md`,
+- updates the pinned CDN package version in `examples/cdn-script-tag/index.html`
+  (the Examples workflow enforces that it matches `package.json`),
 - renames the `[Unreleased]` entry of `CHANGELOG.md` to the version and date
   (its body becomes the release notes),
 - changes nothing else.
