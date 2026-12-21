@@ -49,6 +49,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 ### 🎧 Audio, Preflight and Push
 - **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](docs/headsets.md).
 - **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](docs/meeting-media.md).
+- **`device.messages`** — text messages at the device's own address: SMS that reach its extension, and messages between extensions, with delivered and read receipts. A text counts as taken only once your handler has finished with it. See [docs/messaging.md](docs/messaging.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
 
@@ -257,6 +258,7 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | `activeCalls`, `heldCalls`, `waitingCalls` | accessor | Snapshots of calls being set up or active, calls on hold, and pending incoming calls |
 | `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
 | `meeting` | accessor | Camera selection and opt-in camera video on an open call, with explicit capability results and complete track cleanup. Calls start audio-only; screen sharing and meeting handoff remain unsupported. See [docs/meeting-media.md](docs/meeting-media.md) |
+| `messages` | accessor | Text messages: `setHandler()`, `send()`, `markRead()` and the `receipt` event. Without a handler texts are refused, so the platform keeps them. See [docs/messaging.md](docs/messaging.md) |
 | `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
 
 ### `Call`
@@ -602,6 +604,7 @@ npm run demo
 - **Headsets and audio diagnostics:** [docs/headsets.md](docs/headsets.md)
 - **Multi-call controls and media handoff:** [docs/multi-call.md](docs/multi-call.md)
 - **Meeting media, camera selection and supported browsers:** [docs/meeting-media.md](docs/meeting-media.md)
+- **Text messages and receipts:** [docs/messaging.md](docs/messaging.md)
 - **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
 - **Push wake:** [docs/push.md](docs/push.md)
 - **Runtime support:** [docs/runtime-support.md](docs/runtime-support.md)

@@ -2,6 +2,16 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Text messages: `device.messages`.** Receives and sends the texts of the device's own address: SMS that reach its extension, and messages between extensions. `setHandler()` takes each text, and the platform is told it was taken only once the handler has finished; one that fails, or takes longer than 4 seconds, stays with the platform and is delivered again later. `send()` resolves when the platform took a text, which is sent, not delivered: `delivered`, `read` and `failed` come from the recipient by the `receipt` event. `markRead()` tells the sender that a text was read. Without a handler texts are refused, as in 0.5.0. A custom transport opts in with `Transport.texting`. See [docs/messaging.md](docs/messaging.md).
+
+### Fixed
+
+- The 0.5.0 note on text messages said the sender of a discarded text was told it had been delivered. It was told the text had been sent; delivery is only ever told by a receipt.
+
 ## [0.5.0] - 2026-12-21
 
 ### Fixed
