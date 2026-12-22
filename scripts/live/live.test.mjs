@@ -13,13 +13,13 @@ import { CALL_FLOW, NAME, ensureApplication, ensureKey, publishCallFlow, restCli
 import { scenarios, token } from './run.mjs';
 
 const settings = {
-  VOICEML_ACCOUNT_SID: 'AC' + '1'.repeat(32), VOICEML_KEY_SID: 'SK' + '2'.repeat(32), VOICEML_KEY_SECRET: 'secret',
+  VOICEML_ACCOUNT_SID: 'AC' + '1'.repeat(32), VOICEML_KEY_SID: 'SK' + '2'.repeat(32), VOICEML_KEY_SECRET: crypto.randomBytes(16).toString('hex'),
   VOICEML_APPLICATION_SID: 'AP' + '3'.repeat(32),
 };
 
 test('a token is signed with the key and grants one identity', () => {
   const [header, claims, signature] = token(settings, 'live-a', 1000).split('.');
-  const expected = crypto.createHmac('sha256', 'secret').update(`${header}.${claims}`).digest('base64url');
+  const expected = crypto.createHmac('sha256', settings.VOICEML_KEY_SECRET).update(`${header}.${claims}`).digest('base64url');
   assert.equal(signature, expected);
   assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url')), { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' });
   const body = JSON.parse(Buffer.from(claims, 'base64url'));
