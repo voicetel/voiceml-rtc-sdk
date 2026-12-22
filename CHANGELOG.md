@@ -4,6 +4,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **`cancel` says when another device answered.** A call to an identity that is registered on several devices rings them all, and the ones that did not answer have it taken back. The `cancel` event now carries `{ answeredElsewhere }`: `true` when the platform's CANCEL names the reason `SIP;cause=200` ("Call completed elsewhere"), `false` when the caller gave up. An application can keep a call somebody took out of its missed calls. A listener that takes no argument works as before. The type is exported as `CallCancel`.
+
 ### Fixed
 
 - **A page that is reloaded no longer leaves its registration behind.** Each start of a device registered under a Contact that sip.js made up, so a reload added a second binding at the registrar, and the first, whose connection was gone, was rung for every call until it expired, up to ten minutes later. A browser tab now keeps its Contact address in its session storage and registers under it again after a reload, which refreshes its one binding. The address is held with a Web Lock while it is in use, so a tab that is duplicated, or opened from another, finds it held and makes its own: two tabs never share one. A page in the back/forward cache holds no lock, and takes its address again when it is shown. Where the runtime has no session storage or no Web Locks, the Contact is made up at each start as before. A device with a push registration is unchanged: its Contact already followed from its push token.

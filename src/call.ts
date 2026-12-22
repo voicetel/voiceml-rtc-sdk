@@ -29,6 +29,12 @@ export interface CallSounds {
   digits(digits: string): void;
 }
 
+/** Why an incoming call that was not answered here was taken back. */
+export interface CallCancel {
+  /** Another device of the same identity answered the call. */
+  answeredElsewhere: boolean;
+}
+
 /**
  * The events a Call raises.
  */
@@ -37,8 +43,13 @@ export interface CallEvents {
   accept: (call: Call) => void;
   /** The element playing the remote audio was created. */
   audio: (audio: HTMLAudioElement) => void;
-  /** The caller gave up on an incoming call this device had not answered. */
-  cancel: () => void;
+  /**
+   * An incoming call this device had not answered was taken back. The
+   * caller gave up, or another device of the same identity answered it:
+   * `answeredElsewhere` tells the two apart, so that a call somebody took
+   * is not counted as missed.
+   */
+  cancel: (cancel: CallCancel) => void;
   /** The media of the call is disconnected. */
   disconnect: (call: Call) => void;
   /** The call failed, in a way that may or may not end it. */
@@ -577,7 +588,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     if (end.cause === 'cancel') {
       this.close();
-      this.emit('cancel');
+      this.emit('cancel', { answeredElsewhere: end.answeredElsewhere === true });
 
       return;
     }

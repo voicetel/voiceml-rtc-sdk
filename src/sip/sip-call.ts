@@ -428,6 +428,19 @@ function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   return undefined;
 }
 
+/**
+ * Whether a CANCEL says that another device answered the call: a Reason of
+ * the SIP protocol with cause 200 (RFC 3326), which a proxy that forked the
+ * call sends to the branches that lost, as `SIP;cause=200;text="Call
+ * completed elsewhere"`. Spaces around the separators are accepted, and a
+ * header may list several reasons.
+ */
+function completedElsewhere(cancel: { request: { getHeaders(name: string): string[] } }): boolean {
+  const reasons = cancel.request.getHeaders('reason');
+
+  return reasons.some((value) => value.split(',').some((reason) => /^\s*SIP\s*;(?:.*;)?\s*cause\s*=\s*200\s*(?:;|$)/i.test(reason)));
+}
+
 function pause(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -2239,11 +2252,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
 
     session.delegate = {
-      onCancel: () => {
+      onCancel: (cancel) => {
         if (this.locallyEnded || this.ignored) {
           return;
         }
-        this.pendingEnd = { cause: 'cancel' };
+        this.pendingEnd = { cause: 'cancel', answeredElsewhere: completedElsewhere(cancel) };
         this.emitClosed(this.pendingEnd);
       },
       onBye: (bye) => {

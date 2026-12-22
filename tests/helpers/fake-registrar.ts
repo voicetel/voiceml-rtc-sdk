@@ -610,9 +610,10 @@ export class FakeRegistrar {
   }
 
   /**
-   * Cancels the most recent pending incoming INVITE.
+   * Cancels the most recent pending incoming INVITE, with the Reason
+   * headers given: a proxy names one when another device answered.
    */
-  sendIncomingCancel(): void {
+  sendIncomingCancel(reasons: string[] = []): void {
     const dlg = this.lastIncomingDialog;
     if (!dlg) {
       throw new Error('No incoming dialog to cancel');
@@ -626,6 +627,7 @@ export class FakeRegistrar {
       `From: ${dlg.fromHeader}`,
       `Call-ID: ${dlg.callId}`,
       `CSeq: ${dlg.cseq} CANCEL`,
+      ...reasons.map((reason) => `Reason: ${reason}`),
       'Content-Length: 0',
       '',
       '',
