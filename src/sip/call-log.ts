@@ -3,8 +3,16 @@
 
 import type { Invitation, Inviter } from 'sip.js' with { 'resolution-mode': 'import' };
 import type { Logger } from '../logger.js';
-import type { TransportCall } from '../transport.js';
+import type { TransportCall, TransportCallEnd } from '../transport.js';
 import { PlaybackError } from './playback.js';
+
+function howEnded(end: TransportCallEnd): string {
+  if (end.cause !== 'cancel') {
+    return 'ended by the far side';
+  }
+
+  return end.answeredElsewhere ? 'answered on another device' : 'cancelled by the caller';
+}
 
 /** Logs what happens to a call from its session on. */
 export function logCall(log: Logger, call: TransportCall, session: Invitation | Inviter, direction: 'incoming' | 'outgoing'): void {
@@ -50,7 +58,7 @@ export function logCall(log: Logger, call: TransportCall, session: Invitation | 
     if (end.cause === 'hangup' && end.error) {
       log.error(`${name()}: failed, ${end.error.message}`);
     } else {
-      log.info(`${name()}: ${end.cause === 'cancel' ? 'cancelled by the caller' : 'ended by the far side'}`);
+      log.info(`${name()}: ${howEnded(end)}`);
     }
   });
 }

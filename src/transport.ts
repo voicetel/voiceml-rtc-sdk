@@ -259,7 +259,9 @@ export interface Transport extends Emitter<TransportEvents> {
 /**
  * How a call ended from the far side.
  *
- * - `cancel`: the caller gave up on a call this device had not answered.
+ * - `cancel`: a call this device had not answered was taken back: the caller
+ *   gave up, or, with `answeredElsewhere`, another device of the same
+ *   address answered it.
  * - `hangup`: the call ended after it was answered, with the error that
  *   ended it when one did: declined, busy, not answered, failed.
  *   `localMediaFailure` marks the media failing here for good, whose error
@@ -268,7 +270,7 @@ export interface Transport extends Emitter<TransportEvents> {
  *   this: a far-side timeout carries 31003 too, and is told first.
  */
 export type TransportCallEnd =
-  | { cause: 'cancel' }
+  | { cause: 'cancel'; answeredElsewhere?: boolean | undefined }
   | { cause: 'hangup'; error?: VoiceMLError | undefined; localMediaFailure?: true | undefined };
 
 /**

@@ -156,7 +156,7 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | `pending` | `reject()` | `closed` | `reject` | notifies caller |
 | `pending` | `ignore()` | `closed` | none | silent locally; caller keeps ringing |
 | `pending` | `disconnect()` | unchanged (`pending`) | none | no-op; use `reject()` or `ignore()` |
-| `pending` | remote cancel | `closed` | `cancel` | — |
+| `pending` | remote cancel | `closed` | `cancel({ answeredElsewhere })` | `answeredElsewhere` is `true` when the CANCEL carries the reason `SIP;cause=200`, which the platform sends to the devices that did not answer a call another device of the identity took |
 | `connecting` | remote ringing | `ringing` | `ringing(hasEarlyMedia)` | — |
 | `ringing` | remote ringing | unchanged | `ringing(hasEarlyMedia)` | every notification is raised, including a later change in early media |
 | `open` / `reconnecting` / `closed` | remote ringing | unchanged | none | ignored |
