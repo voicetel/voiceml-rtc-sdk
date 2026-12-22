@@ -37,8 +37,8 @@ function digest(text: string, seed: number): string {
 }
 
 export class PushContact {
-  /** What sip.js made up, which serves while there is no push registration. */
-  private readonly made: { user: string | undefined; host: string };
+  /** The device's own address, which serves while there is no push registration: what sip.js made up, or what the tab kept. */
+  private made: { user: string | undefined; host: string };
   /** The contact as the last REGISTER had it, and as the registrar has it. */
   private offered: string | undefined;
   private bound: string | undefined;
@@ -66,6 +66,21 @@ export class PushContact {
       this.uri.host = host;
     }
     return this.uri.toString() !== before;
+  }
+
+  /** The address the device has without a push registration. */
+  get own(): { user: string | undefined; host: string } {
+    return { ...this.made };
+  }
+
+  /**
+   * Gives the device another address of its own, and reports whether that
+   * changed the contact. A push registration, or a call in progress, keeps
+   * the contact as it is until it ends.
+   */
+  rebase(own: { user: string; host: string }, registration: PushRegistration | null, inCall: boolean): boolean {
+    this.made = { ...own };
+    return this.update(registration, inCall);
   }
 
   /** A REGISTER goes out with the contact as it is. */
