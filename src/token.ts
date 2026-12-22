@@ -49,6 +49,12 @@ export function isClientIdentity(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,121}$/.test(value);
 }
 
+/** The client a direct call rings: `client:alice` or `alice`, or undefined for anything else. */
+export function directIdentity(to: unknown): string | undefined {
+  const identity = typeof to === 'string' ? to.replace(/^client:/i, '') : undefined;
+  return isClientIdentity(identity) ? identity : undefined;
+}
+
 /** Account SID grammar: `AC` plus 32 hex digits, in any case. */
 const ACCOUNT_SID_PATTERN = /^AC[0-9a-f]{32}$/i;
 

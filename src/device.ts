@@ -29,7 +29,7 @@ import { decodeConnectToken } from './connect-token.js';
 import type { PreflightTestOptions } from './preflight.js';
 import { SipTransport } from './sip/sip-transport.js';
 import type { SipTransportOptions } from './sip/sip-transport.js';
-import { clientAliasDomain, decodeToken, isClientIdentity, tokenLifetimeLeft } from './token.js';
+import { clientAliasDomain, decodeToken, directIdentity, isClientIdentity, tokenLifetimeLeft } from './token.js';
 import type { Transport, TransportCall, TransportEvents, TransportUpdateOptions } from './transport.js';
 import { SoundName, Sounds, sharedAudioContext } from './media/sounds.js';
 import type { SoundUrls } from './media/sounds.js';
@@ -86,6 +86,16 @@ export interface ConnectOptions extends AcceptOptions {
    * is ignored then: the custom parameters of that call are sent again.
    */
   connectToken?: string;
+
+  /**
+   * Rings the client `params.To` names (`client:alice`) without running the
+   * application: the call goes from one client to the other, which lets both
+   * send camera video. The access token must grant it, with
+   * `grants.voice.outgoing.direct: true`; the call is refused otherwise. As no
+   * application runs, there is no TwiML, no recording and no callback to it,
+   * and the call has no CallSid. A VoiceML addition.
+   */
+  direct?: boolean;
 }
 
 /**
@@ -339,6 +349,14 @@ async function playOn(transport: Transport, deviceIds: readonly string[]): Promi
 // reaches the INVITE's reconnect header (the platform's redemption).
 // A malformed token throws at once, with the exact text, before anything is sent.
 function paramsOf(options: ConnectOptions): Record<string, string> {
+  if (options.direct) {
+    if (options.connectToken) {
+      throw new InvalidArgumentError('A direct call cannot take over another call.');
+    }
+    if (directIdentity(options.params?.To) === undefined) {
+      throw new InvalidArgumentError('A direct call needs a client in params.To, as client:alice.');
+    }
+  }
   const params = { ...(connectTokenParams(options) ?? options.params) };
   const encoder = new TextEncoder();
   let bytes = 0;
