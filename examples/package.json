@@ -13,5 +13,8 @@
   ],
   "scripts": {
     "check": "npm run test --workspace token-server && node --test browser-quickstart/*.test.mjs && npm run build --workspaces --if-present"
+  },
+  "overrides": {
+    "plist": "^5.0.1"
   }
 }
