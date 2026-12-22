@@ -4,7 +4,7 @@
 // a type they use, an error they raise, or the seam a transport meets.
 
 export { Call } from './call.js';
-export type { CallEvents } from './call.js';
+export type { CallCancel, CallEvents } from './call.js';
 export { Device } from './device.js';
 export type { ConnectOptions, DeviceEvents, DeviceOptions, UpdateDeviceOptions } from './device.js';
 export { PreflightTest } from './preflight.js';
