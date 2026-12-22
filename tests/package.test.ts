@@ -7,7 +7,7 @@
 // is no build, so a plain test run stays independent of the build step.
 
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -202,7 +202,20 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
     mkdirSync(installed, { recursive: true });
     symlinkSync(resolve(root, 'node_modules', 'sip.js'), join(dir, 'node_modules', 'sip.js'), 'dir');
 
-    const packed = execFileSync('npm', ['pack', '--ignore-scripts', '--silent', '--pack-destination', dir], { cwd: root, encoding: 'utf8' });
+    // npm 10 still runs the root prepare script during pack despite
+    // --ignore-scripts; that runs build's clean and removes dist/ while other
+    // test files read it. Pack a manifest copy without prepare instead.
+    const staging = join(dir, 'package');
+    mkdirSync(staging);
+    for (const name of ['LICENSE', 'README.md', 'CHANGELOG.md']) {
+      copyFileSync(resolve(root, name), join(staging, name));
+    }
+    cpSync(resolve(root, 'dist'), join(staging, 'dist'), { recursive: true });
+    const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+    delete manifest.scripts?.prepare;
+    writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest));
+
+    const packed = execFileSync('npm', ['pack', '--ignore-scripts', '--silent', '--pack-destination', dir], { cwd: staging, encoding: 'utf8' });
     execFileSync('tar', ['-xzf', join(dir, packed.trim()), '-C', installed, '--strip-components=1']);
   }, 60_000);
 
