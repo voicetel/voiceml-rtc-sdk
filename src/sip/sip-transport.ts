@@ -27,6 +27,7 @@ import { Logger } from '../logger.js';
 import { MediaRuntime } from '../media/runtime.js';
 import { buildPushContactParams } from '../push/contact-params.js';
 import { PushContact } from '../push/push-contact.js';
+import { claimTabContact, type TabContact } from './contact-identity.js';
 import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
 import { PushWakeController, parsePushNotification } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../push/types.js';
@@ -580,6 +581,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private sip: SipModule | undefined;
   private userAgent: UserAgent | undefined;
   private contact: PushContact | undefined;
+  /** The address this tab keeps across a reload, once it is settled, and the settling of it. */
+  private tabContact: TabContact | undefined;
+  private contactClaim: Promise<void> | undefined;
+  /** Counts the times the address was let go, so that a claim that was under way then is not kept. */
+  private contactReleases = 0;
   private registerer: Registerer | undefined;
   private startPromise: Promise<void> | undefined;
   /** The intentional close that every resume/open must wait for first. */
@@ -822,6 +828,44 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return options?.pageClosing === true && (this.pushController?.currentRegistration ?? null) !== null;
   }
 
+  /** Settles the address of the current user agent once, for every caller that waits. */
+  private settleContact(): Promise<void> {
+    if (this.suspended) {
+      // A cached page holds nothing. Its address is taken when it is shown.
+      return Promise.resolve();
+    }
+
+    this.contactClaim ??= this.claimContact();
+    return this.contactClaim;
+  }
+
+  // The tab's own address: the one it registered under before a reload, so
+  // that the registrar keeps one binding for it and not one for each load.
+  private async claimContact(): Promise<void> {
+    const ua = this.userAgent!;
+    const contact = this.contact!;
+    const { uri } = ua.configuration;
+    const { user = '', host } = contact.own;
+    const releases = this.contactReleases;
+    const tab = await claimTabContact(`${String(uri.user)}@${uri.host}`, { user, host });
+    if (releases !== this.contactReleases) {
+      // Let go meanwhile: destroyed, another identity, or a page that was cached.
+      tab.release();
+      return;
+    }
+
+    this.tabContact = tab;
+    contact.rebase(tab.address, this.pushController?.currentRegistration ?? null, this.calls.size > 0);
+  }
+
+  /** Lets go of the tab's address: the user agent is given up, or the page is cached. */
+  private releaseContact(): void {
+    this.contactReleases += 1;
+    this.tabContact?.release();
+    this.tabContact = undefined;
+    this.contactClaim = undefined;
+  }
+
   /** Brings the contact in line with the push registration, as far as calls in progress let it. */
   private updateContact(): boolean {
     return this.contact?.update(this.pushController?.currentRegistration ?? null, this.calls.size > 0) === true;
@@ -983,6 +1027,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.userAgent = undefined;
     this.registerer = undefined;
     this.contact = undefined;
+    this.releaseContact();
     this.edgeValue = undefined;
     this.homeValue = undefined;
     this.registeredDomain = undefined;
@@ -1581,6 +1626,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.log.debug('The page may be cached: closing the connection');
     this.suspended = true;
+    // A held lock can keep a page out of the cache. The address is taken
+    // again when the page is shown: it is in the tab's storage still.
+    this.releaseContact();
     // The close that follows ends any open in flight: it is the page's own
     // act, not a fault, and must not clear a newer open's promise.
     this.socketGeneration += 1;
@@ -1642,6 +1690,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const { userAgent: ua, contact } = this;
     this.userAgent = undefined;
     this.contact = undefined;
+    this.releaseContact();
     this.socketGeneration += 1;
     this.startPromise = undefined;
     if (ua && leaveBinding) {
@@ -1783,6 +1832,25 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
   }
 
+  // A user agent is made with an address of sip.js's making. Before anything
+  // is sent, the tab takes the address it had before a reload. Another
+  // identity may replace the user agent meanwhile: then that one is settled.
+  private async readyUserAgent(sip: SipModule): Promise<void> {
+    for (;;) {
+      if (!this.userAgent) {
+        this.createUserAgent(sip);
+      }
+      const settling = this.userAgent;
+      await this.settleContact();
+      if (this.destroyed) {
+        throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
+      }
+      if (this.userAgent === settling) {
+        return;
+      }
+    }
+  }
+
   private async ensureConnected(): Promise<void> {
     if (this.destroyed) {
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
@@ -1803,9 +1871,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       throw voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     }
 
-    if (!this.userAgent) {
-      this.createUserAgent(sip);
-    }
+    await this.readyUserAgent(sip);
 
     if (this.suspended) {
       throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'The page is in the back/forward cache.');
