@@ -54,6 +54,7 @@ unique across all Twilio products.
 | SMS and extension texts in the same Device API | No general text-message API in the Voice SDK | `device.messages.setHandler()` and `send()` |
 | Delivery and read receipts for those texts | No corresponding Voice SDK API | `receipt`, `markRead()`, delivered/read/failed states and application-controlled acceptance |
 | Explicit call hold | No `Call.hold()` method | `call.hold()` / `isOnHold()`, using a re-INVITE |
+| A call that another device answered | `cancel` carries nothing, so it reads as a missed call | `cancel` carries `{ answeredElsewhere }`, from the reason of the CANCEL |
 | Guided concurrent-call operations | Applications orchestrate multiple call objects themselves | `connectAdditional()`, `answerWaiting()`, `swapCall()`, `consult()`, `cancelConsult()` and `handoffMedia()` |
 | Open-call device handoff | No documented equivalent for answered calls | `device.handoffCall()` with a reconnect credential |
 | Fresh media capability reports | A few audio booleans such as output-selection support | Device-call, meeting and detailed audio capability reports with reasons for unsupported controls |
