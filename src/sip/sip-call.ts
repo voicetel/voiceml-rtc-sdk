@@ -119,6 +119,8 @@ const PARAMS_HEADER_NAME = 'X-VoiceML-Params';
 /** The INVITE header a manual reconnect's credential rides: the platform's
  * delivery, its replies, and the reconnect INVITE itself. */
 export const RECONNECT_HEADER = 'X-VoiceML-Reconnect';
+/** Asks the edge to ring the client the INVITE names, not to run the application. */
+export const DIRECT_HEADER = 'X-VoiceML-Direct';
 const PARAM_HEADER_PREFIX = 'X-VoiceML-Param-';
 const TWILIO_PARAM_PREFIX = 'X-Twilio-Param-';
 
@@ -760,6 +762,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** What the application gave for the connection of this call, if anything. */
   get rtcConfiguration(): RTCConfiguration | undefined {
     return this.wanted.rtcConfiguration;
+  }
+
+  /** Whether the application asked for a call without its TwiML application. */
+  get direct(): boolean {
+    return (this.wanted as { direct?: unknown }).direct === true;
   }
 
   /** How this call captures if it starts now: no constraint for the audio is none of its own. */
