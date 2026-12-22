@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VoiceML RTC live phone</title>
+<!-- The built browser bundle, exactly as applications load it. -->
+<script src="/voiceml-rtc.min.js"></script>
+</head>
+<body>
+<script>
+// One phone per page, driven by scripts/live/run.mjs through page.evaluate.
+// Everything it sees is kept in `events`, so a failed scenario can say what
+// happened instead of only what did not.
+(() => {
+  const events = [];
+  const note = (what, detail) => events.push({ at: Date.now(), what, detail });
+  let device = null;
+  let call = null;
+  const calls = [];
+
+  function watch(current) {
+    calls.push(current);
+    for (const name of ['accept', 'disconnect', 'cancel', 'reject', 'ringing', 'mute']) {
+      current.on(name, () => note(name, { call: calls.indexOf(current) }));
+    }
+    current.on('error', (error) => note('error', { call: calls.indexOf(current), code: error.code, message: error.message }));
+  }
+
+  async function inbound() {
+    const connection = call?.getPeerConnection?.();
+    if (!connection) return { bytes: 0, packets: 0 };
+    let bytes = 0, packets = 0;
+    (await connection.getStats()).forEach((report) => {
+      if (report.type === 'inbound-rtp' && (report.kind ?? report.mediaType) === 'audio') {
+        bytes += report.bytesReceived ?? 0;
+        packets += report.packetsReceived ?? 0;
+      }
+    });
+    return { bytes, packets };
+  }
+
+  window.lab = {
+    events,
+    start(token, domain) {
+      device = new window.VoiceML.Device(token, { sip: { domain }, logLevel: 'warn' });
+      device.on('registered', () => note('registered'));
+      device.on('unregistered', () => note('unregistered'));
+      device.on('error', (error) => note('device-error', { code: error.code, message: error.message }));
+      device.on('incoming', (incoming) => { call = incoming; watch(incoming); note('incoming', { from: incoming.parameters?.From }); });
+      return device.register().then(() => true);
+    },
+    async connect(to) {
+      call = await device.connect({ params: { To: to } });
+      watch(call);
+      note('connecting', { to });
+      return true;
+    },
+    accept() { call.accept(); return true; },
+    reject() { call.reject(); return true; },
+    hangup() { call.disconnect(); return true; },
+    async hold(on) {
+      try { await call.hold(on); note(on ? 'held' : 'resumed'); return true; }
+      catch (error) { note('hold-refused', { code: error.code, message: error.message }); return false; }
+    },
+    isOnHold: () => Boolean(call?.isOnHold()),
+    status: () => call?.status() ?? 'none',
+    inbound,
+    digits(tones) { call.sendDigits(tones); return true; },
+    destroy() { device?.destroy(); return true; },
+  };
+})();
+</script>
+</body>
+</html>
