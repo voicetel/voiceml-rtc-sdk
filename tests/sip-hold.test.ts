@@ -7,6 +7,7 @@ import type { SipTransportOptions } from '../src/sip/sip-transport.js';
 import {
   FakeRegistrar,
   FakeSessionDescriptionHandler,
+  SAMPLE_ANSWER_SDP,
   SAMPLE_OFFER_SDP,
 } from './helpers/fake-registrar.js';
 import type { SessionDescriptionHandlerFactory } from 'sip.js';
@@ -85,6 +86,23 @@ describe('Call hold', () => {
     expect(call.isOnHold()).toBe(false);
     expect(invAfter(registrar, baseline)).toHaveLength(4);
     expect(directions(invAfter(registrar, baseline)[3]!.body)).toEqual(['sendrecv']);
+  });
+
+  it('applies the platform\'s answer to a hold or resume as it was sent', async () => {
+    // sip.js runs the re-INVITE modifiers on the remote answer too. The held
+    // direction is this device's offer alone: rewriting the platform's
+    // recvonly answer to sendonly makes an answer the browser refuses, and
+    // sip.js then ends the call with a BYE.
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const sdh = registrar.sdhs.at(-1)!;
+    const answered = sdh.remoteDescriptions.length;
+
+    await call.hold();
+    expect(directions(sdh.remoteDescriptions[answered]!)).toEqual(directions(SAMPLE_ANSWER_SDP));
+    await call.hold(false);
+    expect(directions(sdh.remoteDescriptions[answered + 1]!)).toEqual(directions(SAMPLE_ANSWER_SDP));
+    expect(call.status()).toBe('open');
   });
 
   it('injects the direction into an offer whose media section carries none', async () => {

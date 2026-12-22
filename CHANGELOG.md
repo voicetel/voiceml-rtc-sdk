@@ -9,6 +9,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **Direct calls between clients.** `connect({ params: { To: 'client:alice' }, direct: true })` rings the named client without running the token's TwiML application, so that both sides can send camera video. The access token must grant it with `grants.voice.outgoing.direct: true`, and the platform must support it. Such a call has no TwiML, recording, application callback or CallSid.
 - **Twilio routing and runtime compatibility.** `Call.outboundConnectionId` exposes the existing stable client-minted connection ID. `Device.Options.edge` accepts Twilio edge names, arrays, `roaming` and unknown runtime values as opaque hints without changing VoiceML account-domain routing or allowing them to prevent a call; explicit `sip.domain` / `sip.server` remain authoritative. `device.edge` and `device.home` expose authenticated platform route metadata when supplied. Opt-in `reportEdgeHint` sends a bounded, sanitized `X-VoiceML-Edge-Hint` on REGISTER/outgoing INVITE for debugging and never affects routing. Per-Device `enumerateDevices`, `getUserMedia`, `MediaStream` and `RTCPeerConnection` overrides now flow through audio, diagnostics, camera and SIP media setup without mutating globals or leaking between devices; ordinary calls retain the original sip.js handler, while constructor overrides use a runtime-adapted SIP.js 0.21.2 handler with the existing ICE recovery behavior. The example token server serves `/api/token` and keeps `/api/voiceml/token` as an alias, and migration examples retain the same endpoint across SDKs. See [docs/twilio-compatibility.md](docs/twilio-compatibility.md).
 
+### Fixed
+
+- **Putting a call on hold, or taking it off, no longer ends the call.** The held direction was applied to the platform's answer as well as to this device's offer, because sip.js runs a re-INVITE's modifiers on both. A `recvonly` answer to a hold was rewritten to `sendonly`, which the browser refuses, and sip.js then sent BYE with `488 Bad Media Description`. Only the offer is rewritten now; the answer is applied as the platform sent it.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

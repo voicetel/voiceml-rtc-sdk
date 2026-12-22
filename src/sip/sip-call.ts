@@ -434,13 +434,16 @@ function pause(ms: number): Promise<void> {
   });
 }
 
-/** Rewrites the direction of every media section of an offer or answer,
+/** Rewrites the direction of every media section of this device's offer,
  * injecting one where the browser left it implicit: an absent direction
  * attribute means sendrecv (RFC 4566), so a section without one would
  * otherwise pass a hold through to the platform unchanged. */
 function directionModifier(direction: 'sendonly' | 'sendrecv'): SessionDescriptionHandlerModifier {
   return (description) => {
-    if (description.sdp === undefined) {
+    // sip.js runs a re-INVITE's modifiers on the far side's answer as well.
+    // The direction is this device's offer alone: an answer rewritten to
+    // match it is one the browser refuses, and sip.js then ends the call.
+    if (description.type !== 'offer' || description.sdp === undefined) {
       return Promise.resolve(description);
     }
     return Promise.resolve({
