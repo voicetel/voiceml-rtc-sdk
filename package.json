@@ -69,7 +69,7 @@
     "eslint": "^10.0.0",
     "events": "3.3.0",
     "globals": "^17.6.0",
-    "playwright-core": "1.66.0",
+    "playwright-core": "1.66.1",
     "sip.js": "0.21.2",
     "typescript": "^6.0.0",
     "typescript-eslint": "^8.76.0",
