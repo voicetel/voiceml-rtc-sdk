@@ -485,7 +485,7 @@ call.on('error', (error) => console.error(error));
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - `new Device(token)`, with nothing else to configure.
 - The core methods and accessors of both, except for VoiceML additions and the unsupported members listed below.
-- The default call-quality events: the per-second sample batches (`quality-metrics-samples`), the network and audio quality warnings and their clearings, and the lost ICE connectivity. They go to the platform's EndpointEvents endpoint, as `postFeedback` does.
+- The default call-quality events: the per-second sample batches (`quality-metrics-samples`), the network and audio quality warnings and their clearings, and the lost ICE connectivity. They go to the platform's EndpointEvents endpoint, as `postFeedback` does. Where the platform refuses the sample batches (HTTP 400 at the VoiceML edge), the samples stop for the rest of the device's life and the warnings and feedback go on.
 - The `allowIncomingWhileBusy`, `closeProtection`, `dscp`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
 - The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
 
