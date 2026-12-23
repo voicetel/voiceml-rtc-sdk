@@ -1,6 +1,6 @@
 {
   "name": "@voicetel.com/voiceml-rtc",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Official VoiceML RTC SDK for browsers and apps: Twilio Voice SDK-compatible WebRTC calling on the VoiceML platform from VoiceTel",
   "type": "module",
   "main": "./dist/cjs/index.cjs",

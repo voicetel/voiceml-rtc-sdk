@@ -2,7 +2,7 @@
 
 The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a Twilio Voice SDK–compatible `Device` and `Call` API.
 
-![Version](https://img.shields.io/badge/version-0.8.0-blue)
+![Version](https://img.shields.io/badge/version-0.8.1-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
 ![Browsers](https://img.shields.io/badge/browsers-Chrome%20%7C%20Edge%20%7C%20Firefox%20%7C%20Safari-blue)
 ![Typed](https://img.shields.io/badge/typed-strict-blue)
@@ -84,7 +84,7 @@ const { Device } = require('@voicetel.com/voiceml-rtc');
 Without a bundler, load the browser build, which includes `sip.js`, and use the global `VoiceML`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.8.0/dist/browser/voiceml-rtc.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.8.1/dist/browser/voiceml-rtc.min.js"></script>
 <script>
   const device = new VoiceML.Device(token);
 </script>
@@ -220,10 +220,13 @@ outgoing.on('disconnect', () => console.log('Outgoing call closed'));
 `connect()` runs the TwiML application of the token. For a call that only connects two clients of one account, a video call for example, ask for a direct one:
 
 ```ts
-const call = await device.connect({ params: { To: 'client:alice' }, direct: true });
+const call = await device.connect({
+  params: { To: 'client:alice', CallingName: 'Front Desk' },
+  direct: true,
+});
 ```
 
-The token must grant it with `grants.voice.outgoing.direct: true`; the call is refused otherwise. No application runs: there is no TwiML, recording or callback to the application, and `call.parameters.CallSid` is absent. Camera video is described in [docs/meeting-media.md](docs/meeting-media.md).
+The token must grant it with `grants.voice.outgoing.direct: true`; the call is refused otherwise. No application runs: there is no TwiML, recording or callback to the application, and `call.parameters.CallSid` is absent. The callee is expanded at the account domain and the caller keeps its provisioned extension as the SIP user. `CallingName` is optional on a direct call: its sanitized value becomes the SIP From display name, while blank falls back to the extension. Camera video is described in [docs/meeting-media.md](docs/meeting-media.md).
 
 ## 🧪 Examples
 

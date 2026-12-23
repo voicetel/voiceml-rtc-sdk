@@ -2,9 +2,11 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.1] - 2026-12-23
 
 ### Fixed
+
+- **Direct calls carry the caller's display name.** The existing optional `CallingName` connect parameter now sets the SIP From display name on a direct client-to-client call, using the same control-character, quote, backslash, whitespace and 64-character limits as the Voice Application. Blank or one-character names fall back to the extension. The callee still expands at the account domain, the caller retains its provisioned extension as the SIP user, application-call behavior is unchanged, and direct camera video continues to work.
 
 - **Call quality samples go to `/v4/EndpointMetrics`, as Twilio's Voice SDK sends them.** The `quality-metrics-samples` batch went to `/v4/EndpointEvents`, which takes one event object and answers an array with `400`; the VoiceML platform serves `/v4/EndpointMetrics` on the same host since 2026-12-23, and the batch now goes there, while feedback and quality warnings stay on EndpointEvents. A platform that still refuses the samples (one without the route answers `404`) stops getting them for the rest of the device's life, with one warning, and a new endpoint is tried afresh.
 
