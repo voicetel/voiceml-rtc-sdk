@@ -55,6 +55,36 @@ describe('a direct call', () => {
     await expect(device.connect({ params: To === undefined ? {} : { To }, direct: true })).rejects.toBeInstanceOf(InvalidArgumentError);
   });
 
+  it('carries a sanitized Calling Name in From without changing the extension identity', async () => {
+    const { invite } = await inviteOf({ params: { To: 'client:bob', CallingName: '  Front \t Desk  ' }, direct: true });
+    expect(headerOf(invite, 'from')).toMatch(/^"Front Desk" <sip:alice@client\.vml\.voice\.tel>/);
+    expect(invite.requestUri).toBe(`sip:bob@${DOMAIN}`);
+  });
+
+  it.each([
+    ['blank', '', undefined],
+    ['one character', 'x', undefined],
+    ['hostile and overlong', `  "Front\\ Desk" \r\nInjected: yes ${'é'.repeat(70)}`, `"Front Desk Injected: yes ${'é'.repeat(39)}"`],
+  ])('uses the extension fallback or bounded display name for a %s Calling Name', async (_label, CallingName, expectedPrefix) => {
+    const { invite } = await inviteOf({ params: { To: 'client:bob', CallingName }, direct: true });
+    const from = headerOf(invite, 'from')!;
+    if (expectedPrefix === undefined) expect(from).toMatch(/^<sip:alice@client\.vml\.voice\.tel>/);
+    else {
+      expect(from).toBe(`${expectedPrefix} <sip:alice@${DOMAIN}>;tag=${from.split(';tag=')[1]}`);
+      expect(from).toContain('Injected: yes');
+      expect([...expectedPrefix.slice(1, -1)]).toHaveLength(64);
+    }
+    expect(headerOf(invite, 'injected')).toBeUndefined();
+    expect(from).toMatch(/sip:alice@client\.vml\.voice\.tel/);
+  });
+
+  it('leaves an application call\'s From display name to the application', async () => {
+    const { invite } = await inviteOf({ params: { To: 'client:bob', CallingName: 'Front Desk' } });
+    expect(headerOf(invite, 'X-VoiceML-Direct')).toBeUndefined();
+    expect(headerOf(invite, 'from')).not.toContain('Front Desk');
+    expect(headerOf(invite, 'from')).toMatch(/^<sip:alice@client\.vml\.voice\.tel>/);
+  });
+
   it('cannot take over another call', async () => {
     const { device } = makeDevice();
     await expect(device.connect({ params: { To: 'client:bob' }, connectToken: 'x', direct: true })).rejects.toBeInstanceOf(InvalidArgumentError);
