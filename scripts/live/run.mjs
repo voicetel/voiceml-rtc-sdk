@@ -104,7 +104,7 @@ async function hungUp(a, b) {
   await a.waitStatus('closed');
 }
 
-const ids = (run) => ({ a: `live-a-${run}`, b: `live-b-${run}` });
+const ids = (run) => ({ a: `live_a_${run}`, b: `live_b_${run}` });
 
 export const scenarios = {
   /** A call between two clients connects with audio both ways and ends from either side. */
