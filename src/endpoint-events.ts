@@ -175,6 +175,10 @@ function parseRetryAfter(value: string | null, now: number): number | undefined 
   return Math.min(delay, MAX_AGE_MS);
 }
 
+function isMetrics(event: Record<string, unknown>): boolean {
+  return event.group === 'quality-metrics-samples';
+}
+
 /** A small, ordered, bounded EndpointEvents outbox for call feedback. */
 export class EndpointEvents {
   private endpoint: string | undefined;
@@ -185,6 +189,11 @@ export class EndpointEvents {
   private retryAttempt = 0;
   private generation = 0;
   private destroyed = false;
+  // A platform that refuses the quality samples (as the VoiceML edge does:
+  // EndpointEvents takes one event object, a metrics batch is not one) is not
+  // asked again for them until the endpoint changes.
+  private metricsRefused = false;
+  private metricsRefusalLogged = false;
   private readonly publisherMetadata: Record<string, string> = {};
   private dscpOf: () => boolean = () => false;
 
@@ -255,6 +264,8 @@ export class EndpointEvents {
     }
     if (endpoint === this.endpoint) return;
     this.endpoint = endpoint;
+    this.metricsRefused = false;
+    this.metricsRefusalLogged = false;
     if (this.entries.length > 0 && !this.retryTimer) this.flush();
   }
 
@@ -291,7 +302,7 @@ export class EndpointEvents {
     call: FeedbackCall,
     metadata: Readonly<Record<string, string>> = this.publisherMetadata,
   ): Promise<void> {
-    if (this.destroyed || samples.length === 0) return Promise.resolve();
+    if (this.destroyed || samples.length === 0 || this.metricsRefused) return Promise.resolve();
     // Non-error events without either call identifier are dropped, as
     // the publisher contract has it.
     if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
@@ -356,10 +367,12 @@ export class EndpointEvents {
       this.entries = [];
       return;
     }
-    const remaining = this.entries.splice(0);
+    const remaining = this.entries.splice(0).filter(entry => !this.metricsRefused || !isMetrics(entry.event));
     for (const entry of remaining) {
       void this.deliver(entry.event).then(outcome => {
-        if (outcome.kind !== 'accepted') this.logFailure(outcome, false);
+        if (outcome.kind === 'accepted') return;
+        if (isMetrics(entry.event) && outcome.kind === 'drop') return;
+        this.logFailure(outcome, false);
       });
     }
   }
@@ -422,6 +435,10 @@ export class EndpointEvents {
     // result after destroy is ignored.
     if (this.destroyed) return;
     if (outcome.kind === 'drop') {
+      if (isMetrics(entry.event)) {
+        this.refuseMetrics(outcome);
+        return;
+      }
       this.logFailure(outcome);
       return;
     }
@@ -432,6 +449,17 @@ export class EndpointEvents {
     this.logFailure(outcome);
     this.entries.unshift(entry);
     this.scheduleRetry(outcome.retryAfterMs);
+  }
+
+  // The platform answered a metrics batch with a refusal that retrying will
+  // not change: stop sending samples there, and say so once.
+  private refuseMetrics(outcome: Outcome): void {
+    this.metricsRefused = true;
+    this.entries = this.entries.filter(entry => !isMetrics(entry.event));
+    if (this.metricsRefusalLogged) return;
+    this.metricsRefusalLogged = true;
+    const detail = outcome.detail ? ` (${outcome.detail})` : '';
+    this.log.warn(`The platform does not accept call quality samples at the event endpoint${detail}; not sending more.`);
   }
 
   private logFailure(outcome: Outcome, willRetry = true): void {

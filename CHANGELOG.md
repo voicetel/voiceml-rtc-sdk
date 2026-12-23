@@ -6,6 +6,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Call quality samples are no longer posted again and again to an endpoint that refuses them.** The VoiceML edge answers the `quality-metrics-samples` batch with `400` (EndpointEvents takes one event object; an array belongs to a metrics resource it does not have), and the SDK offered a batch about every five seconds of every call. The first refusal now stops the samples for the rest of the device's life, with one warning, while feedback and quality warnings go on and a new endpoint is tried afresh.
+
 - **A held call no longer raises the low-bytes warnings.** A call on hold stops sending and receiving media at its own request, but the quality monitor still saw the silence as a fault and raised `low-bytes-received` (and `low-bytes-sent`), which the phone published to EndpointEvents. The monitor now knows a held call, as it already knew a muted one, and treats the byte-count warnings as expected silence: they clear rather than raise. The phone that is held (the far side) still sees no audio — the platform sends no hold music — which is reported for the record and has no SDK fix without remote-hold detection.
 
 - **`hold()` settles even when the platform stays quiet.** The hold or resume re-INVITE now carries the same 10-second answer deadline as MESSAGE and INFO, so a platform that never answers rejects `hold()` with `SignalingConnectionError` instead of leaving its promise — and the per-call media queue behind it — pending forever. A 491-style glare (the far side's own re-INVITE still holds the dialog slot) now rejects `hold()` with `InvalidStateError` rather than resolving to nothing and hanging the same way.

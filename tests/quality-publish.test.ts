@@ -120,6 +120,24 @@ describe('call-quality event publishing', () => {
     expect((last.payload as unknown as { call_sid: string }[])[0].call_sid).toBe(call.parameters.CallSid);
   });
 
+  it('stops publishing samples once the platform refuses them, and keeps the warnings', async () => {
+    const fetch = vi.fn((_url: string, options: RequestInit) => {
+      const group = JSON.parse(String(options.body)).group as string;
+      return Promise.resolve(new Response(null, { status: group === 'quality-metrics-samples' ? 400 : 202 }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { device } = makeRig();
+    const call = await openCall(device);
+    // Thirty seconds with the platforms' data not flowing: the samples are
+    // offered once, refused, and not offered again, while the warnings go on.
+    await vi.advanceTimersByTimeAsync(30_000);
+    call.disconnect();
+    await flush();
+    const groups = fetch.mock.calls.map((call) => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).group as string);
+    expect(groups.filter((group) => group === 'quality-metrics-samples')).toHaveLength(1);
+    expect(groups).toContain('network-quality-warning-raised');
+  });
+
   it('publishes a quality warning and its clearing, as documented', async () => {
     const fetch = fetch202();
     vi.stubGlobal('fetch', fetch);
