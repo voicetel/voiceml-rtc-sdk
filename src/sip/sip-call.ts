@@ -1900,51 +1900,28 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /** The offer that holds or unholds: the dialog's media direction alone changes. */
   private async exchangeHoldOffer(session: Session, onHold: boolean): Promise<void> {
-    const usual = this.sdhOptions;
     const sessionModifiers = session.sessionDescriptionHandlerModifiersReInvite;
     session.sessionDescriptionHandlerModifiersReInvite = [
       ...sessionModifiers,
       directionModifier(onHold ? 'sendonly' : 'sendrecv'),
     ];
-    let refused: VoiceMLError | undefined;
     this.makingOffer = true;
     try {
-      await new Promise<void>((resolve, reject) => {
+      await this.request((delegate) =>
         this.invite(session, {
-          sessionDescriptionHandlerOptions: usual,
-          requestDelegate: {
-            onAccept: () => resolve(),
-            onReject: (response) => {
-              refused = mapSipResponseError(
-                response.message.statusCode ?? 500,
-                response.message.reasonPhrase,
-                readHeader(response.message, 'X-Twilio-Error'),
-              );
-              reject(refused);
-            },
-            onRedirect: (response) => {
-              const status = response.message.statusCode ?? 302;
-              refused = mapSipResponseError(status, response.message.reasonPhrase, readHeader(response.message, 'X-Twilio-Error'));
-              reject(refused);
-            },
-          },
-        })
-          .then(() => {
-            this.makingOffer = false;
-          })
-          .catch((error: unknown) => {
-            if (isOfferTransactionConflict(error)) {
-              // A 491-style glare: the caller retries once the slot is free.
-              return;
-            }
-            throw error;
-          });
-      });
+          sessionDescriptionHandlerOptions: this.sdhOptions,
+          requestDelegate: delegate,
+        }),
+      );
     } catch (error) {
-      if (refused !== undefined) {
-        throw refused;
+      if (isOfferTransactionConflict(error)) {
+        // A 491-style glare: the far side's own re-INVITE holds the slot.
+        // Reject rather than leave hold() pending forever; the caller may
+        // retry once the dialog is quiet, as doHold does for an offer of
+        // ours that is still in flight.
+        throw new InvalidStateError('A re-INVITE is already in flight; try again.');
       }
-      throw asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
+      throw error;
     } finally {
       this.makingOffer = false;
       // The hold direction is this offer's alone; the standing modifiers

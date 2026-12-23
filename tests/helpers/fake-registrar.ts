@@ -413,7 +413,8 @@ export interface RegistrarScript {
   inviteBehavior:
     | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string; endpointEvents?: string }
     | { mode: 'ring-only'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string }
-    | { mode: 'reject'; status: number; reason: string; errorCode?: number };
+    | { mode: 'reject'; status: number; reason: string; errorCode?: number }
+    | { mode: 'never-answer' };
   /** Whether in-dialog INFO DTMF is accepted (default 200). */
   infoStatus: number;
   /** Whether in-dialog MESSAGE is accepted (default 200). */
@@ -918,6 +919,11 @@ export class FakeRegistrar {
     }
 
     const behavior = this.script.inviteBehavior;
+    if (behavior.mode === 'never-answer') {
+      // Nothing comes back: the re-INVITE hangs, which is how hold() learns
+      // to stop waiting.
+      return;
+    }
     if (behavior.mode === 'reject') {
       const extra = behavior.errorCode !== undefined ? [`X-Twilio-Error: ${behavior.errorCode}`] : [];
       this.reply(msg, behavior.status, behavior.reason, extra);

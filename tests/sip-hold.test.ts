@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { ErrorCode } from '../src/errors.js';
@@ -184,3 +184,16 @@ describe('Call hold', () => {
     expect(call.isOnHold()).toBe(false);
   });
 });
+
+  it('gives up on a hold the platform never answers, so hold() settles', async () => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    registrar.script.inviteBehavior = { mode: 'never-answer' };
+    const pending = call.hold();
+    const settled = pending.then(() => 'resolved', (error: { code?: string }) => error.code);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await settled).toBe(ErrorCode.SignalingConnectionError);
+    expect(call.isOnHold()).toBe(false);
+    vi.useRealTimers();
+  });

@@ -2,6 +2,12 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`hold()` settles even when the platform stays quiet.** The hold or resume re-INVITE now carries the same 10-second answer deadline as MESSAGE and INFO, so a platform that never answers rejects `hold()` with `SignalingConnectionError` instead of leaving its promise — and the per-call media queue behind it — pending forever. A 491-style glare (the far side's own re-INVITE still holds the dialog slot) now rejects `hold()` with `InvalidStateError` rather than resolving to nothing and hanging the same way.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added
