@@ -179,6 +179,13 @@ function isMetrics(event: Record<string, unknown>): boolean {
   return event.group === 'quality-metrics-samples';
 }
 
+// Twilio's Voice SDK sends a batch of quality samples to EndpointMetrics, on
+// the host of EndpointEvents, and every other event to EndpointEvents
+// (the VoiceML platform serves both).
+function metricsEndpoint(endpoint: string): string {
+  return endpoint.replace(/\/v4\/EndpointEvents$/, '/v4/EndpointMetrics');
+}
+
 /** A small, ordered, bounded EndpointEvents outbox for call feedback. */
 export class EndpointEvents {
   private endpoint: string | undefined;
@@ -189,9 +196,8 @@ export class EndpointEvents {
   private retryAttempt = 0;
   private generation = 0;
   private destroyed = false;
-  // A platform that refuses the quality samples (as the VoiceML edge does:
-  // EndpointEvents takes one event object, a metrics batch is not one) is not
-  // asked again for them until the endpoint changes.
+  // A platform that refuses the quality samples (one without EndpointMetrics
+  // answers 404) is not asked again for them until the endpoint changes.
   private metricsRefused = false;
   private metricsRefusalLogged = false;
   private readonly publisherMetadata: Record<string, string> = {};
@@ -399,7 +405,8 @@ export class EndpointEvents {
 
   private async deliver(event: Record<string, unknown>): Promise<Outcome> {
     try {
-      const response = await fetch(this.endpoint!, {
+      const url = isMetrics(event) ? metricsEndpoint(this.endpoint!) : this.endpoint!;
+      const response = await fetch(url, {
         method: 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Twilio-Token': this.token() },
         body: JSON.stringify(event), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

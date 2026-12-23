@@ -392,6 +392,23 @@ it('posts a batch of quality samples as one metrics-sample event, field-mapped a
   expect(two.rtt).toBeUndefined();
 });
 
+it('sends quality samples to EndpointMetrics on the same host, and other events to EndpointEvents', async () => {
+  const fetch = vi.fn(() => Promise.resolve(new Response('{"status":"OK"}', { status: 200 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await events.postQualityEvent('WARN', 'network-quality-warning-raised', 'high-jitter', { data: {} }, 'OUTGOING', CALL);
+  await events.postFeedback(5, 'echo', 'OUTGOING', CALL);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+
+  const urls = fetch.mock.calls.map((call) => (call as unknown as [string])[0]);
+  expect(urls).toEqual([
+    'https://events.voiceml.voicetel.com/v4/EndpointMetrics', ENDPOINT, ENDPOINT,
+  ]);
+});
+
 it('drops quality events for a call with no CallSid and no outbound connection id', async () => {
   const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
   vi.stubGlobal('fetch', fetch);
