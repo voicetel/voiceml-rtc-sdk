@@ -429,3 +429,69 @@ it('posts a quality event with its payload over the default payload', async () =
     },
   });
 });
+
+it('stops sending quality samples once the platform refuses them, and keeps feedback and warnings', async () => {
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => Promise.resolve(new Response(null, { status: 400 })))
+    .mockImplementation(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await new Promise((done) => setTimeout(done, 0));
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await events.postQualityEvent('WARN', 'network-quality-warning-raised', 'high-jitter', { data: {} }, 'OUTGOING', CALL);
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+  const groups = fetch.mock.calls.map((call) => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).group as string);
+  expect(groups).toEqual(['quality-metrics-samples', 'network-quality-warning-raised']);
+  await events.postFeedback(5, 'echo', 'OUTGOING', CALL);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+});
+
+it('drops the samples queued behind a refused one, and delivers what follows', async () => {
+  const first = deferred<Response>();
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  const sending = events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await events.postQualityEvent('WARN', 'network-quality-warning-raised', 'high-jitter', { data: {} }, 'OUTGOING', CALL);
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  first.resolve(new Response(null, { status: 400 }));
+  await sending;
+
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  const second = JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body));
+  expect(second.group).toBe('network-quality-warning-raised');
+  await new Promise((done) => setTimeout(done, 0));
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('sends the samples again to another endpoint after a refusal', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => Promise.resolve(new Response(null, { status: 400 })))
+    .mockImplementation(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledOnce();
+
+  events.setEndpoint('https://events.voiceml.voicetel.com/v4/EndpointEvents?x=1');
+  events.setEndpoint('https://events2.voiceml.voicetel.com/v4/EndpointEvents');
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
