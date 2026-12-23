@@ -70,7 +70,7 @@ class FakeConnection {
 
 const asConnection = (connection: FakeConnection): RTCPeerConnection => connection as unknown as RTCPeerConnection;
 
-function makeRig(isMuted?: () => boolean, streams = false) {
+function makeRig(isMuted?: () => boolean, streams = false, isOnHold?: () => boolean) {
   const connection = new FakeConnection();
   const monitor = new MediaMonitor();
   const samples: CallSample[] = [];
@@ -91,6 +91,7 @@ function makeRig(isMuted?: () => boolean, streams = false) {
     connection: asConnection(connection),
     ...(streams ? { local: stream, remote: stream } : {}),
     ...(isMuted ? { isMuted } : {}),
+    ...(isOnHold ? { isOnHold } : {}),
   });
   monitors.push(monitor);
 
@@ -363,6 +364,17 @@ describe('the volumes', () => {
     await seconds(30);
 
     expect(events).toEqual([]);
+  });
+
+  it('does not warn of the byte counts while a call is on hold', async () => {
+    const { connection, events, seconds } = makeRig(undefined, true, () => true);
+    await seconds(7);
+    connection.next = { bytesIn: 0, bytesOut: 0 };
+    await seconds(5);
+
+    // The other warnings may be raised, but never the byte counts.
+    expect(events).not.toContain('+low-bytes-received');
+    expect(events).not.toContain('+low-bytes-sent');
   });
 
   it('are not taken from a context the browser holds suspended, which hears nothing', async () => {
