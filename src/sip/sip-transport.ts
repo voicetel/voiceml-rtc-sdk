@@ -376,6 +376,19 @@ function makeTargetUri(
   return uri;
 }
 
+/** The caller's display name on a direct call, never a header or identity. */
+function directCallingName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const printable = Array.from(raw).filter(character => {
+    const code = character.codePointAt(0)!;
+    return code > 31 && code !== 127 && character !== '"' && character !== '\\';
+  }).join('');
+  const name = Array.from(printable.trim().split(/\s+/).join(' ')).slice(0, 64).join('').trim();
+  // Match the Voice Application: one visible character is not a usable display
+  // name, so the extension alone remains in From.
+  return Array.from(name).length < 2 ? undefined : name;
+}
+
 /** Who an INVITE is addressed to. A direct call is routed by that address, which names the client alone. */
 function targetOf(call: SipTransportCall, params: Record<string, string>): { target: string; direct: boolean } {
   const client = call.direct ? directIdentity(params.To) : undefined;
@@ -1763,8 +1776,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
 
     const extraHeaders = [...encodeParamHeaders(params), ...this.edgeHintHeaders(), ...callHeaders(call, direct)];
+    const displayName = direct ? directCallingName(params.CallingName) : undefined;
     const inviter = new this.sip.Inviter(this.userAgent, targetUri, {
       extraHeaders,
+      ...(displayName ? { params: { fromDisplayName: displayName } } : {}),
       sessionDescriptionHandlerModifiers: [this.codecModifier],
       sessionDescriptionHandlerOptions: call.captureOptions(),
       // Plays what comes with a 183: the ringback, or an announcement.
