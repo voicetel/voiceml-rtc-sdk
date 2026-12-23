@@ -35,6 +35,8 @@ export interface MediaMonitorSource {
   remote?: MediaStream | undefined;
   /** Whether the call is muted: constant silence is expected then. */
   isMuted?: () => boolean;
+  /** Whether the call is on hold: it stops sending and receiving media at its own request, so the byte-count warnings are expected silence. */
+  isOnHold?: () => boolean;
 }
 
 const SAMPLE_INTERVAL_MS = 1_000;
@@ -337,17 +339,14 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       return;
     }
 
-    const { name, value: limit } = rule.threshold;
-    let raise: boolean;
-    let clear: boolean;
-    if (name === 'maxAverage') {
-      const mean = average(values);
-      raise = values.length >= rule.of && mean > limit;
-      clear = values.length >= rule.of && mean <= (rule.clearAt ?? limit);
-    } else {
-      const past = values.filter((value) => (name === 'max' ? value > limit : value < limit)).length;
-      raise = past >= rule.raise;
-      clear = past <= rule.clear;
+    let { raise, clear } = this.thresholdDecision(rule, values);
+
+    // A held call sends and receives no media by its own request: the
+    // byte-count warnings are expected silence, so they clear rather than
+    // raise, as a muted call's input level is not warned about.
+    if ((rule.measure === 'bytesReceived' || rule.measure === 'bytesSent') && this.source?.isOnHold?.()) {
+      raise = false;
+      clear = true;
     }
 
     if (raise) {
@@ -355,6 +354,20 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     } else if (clear) {
       this.clearWarning({ name: rule.measure, values, samples, threshold: rule.threshold });
     }
+  }
+
+  /** Whether a rule's recent values raise or clear it. */
+  private thresholdDecision(rule: Rule, values: number[]): { raise: boolean; clear: boolean } {
+    const { name, value: limit } = rule.threshold;
+    if (name === 'maxAverage') {
+      const mean = average(values);
+      return {
+        raise: values.length >= rule.of && mean > limit,
+        clear: values.length >= rule.of && mean <= (rule.clearAt ?? limit),
+      };
+    }
+    const past = values.filter((value) => (name === 'max' ? value > limit : value < limit)).length;
+    return { raise: past >= rule.raise, clear: past <= rule.clear };
   }
 
   // The output level is measured into the samples, but a constant one is

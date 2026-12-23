@@ -2796,6 +2796,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         local: sdh.localMediaStream,
         remote: sdh.remoteMediaStream,
         isMuted: () => this.muted,
+        isOnHold: () => this.held,
       });
     }
   }
