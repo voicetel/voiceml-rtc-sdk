@@ -28,7 +28,7 @@ package URL serves it. Pin the version in production, and add
 when the page should refuse a changed file:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.8.0/dist/browser/voiceml-rtc.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.8.1/dist/browser/voiceml-rtc.min.js"></script>
 <script>
   const device = new VoiceML.Device(token);
   device.on('registered', () => console.log('ready, SDK', VoiceML.VERSION));
@@ -38,7 +38,7 @@ when the page should refuse a changed file:
 
 ```html
 <script type="module">
-  import { Device } from 'https://unpkg.com/@voicetel.com/voiceml-rtc@0.8.0/dist/browser/voiceml-rtc.esm.min.js';
+  import { Device } from 'https://unpkg.com/@voicetel.com/voiceml-rtc@0.8.1/dist/browser/voiceml-rtc.esm.min.js';
   const device = new Device(token);
 </script>
 ```
