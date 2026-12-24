@@ -190,6 +190,35 @@ describe('an incoming REFER', () => {
     expect(call.status()).toBe('open');
   });
 
+  it.each([
+    ['an encoded CR/LF', 'x;to-tag=a;from-tag=b\r\nX-VoiceML-Direct: true'],
+    ['an encoded NUL', 'x;to-tag=a\u0000;from-tag=b'],
+  ])('refuses a Replaces value that decodes to %s without sending an INVITE (#368)', async (_label, replaces) => {
+    const { call, registrar } = await outgoingCall();
+    const beforeFrom = call.parameters.From;
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    registrar.script.inviteBehavior = { mode: 'answer', callSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { replaces });
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 400)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+    expect(call.status()).toBe('open');
+    expect(call.parameters.From).toBe(beforeFrom);
+    expect(reconnected).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Replaces value that does not decode (#368)', async () => {
+    const { registrar } = await outgoingCall();
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { referTo: `<sip:carol@${DOMAIN}?Replaces=x%E0%A4>` });
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 400)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+  });
+
   it('refuses a Refer-To with no user part', async () => {
     const { registrar } = await outgoingCall();
     registrar.sendRemoteRefer(`sip:${DOMAIN}`);
