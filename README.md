@@ -174,7 +174,7 @@ device.on('registered', () => {
 });
 
 device.on('incoming', (call: Call) => {
-  console.log('Incoming call from', call.parameters.From);
+  console.log('Incoming call from', call.parameters.DisplayName ?? call.parameters.From);
   call.on('accept', () => console.log('Connected on codec', call.codec));
   call.on('disconnect', () => console.log('Call ended'));
   // What goes wrong with a call is raised on the call, not on the device.
@@ -289,7 +289,7 @@ For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO`. Digits given while the call rings are kept and sent once it opens |
 | `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. A message given while the call rings is kept and sent once the call opens. After acceptance, `messageSent` carries exactly `{ content, contentType, messageType, voiceEventSid }`: the first three as the application passed them, with the generated `voiceEventSid`. An omitted `contentType` stays `undefined` there and defaults to `application/json` only on the wire |
 | `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously || `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
-| `parameters`, `customParameters`, `direction`, `codec`, `callerInfo`, `outboundConnectionId` | accessor | Call metadata, custom parameters, negotiated codec, caller verification and the stable client-minted temporary connection ID where the transport supplies one |
+| `parameters`, `customParameters`, `direction`, `codec`, `callerInfo`, `outboundConnectionId` | accessor | Call metadata, custom parameters, negotiated codec, caller verification and the stable client-minted temporary connection ID where the transport supplies one. Incoming calls expose a sanitized SIP `From` display name as `parameters.DisplayName` when present (2–64 code points, controls/quotes/backslashes dropped, whitespace collapsed; withheld for anonymous callers); it never changes `parameters.From`, routing or identity and is a separate additive field awaiting interface-contract approval before the dashboard uses it |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
 | `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
 
