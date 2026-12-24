@@ -123,7 +123,7 @@ if (consult.status === 'ok') {
 
 ### Following a far-end transfer
 
-The built-in SIP transport follows a `REFER` that arrives on an established call. It accepts the referral and sends the target INVITE itself, including the `Replaces` and `Referred-By` information supplied by the referrer. This does not add an application-level transfer control or any PBX routing policy.
+The built-in SIP transport follows a `REFER` that arrives on an established call. It accepts the referral and sends the target INVITE itself, including the `Replaces` and `Referred-By` information supplied by the referrer. The target INVITE is built from the `Refer-To` user at this device's own registration domain, never at the host the Refer-To names: a `Refer-To` whose host differs is refused locally with `403`, and one with no user part with `400`, before anything is sent. This does not add an application-level transfer control or any PBX routing policy.
 
 The existing `Call` object is adopted onto the new dialog rather than replaced:
 

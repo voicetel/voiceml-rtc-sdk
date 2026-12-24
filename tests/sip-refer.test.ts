@@ -29,6 +29,10 @@ function makeDevice() {
   return { device, registrar };
 }
 
+function referResponses(registrar: FakeRegistrar) {
+  return registrar.received.filter((message) => message.isResponse && (headerOf(message, 'cseq') ?? '').includes('REFER'));
+}
+
 function authenticatedInvites(registrar: FakeRegistrar) {
   return registrar.received.filter((message) => message.method === 'INVITE' && headerOf(message, 'Proxy-Authorization'));
 }
@@ -134,6 +138,66 @@ describe('an incoming REFER', () => {
     expect(accepted).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])('refuses a Refer-To whose host is not this device\'s domain (direct=%s)', async (direct) => {
+    const { call, registrar } = await outgoingCall(direct);
+    const beforeFrom = call.parameters.From;
+    const reconnected = vi.fn();
+    const failure = vi.fn();
+    call.on('reconnected', reconnected);
+    call.on('error', failure);
+    registrar.script.inviteBehavior = { mode: 'answer', callSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer('sip:carol@evil.example', { replaces: 'x;to-tag=a;from-tag=b' });
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 403)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+    expect(call.status()).toBe('open');
+    expect(call.parameters.From).toBe(beforeFrom);
+    expect(reconnected).not.toHaveBeenCalled();
+    expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('refuses a foreign Refer-To host without sending an INVITE or changing the call', async () => {
+    const { call, registrar, accepted } = await incomingCall();
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    registrar.script.inviteBehavior = { mode: 'answer' };
+
+    registrar.sendRemoteRefer('sip:carol@other.vml.voice.tel', { which: 'incoming' });
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 403)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(0);
+    expect(call.status()).toBe('open');
+    expect(call.parameters.From).toBe('client:bob');
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(reconnected).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds an allowed Refer-To from its user at the device\'s own domain', async () => {
+    const { call, registrar } = await outgoingCall();
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    registrar.script.inviteBehavior = { mode: 'answer', callSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN.toUpperCase()}:5060;transport=udp`);
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    const invites = authenticatedInvites(registrar);
+    expect(invites).toHaveLength(2);
+    expect(invites[1].requestUri).toBe(`sip:carol@${DOMAIN}`);
+    expect(call.status()).toBe('open');
+  });
+
+  it('refuses a Refer-To with no user part', async () => {
+    const { registrar } = await outgoingCall();
+    registrar.sendRemoteRefer(`sip:${DOMAIN}`);
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 400)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+  });
   it('restores the previous dialog and party when the target refuses', async () => {
     const { call, registrar, accepted } = await incomingCall();
     const reconnected = vi.fn();
