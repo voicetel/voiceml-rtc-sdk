@@ -40,8 +40,12 @@ export const BUNDLES = Object.freeze({
  * handler beside the original browser handler: ordinary calls keep upstream
  * behavior, while custom constructors need the adapted media lifecycle. That
  * explicit parity copy accounts for the increase to these limits.
+ *
+ * The far-end REFER host check raises the gzipped limit slightly: it rebuilds
+ * the target INVITE from the Refer-To user at this device's own registration
+ * domain and refuses a foreign host before sending anything.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 540_000, gzipped: 132_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 540_000, gzipped: 132_500 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
