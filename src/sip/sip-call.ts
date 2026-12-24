@@ -17,6 +17,7 @@ import type {
   SessionDescriptionHandlerModifier,
   SessionDescriptionHandlerOptions,
   SessionInviteOptions,
+  URI,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, InvalidStateError, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
@@ -535,6 +536,35 @@ interface ReferralHandoff {
   previousFrom: string | undefined;
 }
 
+type ReferralTarget = { user: string; uri: URI } | { reject: 400 | 403 };
+
+// A Refer-To is followed only to its user at this device's own registration
+// domain, exactly as the first INVITE was addressed. A target at any other
+// host is refused locally rather than sent to the edge.
+function referralTarget(referral: Referral, session: Session): ReferralTarget {
+  try {
+    const referTo = referral.referTo.uri;
+    const user = referTo.user;
+    const host = referTo.host;
+    const ownHost = session.userAgent.configuration.uri.host;
+    if (!user || !host || !ownHost) {
+      return { reject: 400 };
+    }
+    if (host.toLowerCase() !== ownHost.toLowerCase()) {
+      return { reject: 403 };
+    }
+    const uri = referTo.clone();
+    uri.scheme = 'sip';
+    uri.host = ownHost;
+    uri.port = undefined;
+    uri.clearParams();
+    uri.clearHeaders();
+    return { user, uri };
+  } catch {
+    return { reject: 400 };
+  }
+}
+
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
 // Everything else an SDH or WebRTC rejects with is a local media failure.
 const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
@@ -1031,24 +1061,19 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    let targetUser: string | undefined;
-    try {
-      targetUser = referral.referTo.uri.user;
-    } catch {
-      // The malformed target is refused below.
-    }
-    if (!targetUser) {
-      void referral.reject({ statusCode: 400 }).catch(() => undefined);
+    const target = referralTarget(referral, session);
+    if ('reject' in target) {
+      void referral.reject({ statusCode: target.reject }).catch(() => undefined);
       return;
     }
 
     this.referral = { previousSession: previousSession!, previousFrom: this.parameters.From };
-    this.parameters.From = partyOf(targetUser);
+    this.parameters.From = partyOf(target.user);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
-    void this.startReferral(referral, targetUser);
+    void this.startReferral(referral, session, target.user, target.uri);
   }
 
-  private async startReferral(referral: Referral, targetUser: string): Promise<void> {
+  private async startReferral(referral: Referral, session: Session, targetUser: string, targetUri: URI): Promise<void> {
     try {
       // A direct call has no CallSid. Its referral keeps ringing the client the
       // Refer-To names; an application call runs the application with the new
@@ -1061,15 +1086,25 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         `X-VoiceML-Outbound-Connection-Id: ${this.outboundConnectionId}`,
         ...(direct ? [`${DIRECT_HEADER}: true`] : []),
       ];
+      const replaces = referral.replaces;
+      if (replaces) {
+        extraHeaders.push(`Replaces: ${decodeURIComponent(replaces)}`);
+      }
+      const referredBy = referral.referredBy;
+      if (referredBy) {
+        extraHeaders.push(`Referred-By: ${referredBy}`);
+      }
 
       const accepted = referral.accept();
       this.mediaConfig.beginDiscovery?.();
-      const inviter = referral.makeInviter({
+      const inviter = session.userAgent._makeInviter(targetUri, {
         extraHeaders,
         earlyMedia: !direct,
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
         sessionDescriptionHandlerOptions: this.captureOptions(),
       });
+      inviter._referred = session;
+      session._referral = inviter;
       // startOutgoing attaches the new session before its first await. A BYE of
       // the old dialog that arrives next therefore cannot close this Call.
       const starting = this.startOutgoing(inviter);
