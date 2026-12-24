@@ -548,6 +548,7 @@ export class FakeRegistrar {
    */
   sendIncomingInvite(options: {
     from?: string;
+    fromDisplayName?: string;
     publicFrom?: string;
     to?: string;
     callSid?: string;
@@ -562,7 +563,11 @@ export class FakeRegistrar {
     const fromUser = options.from ?? '+15550001111';
     const toUser = options.to ?? 'alice';
     const fromTag = `srv-${Math.random().toString(16).slice(2, 8)}`;
-    const fromHeader = `<sip:${fromUser}@${this.domain}>;tag=${fromTag}`;
+    const display =
+      options.fromDisplayName === undefined
+        ? ''
+        : `"${options.fromDisplayName.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}" `;
+    const fromHeader = `${display}<sip:${fromUser}@${this.domain}>;tag=${fromTag}`;
     const toHeader = `<sip:${toUser}@${this.domain}>`;
     const sdp = options.sdp ?? SAMPLE_OFFER_SDP;
 
