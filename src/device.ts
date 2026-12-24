@@ -1022,9 +1022,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   /**
-   * Completes an attended transfer of a consultation. The platform
-   * signalling supported by this SDK has no transfer operation, so this
-   * always reports unsupported with the reason and changes nothing.
+   * Completes an attended transfer of a consultation. Following a far-end
+   * REFER is supported by the SIP transport, but initiating consult-transfer
+   * completion remains application-coordinated, so this reports unsupported
+   * with the reason and changes nothing.
    */
   async completeConsultTransfer(consultCall: Call): Promise<CallControlResult> {
     this.throwIfDestroyed();

@@ -57,7 +57,7 @@ const NO_HOLD = 'This transport cannot hold a call.';
 const NO_MULTI_CALL = 'This transport cannot carry more than one call at a time.';
 const NO_MEDIA_HANDOFF = 'This transport cannot move call audio between calls.';
 const NO_DEVICE_HANDOFF = 'This transport cannot hand a call to another device.';
-const NO_TRANSFER = 'The platform signalling supported by this SDK has no transfer operation; transfer is coordinated by the application.';
+const NO_TRANSFER = 'Consult-transfer completion is application-coordinated.';
 const NO_THREE_WAY = 'Mixing three parties requires a platform bridge; two separate calls on this device cannot become a three-way call.';
 
 function supported(): CallControlCapability {

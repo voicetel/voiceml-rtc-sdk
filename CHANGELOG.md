@@ -4,6 +4,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **A far-end transfer now moves the existing Call to the new party.** The built-in SIP transport accepts an established dialog's REFER and follows its target, including a Refer-To `Replaces` value and `Referred-By`. The same public `Call`, direction and outbound connection ID remain in place, with no second `accept`; `reconnecting` precedes the target INVITE and `reconnected` follows its answer, `parameters.From` names the new party, and an application-supplied new CallSid replaces the old one. Direct extension calls remain direct, application-routed calls carry the new target in `To`, and a superseded dialog's BYE cannot close the adopted call. If the target refuses while the previous dialog is still alive, that dialog and its party are restored with a non-fatal `error` followed by `reconnected`. Application-initiated `completeConsultTransfer()` remains unsupported.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.

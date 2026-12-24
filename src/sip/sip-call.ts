@@ -11,6 +11,7 @@ import type {
   Invitation,
   Inviter,
   Message,
+  Referral,
   Session,
   SessionDescriptionHandler,
   SessionDescriptionHandlerModifier,
@@ -528,6 +529,12 @@ interface ExtraOutput {
   playing: boolean;
 }
 
+/** The dialog a far-end transfer replaces, and the party it used to name. */
+interface ReferralHandoff {
+  previousSession: Session;
+  previousFrom: string | undefined;
+}
+
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
 // Everything else an SDH or WebRTC rejects with is a local media failure.
 const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
@@ -602,6 +609,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private readonly clientTarget: boolean;
   private openEmitted = false;
   private pendingDisconnect = false;
+  /** A REFER being followed, while its replacement INVITE is not answered yet. */
+  private referral: ReferralHandoff | undefined;
   /**
    * How the call ended, when the reason is known: how the far side ended it,
    * or a fatal failure of the media here, marked as one.
@@ -943,7 +952,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             if (negotiated) {
               this.codecValue = negotiated;
             }
-            this.emitOpen();
+            if (this.referral) {
+              this.completeReferral();
+            } else {
+              this.emitOpen();
+            }
           },
           onReject: (response) => {
             onHeard();
@@ -953,6 +966,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             const status = response.message.statusCode ?? 500;
             const code = readHeader(response.message, 'X-Twilio-Error');
             const err = mapSipResponseError(status, response.message.reasonPhrase, code);
+            if (this.referral) {
+              this.failReferral(err);
+              return;
+            }
             // reject() sends 600 (or the 4xx the application chose) after
             // ringing. An immediate busy response or an explicit platform
             // error is a signalling failure instead.
@@ -970,6 +987,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
               response.message.reasonPhrase,
               readHeader(response.message, 'X-Twilio-Error'),
             );
+            if (this.referral) {
+              this.failReferral(err);
+              return;
+            }
             this.pendingEnd = { cause: 'hangup', error: err };
             this.emitClosed(this.pendingEnd);
           },
@@ -989,6 +1010,143 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
+  /** Accepts a far-end transfer and adopts its target under this same Call. */
+  private followReferral(referral: Referral, session: Session): void {
+    const previousSession = this.session;
+    const unavailable = [
+      this.session !== session,
+      this.referral !== undefined,
+      this.recoveryPending,
+      this.reconnectingMedia,
+      this.signalling !== 'up',
+      this.offerPending,
+      this.makingOffer,
+      this.hasEnded(),
+      !this.openEmitted,
+      !previousSession,
+      String(previousSession?.state) !== SIP_STATE.Established,
+    ].some(Boolean);
+    if (unavailable) {
+      void referral.reject({ statusCode: 486 }).catch(() => undefined);
+      return;
+    }
+
+    let targetUser: string | undefined;
+    try {
+      targetUser = referral.referTo.uri.user;
+    } catch {
+      // The malformed target is refused below.
+    }
+    if (!targetUser) {
+      void referral.reject({ statusCode: 400 }).catch(() => undefined);
+      return;
+    }
+
+    this.referral = { previousSession: previousSession!, previousFrom: this.parameters.From };
+    this.parameters.From = partyOf(targetUser);
+    this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
+    void this.startReferral(referral, targetUser);
+  }
+
+  private async startReferral(referral: Referral, targetUser: string): Promise<void> {
+    try {
+      // A direct call has no CallSid. Its referral keeps ringing the client the
+      // Refer-To names; an application call runs the application with the new
+      // target in To, just as the first INVITE did.
+      const direct = this.parameters.CallSid === undefined;
+      const params = Object.fromEntries(this.customParameters);
+      params.To = direct ? partyOf(targetUser) : targetUser;
+      const extraHeaders = [
+        ...encodeParamHeaders(params),
+        `X-VoiceML-Outbound-Connection-Id: ${this.outboundConnectionId}`,
+        ...(direct ? [`${DIRECT_HEADER}: true`] : []),
+      ];
+
+      const accepted = referral.accept();
+      this.mediaConfig.beginDiscovery?.();
+      const inviter = referral.makeInviter({
+        extraHeaders,
+        earlyMedia: !direct,
+        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier],
+        sessionDescriptionHandlerOptions: this.captureOptions(),
+      });
+      // startOutgoing attaches the new session before its first await. A BYE of
+      // the old dialog that arrives next therefore cannot close this Call.
+      const starting = this.startOutgoing(inviter);
+      await accepted;
+      await starting;
+      // invite() resolves once the request is sent. The target's final response
+      // completes or rolls back the referral through startOutgoing's delegates.
+    } catch (error) {
+      this.failReferral(error);
+    }
+  }
+
+  private completeReferral(): void {
+    const handoff = this.referral;
+    if (!handoff || this.hasEnded()) {
+      return;
+    }
+    this.referral = undefined;
+    this.endSupersededSession(handoff.previousSession);
+
+    // Keep the Call and its initial-input ownership, but replace every piece
+    // of remote media with the new dialog's. The original microphone choice
+    // and mute state carry over; the old camera track belongs to the old peer.
+    this.videoTrack?.stop();
+    this.videoTrack = undefined;
+    this.monitor.stop();
+    this.clearIceRestart();
+    this.clearRemoteMedia();
+
+    this.reconnectingMedia = false;
+    this.signalling = 'up';
+    this.recoveryPending = false;
+    this.wireMediaHandlers();
+    this.applyMuteToTracks();
+    this.startMonitor();
+    this.onIceStateChange?.();
+    this.onPeerStateChange?.();
+    this.emit('reconnected');
+  }
+
+  private failReferral(error: unknown): void {
+    const handoff = this.referral;
+    if (!handoff) {
+      return;
+    }
+    this.referral = undefined;
+    if (handoff.previousFrom === undefined) {
+      delete this.parameters.From;
+    } else {
+      this.parameters.From = handoff.previousFrom;
+    }
+    const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
+
+    if (String(handoff.previousSession.state) === SIP_STATE.Established && !this.hasEnded()) {
+      const replacement = this.session;
+      this.session = handoff.previousSession;
+      if (replacement && replacement !== handoff.previousSession) {
+        this.endSupersededSession(replacement);
+      }
+      this.emit('error', failure);
+      this.emit('reconnected');
+      return;
+    }
+    this.fail(failure);
+  }
+
+  /** Ends a dialog the public Call no longer owns, without untracking it. */
+  private endSupersededSession(session: Session): void {
+    const state = String(session.state);
+    if (state === SIP_STATE.Established) {
+      void session.bye().catch(() => undefined);
+    } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
+      void (session as Inviter).cancel().catch(() => undefined);
+    }
+    session.sessionDescriptionHandler?.close();
+  }
+
   private flushEvents(): void {
     this.eventFlush = undefined;
     const held = this.heldEvents;
@@ -1004,6 +1162,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   private finishSetup(failed = false): void {
     this.setupPending = false;
+    if (this.referral) {
+      // A referral's final response has its own rollback path: the public Call
+      // may return to the previous dialog instead of ending with this INVITE.
+      return;
+    }
     if (!failed && String(this.session?.state) === SIP_STATE.Terminated && !this.locallyEnded && !this.ignored) {
       this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
     }
@@ -1653,6 +1816,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // skips emitClosed, so its waiters settle here instead.
     this.settlePending();
     this.locallyEnded = true;
+    const superseded = this.referral?.previousSession;
+    this.referral = undefined;
+    if (superseded && superseded !== this.session) {
+      this.endSupersededSession(superseded);
+    }
     // A call ended here has nothing left to wait for and nothing to recover:
     // its answer deadlines and its glare recovery must not fire later. A
     // termination queued while signalling is down untracks the call without
@@ -2251,7 +2419,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
     session.delegate = {
       onCancel: (cancel) => {
-        if (this.locallyEnded || this.ignored) {
+        if (this.session !== session || this.locallyEnded || this.ignored) {
           return;
         }
         this.pendingEnd = { cause: 'cancel', answeredElsewhere: completedElsewhere(cancel) };
@@ -2259,53 +2427,83 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       },
       onBye: (bye) => {
         void bye.accept();
-        if (this.locallyEnded || this.ignored) {
+        if (this.session !== session || this.locallyEnded || this.ignored) {
           return;
         }
         this.pendingEnd = { cause: 'hangup' };
         this.emitClosed(this.pendingEnd);
       },
       onMessage: (message: Message) => {
-        this.onIncomingMessage(message);
+        if (this.session === session) {
+          this.onIncomingMessage(message);
+        } else {
+          void message.accept().catch(() => undefined);
+        }
       },
+      onRefer: (referral) => this.followReferral(referral, session),
       onSessionDescriptionHandler: () => {
-        this.wireMediaHandlers();
-        this.applyMuteToTracks();
+        if (this.session === session) {
+          this.wireMediaHandlers();
+          this.applyMuteToTracks();
+        }
       },
     };
 
     session.stateChange.addListener((state) => {
-      const stateName = String(state);
-      if (stateName === SIP_STATE.Established) {
-        this.wireMediaHandlers();
-        this.applyMuteToTracks();
-        if (this.mediaConfig.dscp?.() ?? true) {
-          markDscpPriority(session.sessionDescriptionHandler as MediaCapableSdh | undefined);
+      if (this.session !== session) {
+        // A superseded dialog still has to release its own media, but its end
+        // is not the end of the replacement the public Call now owns.
+        if (String(state) === SIP_STATE.Terminated) {
+          session.sessionDescriptionHandler?.close();
         }
-        // Outgoing Inviter emits 'open' from requestDelegate.onAccept so
-        // 200 OK headers (CallSid, AccountSid) and negotiated codec are
-        // populated before Call raises 'accept'.
-        if (!this.outgoing) {
-          this.emitOpen();
-        }
-      } else if (stateName === SIP_STATE.Terminated) {
-        this.onTerminated?.();
-        this.cleanupMediaHandlers();
-        if (!this.locallyEnded && !this.ignored) {
-          // sip.js transitions to Terminated before it hands the final
-          // response to the delegate, so wait one microtask for onReject,
-          // onRedirect, onCancel, or onBye to attach the cause and error.
-          queueMicrotask(() => {
-            // Media failures terminate the session before the setup promise rejects.
-            if (!this.setupPending && !this.locallyEnded && !this.ignored) {
-              if (this.iceRestartPending) {
-                this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart ended the session.'));
-              } else {
-                this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
-              }
-            }
-          });
-        }
+        return;
+      }
+      this.onCurrentSessionState(session, String(state));
+    });
+  }
+
+  private onCurrentSessionState(session: Session, state: string): void {
+    if (this.referral && state === SIP_STATE.Terminated) {
+      // The referral's response handler decides whether the previous dialog
+      // can be restored. Untracking here would make that rollback impossible.
+      return;
+    }
+    if (state === SIP_STATE.Established) {
+      this.wireMediaHandlers();
+      this.applyMuteToTracks();
+      if (this.mediaConfig.dscp?.() ?? true) {
+        markDscpPriority(session.sessionDescriptionHandler as MediaCapableSdh | undefined);
+      }
+      // Outgoing Inviter emits 'open' from requestDelegate.onAccept so
+      // 200 OK headers (CallSid, AccountSid) and negotiated codec are
+      // populated before Call raises 'accept'. A referral completes through
+      // that delegate too, even when the original Call was incoming.
+      if (!this.outgoing && !this.referral) {
+        this.emitOpen();
+      }
+      return;
+    }
+    if (state === SIP_STATE.Terminated) {
+      this.onCurrentSessionTerminated();
+    }
+  }
+
+  private onCurrentSessionTerminated(): void {
+    this.onTerminated?.();
+    this.cleanupMediaHandlers();
+    if (this.locallyEnded || this.ignored) {
+      return;
+    }
+    // sip.js transitions to Terminated before it hands the final response to
+    // the delegate, so wait one microtask for the cause and error.
+    queueMicrotask(() => {
+      if (this.setupPending || this.locallyEnded || this.ignored) {
+        return;
+      }
+      if (this.iceRestartPending) {
+        this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart ended the session.'));
+      } else {
+        this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
       }
     });
   }
@@ -2822,6 +3020,23 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
+  /** Detaches every remote output and invalidates a processor route in flight. */
+  private clearRemoteMedia(): void {
+    this.remoteRoute += 1;
+    this.stopPlayback?.();
+    this.stopPlayback = undefined;
+    for (const deviceId of [...this.extraOutputs.keys()]) {
+      this.removeExtra(deviceId);
+    }
+    this.remoteStream = undefined;
+    this.remotePlayback = undefined;
+    if (this.audioElement) {
+      this.pauseElement(this.audioElement);
+      this.audioElement.srcObject = null;
+      this.audioElement = undefined;
+    }
+  }
+
   private cleanupMediaHandlers(): void {
     this.initialInput.close();
     this.videoTrack?.stop();
@@ -2833,20 +3048,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     void this.publishMetrics();
     this.clearIceRestart();
     this.cleanupIceListener();
-    this.stopPlayback?.();
-    this.stopPlayback = undefined;
-    for (const deviceId of [...this.extraOutputs.keys()]) {
-      this.removeExtra(deviceId);
-    }
-    this.remoteStream = undefined;
-    this.remotePlayback = undefined;
-    if (this.audioElement) {
-      if (typeof this.audioElement.pause === 'function') {
-        this.audioElement.pause();
-      }
-      this.audioElement.srcObject = null;
-      this.audioElement = undefined;
-    }
+    this.clearRemoteMedia();
   }
 
   private onIncomingMessage(message: Message): void {
@@ -2930,6 +3132,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (this.closedEmitted) {
       return;
     }
+    this.referral = undefined;
     this.clearIceRestart();
     this.cancelAnswerDeadlines();
     clearTimeout(this.signallingTimer);
