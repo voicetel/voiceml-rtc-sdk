@@ -90,6 +90,51 @@ describe('the parameters of a call in', () => {
   });
 });
 
+describe('the display name of a caller in', () => {
+  it('is exposed sanitized alongside the caller identity', async () => {
+    const call = await arriving({ from: 'alice', fromDisplayName: '  Front \t Desk  ', accountSid: 'AC1' });
+
+    expect(call.parameters.From).toBe('client:alice');
+    expect(call.parameters.DisplayName).toBe('Front Desk');
+    expect(call.parameters.To).toBe('client:alice');
+  });
+
+  it('is exposed for an application call with a public client identity too', async () => {
+    const call = await arriving({ from: '+15550001111', publicFrom: 'client:bob', fromDisplayName: 'Front Desk' });
+
+    expect(call.parameters.From).toBe('client:bob');
+    expect(call.parameters.DisplayName).toBe('Front Desk');
+  });
+
+  it.each([undefined, '', '   ', 'x', ' x '])('is absent for blank or one-character name %j', async (fromDisplayName) => {
+    const call = await arriving(fromDisplayName === undefined ? { from: 'alice' } : { from: 'alice', fromDisplayName });
+
+    expect(call.parameters.From).toBe('client:alice');
+    expect('DisplayName' in call.parameters).toBe(false);
+  });
+
+  it('drops controls, quotes and backslashes and bounds the name', async () => {
+    const raw = `  "Front\\Desk" \\  ${'é'.repeat(70)}  `;
+    const call = await arriving({ from: 'alice', fromDisplayName: raw });
+    const name = call.parameters.DisplayName!;
+
+    expect([...name]).toHaveLength(64);
+    expect(name.startsWith('FrontDesk ')).toBe(true);
+    expect([...name].some((character) => {
+      const code = character.codePointAt(0)!;
+      return code < 32 || code === 127 || character === '"' || character === '\\';
+    })).toBe(false);
+    expect(call.parameters.From).toBe('client:alice');
+  });
+
+  it('is withheld for an anonymous caller', async () => {
+    const call = await arriving({ from: 'anonymous', fromDisplayName: 'Front Desk' });
+
+    expect(call.parameters.From).toBe('anonymous');
+    expect('DisplayName' in call.parameters).toBe(false);
+  });
+});
+
 describe('the verification of a caller', () => {
   it.each([
     [true, { isVerified: true }],

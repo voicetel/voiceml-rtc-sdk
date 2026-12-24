@@ -274,6 +274,22 @@ function callerOf(req: Invitation['request']): string | undefined {
   return user ? partyOf(user) : undefined;
 }
 
+/**
+ * A SIP From display name, sanitized for display only: control characters,
+ * quotes and backslashes are dropped, whitespace is collapsed, at most 64
+ * code points are kept, and one-character names are ignored. It never
+ * replaces or changes the caller identity in From.
+ */
+function incomingDisplayName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const printable = Array.from(raw).filter(character => {
+    const code = character.codePointAt(0)!;
+    return code > 31 && code !== 127 && character !== '"' && character !== '\\';
+  }).join('');
+  const name = Array.from(printable.trim().split(/\s+/).join(' ')).slice(0, 64).join('').trim();
+  return Array.from(name).length < 2 ? undefined : name;
+}
+
 function extractIncomingParameters(invitation: Invitation): Record<string, string> {
   const req = invitation.request;
   const params: Record<string, string> = {};
@@ -281,6 +297,11 @@ function extractIncomingParameters(invitation: Invitation): Record<string, strin
   const caller = callerOf(req);
   if (caller) {
     params.From = caller;
+  }
+
+  const displayName = caller === 'anonymous' ? undefined : incomingDisplayName(req.from?.displayName);
+  if (displayName) {
+    params.DisplayName = displayName;
   }
 
   // The call came to this client, so its user is an identity, digits or not.
