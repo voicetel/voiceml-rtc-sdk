@@ -536,11 +536,14 @@ interface ReferralHandoff {
   previousFrom: string | undefined;
 }
 
-type ReferralTarget = { user: string; uri: URI } | { reject: 400 | 403 };
+type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 400 | 403 };
 
 // A Refer-To is followed only to its user at this device's own registration
 // domain, exactly as the first INVITE was addressed. A target at any other
-// host is refused locally rather than sent to the edge.
+// host is refused locally rather than sent to the edge. Its Replaces value
+// becomes a header line of the target INVITE once decoded: one that decodes to
+// a control character (an encoded CR/LF would start a header line of the far
+// end's choosing) or does not decode is refused too.
 function referralTarget(referral: Referral, session: Session): ReferralTarget {
   try {
     const referTo = referral.referTo.uri;
@@ -553,13 +556,19 @@ function referralTarget(referral: Referral, session: Session): ReferralTarget {
     if (host.toLowerCase() !== ownHost.toLowerCase()) {
       return { reject: 403 };
     }
+    const encoded = referral.replaces;
+    const replaces = encoded ? decodeURIComponent(encoded) : undefined;
+    // eslint-disable-next-line no-control-regex
+    if (replaces !== undefined && /[\u0000-\u001f\u007f]/.test(replaces)) {
+      return { reject: 400 };
+    }
     const uri = referTo.clone();
     uri.scheme = 'sip';
     uri.host = ownHost;
     uri.port = undefined;
     uri.clearParams();
     uri.clearHeaders();
-    return { user, uri };
+    return replaces === undefined ? { user, uri } : { user, uri, replaces };
   } catch {
     return { reject: 400 };
   }
@@ -1070,10 +1079,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.referral = { previousSession: previousSession!, previousFrom: this.parameters.From };
     this.parameters.From = partyOf(target.user);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
-    void this.startReferral(referral, session, target.user, target.uri);
+    void this.startReferral(referral, session, target);
   }
 
-  private async startReferral(referral: Referral, session: Session, targetUser: string, targetUri: URI): Promise<void> {
+  private async startReferral(
+    referral: Referral,
+    session: Session,
+    { user: targetUser, uri: targetUri, replaces }: { user: string; uri: URI; replaces?: string },
+  ): Promise<void> {
     try {
       // A direct call has no CallSid. Its referral keeps ringing the client the
       // Refer-To names; an application call runs the application with the new
@@ -1086,9 +1099,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         `X-VoiceML-Outbound-Connection-Id: ${this.outboundConnectionId}`,
         ...(direct ? [`${DIRECT_HEADER}: true`] : []),
       ];
-      const replaces = referral.replaces;
       if (replaces) {
-        extraHeaders.push(`Replaces: ${decodeURIComponent(replaces)}`);
+        extraHeaders.push(`Replaces: ${replaces}`);
       }
       const referredBy = referral.referredBy;
       if (referredBy) {
