@@ -2,7 +2,7 @@
 
 The SDK's original surface is single-call: `device.connect()` refuses while a call is active, and answering an incoming call replaces the call in progress. The additive controls here let a browser or app hold calls, place or answer a second call, swap between them, run a consultation, and hand a call or its audio to another device. Existing clients keep the single-call behaviour: none of it changes unless the new methods are called.
 
-The platform signalling this SDK uses is SIP over WSS. It carries several concurrent dialogs for a device, an in-dialog re-INVITE that holds a call (`sendonly` / `sendrecv`), `BYE`, and the take-over credential of `call.connectToken`. It offers no in-dialog transfer and no conference mixing to the browser. Controls built on what is absent report `unsupported` with a reason instead of emulating them.
+The platform signalling this SDK uses is SIP over WSS. It carries several concurrent dialogs for a device, an in-dialog re-INVITE that holds a call (`sendonly` / `sendrecv`), `BYE`, an incoming `REFER` that asks this device to call a transfer target, and the take-over credential of `call.connectToken`. It offers no application-initiated consult-transfer completion and no conference mixing to the browser. Controls built on what is absent report `unsupported` with a reason instead of emulating them.
 
 The SDK controls browser calls and media only. Parking, pickup, presence, permissions, conference orchestration and other PBX behaviour stay in the application.
 
@@ -119,7 +119,20 @@ if (consult.status === 'ok') {
 
 `device.consult(call, options)` requires the `consult` capability. It holds `call` (and any other active call) and places the consultation as an additional outgoing call. If placing fails, the held calls are resumed. `device.cancelConsult(consultation)` requires the `cancelConsult` capability: it disconnects the consultation call and resumes the original if it is still open. If the original ended meanwhile — for example on a remote hangup — the consultation is ended and the result is still `ok`; if the consultation ended remotely first, cancelling still resumes the original.
 
-`device.completeConsultTransfer(consultation)` always returns `{ status: 'unsupported', reason }`: the platform SIP signalling supported by the SDK has no transfer operation. `device.startThreeWay(first, second)` always returns `{ status: 'unsupported', reason }`: mixing three parties requires a platform bridge, and the SDK does not mix two calls into a three-way conversation. Neither method disconnects, holds or otherwise changes the calls.
+`device.completeConsultTransfer(consultation)` always returns `{ status: 'unsupported', reason }`: completing a consultation transfer is application-coordinated. `device.startThreeWay(first, second)` always returns `{ status: 'unsupported', reason }`: mixing three parties requires a platform bridge, and the SDK does not mix two calls into a three-way conversation. Neither method disconnects, holds or otherwise changes the calls.
+
+### Following a far-end transfer
+
+The built-in SIP transport follows a `REFER` that arrives on an established call. It accepts the referral and sends the target INVITE itself, including the `Replaces` and `Referred-By` information supplied by the referrer. This does not add an application-level transfer control or any PBX routing policy.
+
+The existing `Call` object is adopted onto the new dialog rather than replaced:
+
+- `reconnecting` is raised before the target INVITE, and `reconnected` after it answers; there is no second `accept`, and the call's direction and outbound connection ID stay the same.
+- `parameters.From` names the transfer target. If the new application-routed call carries a CallSid, it replaces the previous one. A direct extension call stays direct; an application-routed call carries the new target in `To`.
+- The old dialog's BYE, CANCEL and final state cannot close the adopted call. Remote media and monitoring move to the new dialog while the existing microphone selection and mute state remain in force; camera video belongs to the old peer and is stopped.
+- If the target refuses while the old dialog is still established, the SDK restores that dialog and its previous `parameters.From`, raises a non-fatal `error`, and then raises `reconnected`. If the old dialog has already ended, the public call ends with the target's failure.
+
+A second REFER arriving while a referral, media offer or reconnection is already in progress is refused with `486`. Custom transports are unchanged: far-end REFER handling is part of the built-in SIP transport, not a new event or export an application has to consume.
 
 ### Device handoff and media handoff
 

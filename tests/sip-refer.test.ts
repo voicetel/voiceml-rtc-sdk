@@ -1,0 +1,157 @@
+// A far-end transfer replaces the dialog underneath the same public Call.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device.js';
+import type { Call } from '../src/call.js';
+import { SipTransport } from '../src/sip/sip-transport.js';
+import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
+import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
+
+const DOMAIN = 'client.vml.voice.tel';
+const NEXT_CALL_SID = 'CA33333333333333333333333333333333';
+const devices: Device[] = [];
+
+function makeDevice() {
+  const registrar = new FakeRegistrar(DOMAIN);
+  registrar.script.inviteBehavior = {
+    mode: 'answer',
+    callSid: 'CA11111111111111111111111111111111',
+    accountSid: 'AC11111111111111111111111111111111',
+  };
+  const transport = new SipTransport({
+    server: 'wss://edge.example.com/ws',
+    domain: DOMAIN,
+    transportConstructor: registrar.transportConstructor(),
+    sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+  });
+  const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'), { transport });
+  devices.push(device);
+  return { device, registrar };
+}
+
+function authenticatedInvites(registrar: FakeRegistrar) {
+  return registrar.received.filter((message) => message.method === 'INVITE' && headerOf(message, 'Proxy-Authorization'));
+}
+
+async function outgoingCall(direct = false): Promise<{ call: Call; registrar: FakeRegistrar }> {
+  const { device, registrar } = makeDevice();
+  if (direct) registrar.script.inviteBehavior = { mode: 'answer' };
+  const call = await device.connect({ params: { To: 'client:bob' }, direct });
+  await waitForOpen(call);
+  return { call, registrar };
+}
+
+async function incomingCall(): Promise<{ call: Call; registrar: FakeRegistrar; accepted: ReturnType<typeof vi.fn> }> {
+  const { device, registrar } = makeDevice();
+  await device.register();
+  const accepted = vi.fn();
+  let call: Call | undefined;
+  device.on('incoming', (incoming) => {
+    call = incoming;
+    call.on('accept', accepted);
+    call.accept();
+  });
+  registrar.sendIncomingInvite({ from: 'bob', callSid: 'CA22222222222222222222222222222222' });
+  await vi.waitFor(() => expect(call).toBeDefined());
+  await waitForOpen(call!);
+  expect(accepted).toHaveBeenCalledOnce();
+  return { call: call!, registrar, accepted };
+}
+
+afterEach(() => {
+  for (const device of devices.splice(0)) device.destroy();
+});
+
+describe('an incoming REFER', () => {
+  it('moves the same application Call to its target and ignores the superseded dialog ending', async () => {
+    const { call, registrar } = await outgoingCall();
+    const accepted = vi.fn();
+    const disconnected = vi.fn();
+    const reconnected = vi.fn();
+    call.on('accept', accepted);
+    call.on('disconnect', disconnected);
+    call.on('reconnected', reconnected);
+    const connectionId = call.outboundConnectionId;
+    registrar.script.inviteBehavior = { mode: 'answer', callSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, {
+      referredBy: `sip:bob@${DOMAIN}`,
+      replaces: 'replaced-call;to-tag=target;from-tag=edge',
+    });
+    // The transferor's old dialog ends as soon as it has sent the REFER. That
+    // is not the end of the replacement dialog the Call is adopting.
+    registrar.sendRemoteBye();
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    await flushMicrotasks();
+    const invites = authenticatedInvites(registrar);
+    expect(invites).toHaveLength(2);
+    expect(invites[1].requestUri).toBe(`sip:carol@${DOMAIN}`);
+    expect(headerOf(invites[1], 'Referred-By')).toBe(`<sip:bob@${DOMAIN}>`);
+    expect(headerOf(invites[1], 'Replaces')).toBe('replaced-call;to-tag=target;from-tag=edge');
+    expect(headerOf(invites[1], 'X-VoiceML-Direct')).toBeUndefined();
+    expect(headerOf(invites[1], 'X-VoiceML-Params')).toContain('"To":"carol"');
+    expect(call.status()).toBe('open');
+    expect(call.direction).toBe('OUTGOING');
+    expect(call.parameters.From).toBe('client:carol');
+    expect(call.parameters.CallSid).toBe(NEXT_CALL_SID);
+    expect(call.outboundConnectionId).toBe(connectionId);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(disconnected).not.toHaveBeenCalled();
+  });
+
+  it('keeps a direct extension call direct to the transfer target', async () => {
+    const { call, registrar } = await outgoingCall(true);
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+
+    registrar.sendRemoteRefer(`sip:1002@${DOMAIN}`);
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    const invites = authenticatedInvites(registrar);
+    expect(invites).toHaveLength(2);
+    expect(invites[1].requestUri).toBe(`sip:1002@${DOMAIN}`);
+    expect(headerOf(invites[1], 'X-VoiceML-Direct')).toBe('true');
+    expect(headerOf(invites[1], 'X-VoiceML-Params')).toContain('"To":"1002"');
+    expect(call.status()).toBe('open');
+    expect(call.parameters.From).toBe('1002');
+    expect(call.parameters.CallSid).toBeUndefined();
+  });
+
+  it('adopts the target without changing an originally incoming Call into a new one', async () => {
+    const { call, registrar, accepted } = await incomingCall();
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { which: 'incoming' });
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+    expect(call.status()).toBe('open');
+    expect(call.direction).toBe('INCOMING');
+    expect(call.parameters.From).toBe('client:carol');
+    expect(accepted).toHaveBeenCalledOnce();
+  });
+
+  it('restores the previous dialog and party when the target refuses', async () => {
+    const { call, registrar, accepted } = await incomingCall();
+    const reconnected = vi.fn();
+    const disconnected = vi.fn();
+    const failure = vi.fn();
+    call.on('reconnected', reconnected);
+    call.on('disconnect', disconnected);
+    call.on('error', failure);
+    registrar.script.inviteBehavior = { mode: 'reject', status: 486, reason: 'Busy Here' };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { which: 'incoming' });
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    await flushMicrotasks();
+    expect(call.status()).toBe('open');
+    expect(call.parameters.From).toBe('client:bob');
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(failure).toHaveBeenCalledOnce();
+    expect(disconnected).not.toHaveBeenCalled();
+  });
+});
