@@ -740,6 +740,59 @@ export class FakeRegistrar {
     this.deliverToClient(msg);
   }
 
+  /** Sends an in-dialog REFER from the remote side on the active outgoing dialog. */
+  sendRemoteRefer(target: string, options: { replaces?: string; referredBy?: string; which?: 'outgoing' | 'incoming' } = {}): void {
+    const replaces = options.replaces ? `?Replaces=${encodeURIComponent(options.replaces)}` : '';
+    const referTo = `Refer-To: <${target}${replaces}>`;
+    const referredBy = options.referredBy ? [`Referred-By: <${options.referredBy}>`] : [];
+    if (options.which === 'incoming') {
+      const dlg = this.lastIncomingDialog;
+      if (!dlg) {
+        throw new Error('No incoming dialog for remote REFER');
+      }
+      dlg.cseq += 1;
+      const msg = [
+        `REFER ${dlg.requestUri} SIP/2.0`,
+        `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKrefer${dlg.cseq}`,
+        'Max-Forwards: 70',
+        `To: ${dlg.toHeader}`,
+        `From: ${dlg.fromHeader}`,
+        `Call-ID: ${dlg.callId}`,
+        `CSeq: ${dlg.cseq} REFER`,
+        referTo,
+        ...referredBy,
+        `Contact: <sip:edge@${this.domain};transport=ws>`,
+        'Content-Length: 0',
+        '',
+        '',
+      ].join('\r\n');
+      this.deliverToClient(msg);
+      return;
+    }
+
+    const dlg = this.lastOutgoingDialog;
+    if (!dlg) {
+      throw new Error('No outgoing dialog for remote REFER');
+    }
+    dlg.remoteCSeq += 1;
+    const msg = [
+      `REFER ${this.lastContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKrefer${dlg.remoteCSeq}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.fromHeader}`,
+      `From: ${dlg.toHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.remoteCSeq} REFER`,
+      referTo,
+      ...referredBy,
+      `Contact: <sip:edge@${this.domain};transport=ws>`,
+      'Content-Length: 0',
+      '',
+      '',
+    ].join('\r\n');
+    this.deliverToClient(msg);
+  }
+
   // --- internal SIP request dispatcher ---
 
   handleClientMessage(raw: string): void {
