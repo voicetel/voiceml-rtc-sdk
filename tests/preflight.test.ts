@@ -615,6 +615,44 @@ describe('a preflight test', () => {
     expect(audio.sources[0].stopped).toBe(true);
   });
 
+  it('ends itself after twenty seconds even when the faked call is never answered', async () => {
+    const audio = stubAudioContext();
+    const { factory, transport, token } = fakeDeviceFactory();
+    const reports: PreflightReport[] = [];
+    const test = Device.runPreflight(token, { deviceFactory: factory, fakeMicInput: true });
+    test.on('completed', (report) => reports.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    expect(test.status).toBe('connecting');
+    expect(media.disconnected).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(test.status).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(test.status).toBe('completed');
+    expect(reports).toHaveLength(1);
+    expect(media.disconnected).toBeGreaterThan(0);
+    expect(transport.destroyed).toBe(true);
+    expect(audio.contexts[0].state).toBe('closed');
+    expect(audio.sources[0].stopped).toBe(true);
+  });
+
+  it('fails after the deadline when placing the call never settles', async () => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const failures: VoiceMLError[] = [];
+    vi.spyOn(transport, 'connect').mockReturnValue(new Promise(() => undefined) as never);
+    const test = Device.runPreflight(token, { deviceFactory: factory, signalingTimeoutMs: 50 });
+    test.on('failed', (error) => failures.push(error));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(60);
+
+    expect(test.status).toBe('failed');
+    expect(failures).toHaveLength(1);
+    expect(transport.destroyed).toBe(true);
+  });
+
   it('makes the fake microphone itself, before the call, and fetches nothing', async () => {
     const audio = stubAudioContext();
     const page = stubFetch();
