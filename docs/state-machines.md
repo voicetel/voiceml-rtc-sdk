@@ -105,6 +105,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
 | non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | also when the page may be cached (`persisted`) and there is a call: one in progress, one being placed, or one that rings |
 | `registering` / `registered` | the page goes into the back/forward cache with no call | `unregistered` | `unregistered` | the connection is closed and stays closed; a `register()` under way rejects, without an `error` event |
+| `registered` | the page goes into the back/forward cache with no call while `unregister()` is unanswered | `unregistered` | `unregistered` | `unregister()` resolves as the connection closes, and the device stays unregistered when the page is back. The registrar can keep the binding until it expires, when the request did not reach it |
 | `unregistered` | the page goes into the back/forward cache with no call | unchanged | none | as above |
 | `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | after `error(31005)` when the connection broke, and without an `error` when it was closed in good order or fell silent |
