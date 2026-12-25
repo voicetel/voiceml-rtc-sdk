@@ -45,6 +45,10 @@ const turn = process.env.TURN_KEY_ID && process.env.TURN_KEY_API_TOKEN
     }
   : undefined;
 const port = Number(process.env.PORT || 3000);
+// Loopback by default: without authentication, exposing this server to the
+// network would let anyone mint a token for any identity. Set HOST explicitly
+// only behind your own authentication.
+const host = process.env.HOST || '127.0.0.1';
 // Optional: an origin allowed to call this server from a browser, such as
 // http://localhost:8080 for the cdn-script-tag example. The Vite examples
 // proxy /api to this server, so they need no CORS.
@@ -108,6 +112,6 @@ const server = createServer(async (request, response) => {
   send(response, 200, { identity, token, expiresAt, ...(iceServers ? { iceServers } : {}) });
 });
 
-server.listen(port, () => {
-  console.log(`Token server on http://localhost:${port}/api/token?identity=alice`);
+server.listen(port, host, () => {
+  console.log(`Token server on http://${host}:${port}/api/token?identity=alice`);
 });
