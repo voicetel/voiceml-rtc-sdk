@@ -536,6 +536,7 @@ interface ReferralHandoff {
   previousParameters: Record<string, string>;
   previousCodec: Codec | undefined;
   previousReconnect: string | undefined;
+  previousOptions: SessionDescriptionHandlerOptions;
 }
 
 type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 400 | 403 };
@@ -1101,6 +1102,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       previousParameters: { ...this.parameters },
       previousCodec: this.codecValue,
       previousReconnect: this.deliveredReconnect,
+      previousOptions: this.sdhOptions,
     };
     this.parameters.From = partyOf(target.user);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
@@ -1195,6 +1197,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     Object.assign(this.parameters, handoff.previousParameters);
     this.codecValue = handoff.previousCodec;
     this.deliveredReconnect = handoff.previousReconnect;
+    // The target captured as a call that starts now. An offer in the previous
+    // dialog with those constraints would open the microphone again.
+    this.sdhOptions = handoff.previousOptions;
     const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
 
     if (String(handoff.previousSession.state) === SIP_STATE.Established && !this.hasEnded()) {
@@ -2888,7 +2893,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         // sip.js closes the one in use once this one has taken its place.
         try {
           await sdh.setLocalMediaStream?.(stream);
-          this.initialInput.markReplaced();
+          this.initialInput.markReplaced(sdh);
+          // The selection stands over what the call was placed or accepted
+          // with, for a dialog that a far-end transfer opens later too.
+          this.wanted = { ...this.wanted, rtcConstraints: {} };
         } catch (error) {
           discard();
           if (this.hasEnded()) {

@@ -16,6 +16,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A transfer target whose answer cannot be applied leaves the call with the previous party.** sip.js hangs up on such an answer and still reports it as accepted, so the call moved to a dialog that was already over and stayed `open` with nobody on it. It is now a refused transfer: the previous dialog, its `parameters`, codec and reconnect token are restored. They are restored after any other refusal too, where a target that had named its own CallSid while it rang left it behind.
 
+- **A call whose microphone was changed keeps one after a far-end transfer.** The change marked the call as needing no microphone of its own for good, so the dialog of the new party was given an empty stream and sent nothing. That dialog now opens the input selected last, which also stands over the constraints the call was placed or accepted with. After a refused transfer the previous dialog keeps its microphone and does not open it again.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
