@@ -1393,10 +1393,16 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     }
     if (!this.audioContext) {
       try {
-        this.audioContext = new AudioContext();
-        this.analyser = this.audioContext.createAnalyser();
+        const context = new AudioContext();
+        this.audioContext = context;
+        this.analyser = context.createAnalyser();
         this.analyser.fftSize = 32;
         this.analyser.smoothingTimeConstant = 0.3;
+        // A context made outside a user gesture starts suspended, and reads
+        // silence until it is resumed.
+        if (context.state === 'suspended') {
+          void context.resume().catch(() => undefined);
+        }
       } catch {
         return;
       }
@@ -1423,7 +1429,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         this.stopPollingVolume();
         return;
       }
-      if (this.analyser) {
+      if (this.analyser && this.audioContext?.state === 'running') {
         this.analyser.getByteFrequencyData(buffer);
         this.emit('inputVolume', average(buffer) / 255);
       }

@@ -103,6 +103,7 @@ localVideo.srcObject = null;
 - The track is stopped even if removal's re-INVITE fails. Audio continues; a later recovery offer can reconcile the media description.
 - Ending the call or destroying the device stops active camera tracks. A capture that resolves after either event is stopped without being attached.
 - Camera operations on one device are serialized. In the SIP transport they also share the media-change queue with `call.hold()`. A held call's offers keep the held direction on every negotiated media section.
+- While a call is held, or silenced by `device.handoffMedia()`, its camera track is disabled (`enabled = false`): the far side gets no picture, and the camera stays open. Resuming enables it again, unless the application had disabled it before. A camera started on a held call sends nothing until the call is resumed. Muting does not affect the camera.
 - ICE and signalling recovery offers retain an attached camera track. They do not reopen a stopped camera or acquire an extra microphone.
 - The SDK stops only tracks it acquired. `getVideoTracks(call)` reads the local call stream; `getScreenShareTracks(call)` remains empty.
 

@@ -564,6 +564,33 @@ describe('waiting and answering', () => {
     foreign!.ignore();
   });
 
+  it('leaves a call waiting while another is being set up, and answers it once that one is open', async () => {
+    const transport = new FakeTransport();
+    const capabilities: TransportCapabilities = { multiCall: true };
+    Object.assign(transport, { capabilities });
+    const device = new Device(TOKEN, { transport, logLevel: 'silent', allowIncomingWhileBusy: true });
+    activeDevices.push(device);
+    const placed = await device.connect();
+    const media = transport.calls[0]!;
+    const waitingMedia = transport.deliver();
+    const [waiting] = device.waitingCalls;
+
+    for (const status of ['connecting', 'ringing']) {
+      expect(placed.status()).toBe(status);
+      await expect(device.answerWaiting(waiting!)).rejects.toThrow('Another call is still being set up');
+      media.ring(true);
+    }
+    expect(waiting!.status()).toBe('pending');
+    expect(waitingMedia.accepted).toBe(0);
+    expect(placed.status()).toBe('ringing');
+
+    media.answer();
+    expect(await device.answerWaiting(waiting!)).toEqual({ status: 'ok', value: waiting });
+    waitingMedia.answer();
+    expect(device.activeCalls).toEqual([waiting]);
+    expect(device.heldCalls).toEqual([placed]);
+  });
+
   it('leaves a call waiting, and the active call untouched, when the hold before answering fails', async () => {
     installAudio();
     const { device, registrar } = makeRig({}, { allowIncomingWhileBusy: true });

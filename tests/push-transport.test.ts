@@ -223,6 +223,34 @@ describe('SipTransport push registration', () => {
     expect(events).toEqual(['push:anonymous']);
   });
 
+  it('does not raise wakeTimeout for a type-less wake redelivered after the INVITE', async () => {
+    vi.useFakeTimers();
+    const mock = makeAdapter({ provider: 'apns', token: 'voip-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    const incomingPush = vi.fn();
+    const wakeTimeout = vi.fn();
+    const incoming = vi.fn();
+    device.on('incomingPush', incomingPush);
+    device.on('wakeTimeout', wakeTimeout);
+    device.on('incoming', incoming);
+    await device.register();
+
+    const push = { type: 'incoming_call', callerNumber: '+15550001111' };
+    mock.emitNotification(push);
+    mock.emitNotification(push);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(incomingPush).toHaveBeenCalledOnce();
+
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(incoming).toHaveBeenCalledTimes(1);
+
+    mock.emitNotification(push);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(incomingPush).toHaveBeenCalledOnce();
+    expect(wakeTimeout).not.toHaveBeenCalled();
+  });
+
   it('does not re-arm a wake for a push redelivered after the INVITE arrived', async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);

@@ -413,7 +413,7 @@ export interface RegistrarScript {
   inviteBehavior:
     | { mode: 'answer'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string; accountSid?: string; ringReconnect?: string; answerReconnect?: string; endpointEvents?: string }
     | { mode: 'ring-only'; ringCode?: 180 | 183; ringWithSdp?: boolean; callSid?: string }
-    | { mode: 'reject'; status: number; reason: string; errorCode?: number }
+    | { mode: 'reject'; status: number; reason: string; errorCode?: number; ringCallSid?: string }
     | { mode: 'never-answer' };
   /** Whether in-dialog INFO DTMF is accepted (default 200). */
   infoStatus: number;
@@ -763,12 +763,14 @@ export class FakeRegistrar {
   /** Sends an in-dialog REFER from the remote side on the active outgoing dialog. */
   sendRemoteRefer(
     target: string,
-    options: { replaces?: string; referredBy?: string; which?: 'outgoing' | 'incoming'; referTo?: string } = {},
+    options: { replaces?: string; referredBy?: string; referredByHeader?: string; which?: 'outgoing' | 'incoming'; referTo?: string } = {},
   ): void {
     const replaces = options.replaces ? `?Replaces=${encodeURIComponent(options.replaces)}` : '';
     // referTo sends a Refer-To value exactly as given (an encoding that does not decode).
     const referTo = `Refer-To: ${options.referTo ?? `<${target}${replaces}>`}`;
-    const referredBy = options.referredBy ? [`Referred-By: <${options.referredBy}>`] : [];
+    // referredByHeader sends a Referred-By value exactly as given, line breaks included.
+    const by = options.referredByHeader ?? (options.referredBy ? `<${options.referredBy}>` : undefined);
+    const referredBy = by === undefined ? [] : [`Referred-By: ${by}`];
     if (options.which === 'incoming') {
       const dlg = this.lastIncomingDialog;
       if (!dlg) {
@@ -1008,6 +1010,16 @@ export class FakeRegistrar {
     }
     if (behavior.mode === 'reject') {
       const extra = behavior.errorCode !== undefined ? [`X-Twilio-Error: ${behavior.errorCode}`] : [];
+      if (behavior.ringCallSid) {
+        // The target rings, named by its own CallSid, before it refuses.
+        this.reply(msg, 180, 'Ringing', [
+          `Contact: <sip:edge@${this.domain};transport=ws>`,
+          ...this.routeHeaders(),
+          `X-Twilio-CallSid: ${behavior.ringCallSid}`,
+        ], '', 'rang');
+        setTimeout(() => this.reply(msg, behavior.status, behavior.reason, extra), 0);
+        return;
+      }
       this.reply(msg, behavior.status, behavior.reason, extra);
       return;
     }

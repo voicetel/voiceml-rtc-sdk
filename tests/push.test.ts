@@ -594,6 +594,54 @@ describe('PushWakeController', () => {
     controller.destroy();
   });
 
+  it('dedups a duplicate type-less wake and ignores a late copy after the INVITE', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    const wakes: PushIncomingCallNotification[] = [];
+    const pushes: PushIncomingCallNotification[] = [];
+    const timeouts: PushIncomingCallNotification[] = [];
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: (n) => {
+        wakes.push(n);
+      },
+      wakeTimeoutMs: 5_000,
+    });
+    controller.on('incomingPush', (n) => pushes.push(n));
+    controller.on('wakeTimeout', (n) => timeouts.push(n));
+    await controller.start();
+
+    const push = { type: 'incoming_call' as const, callerNumber: '+15550009999' };
+    // Both copies before the INVITE count as one anonymous wake.
+    mock.emitNotification(push);
+    mock.emitNotification(push);
+    await flushMicrotasks();
+    expect(pushes).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    expect(controller.pendingWakes).toHaveLength(1);
+
+    expect(controller.noteInviteArrived('sip-callid-1')).toBe('accept');
+    // A late copy after the INVITE must neither alert nor arm a timeout.
+    mock.emitNotification(push);
+    await flushMicrotasks();
+    expect(pushes).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    expect(controller.pendingWakes).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(timeouts).toHaveLength(0);
+
+    // Two different anonymous calls still arm, and both INVITEs are accepted.
+    mock.emitNotification({ type: 'incoming_call', callerNumber: '+15551110000' });
+    mock.emitNotification({ type: 'incoming_call', callerNumber: '+15552220000' });
+    await flushMicrotasks();
+    expect(pushes).toHaveLength(3);
+    expect(controller.noteInviteArrived('sip-callid-2')).toBe('accept');
+    expect(controller.noteInviteArrived('sip-callid-3')).toBe('accept');
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(timeouts).toHaveLength(0);
+    controller.destroy();
+  });
+
   it('drops a redelivered wake push once the INVITE arrived', async () => {
     vi.useFakeTimers();
     const mock = makeMockAdapter();

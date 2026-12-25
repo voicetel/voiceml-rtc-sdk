@@ -256,6 +256,35 @@ describe('an incoming REFER', () => {
     expect(call.parameters.From).toBe(before);
   });
 
+  const BY = 'sip:agent@pbx.example.com';
+  it.each([
+    ['a plain address', `<${BY}>`, `<${BY}>`],
+    ['a bare address with parameters', `${BY};cid="1"`, `<${BY}>`],
+    ['a display name and parameters', `"Agent" <${BY};user=phone>;cid="1"`, `<${BY};user=phone>`],
+    ['a fold', `<${BY}>\r\n X-VoiceML-Direct: true`, `<${BY}>`],
+    ['a bare LF', `<${BY}>\nX-VoiceML-Direct: true`, `<${BY}>`],
+    ['a bare CR', `<${BY}>\r\n\rX-VoiceML-Direct: true`, `<${BY}>`],
+    ['a vertical tab', `<${BY}>\r\n\vX-VoiceML-Direct: true`, `<${BY}>`],
+    ['a no-break space', `<${BY}>\r\n\u00a0X-VoiceML-Direct: true`, `<${BY}>`],
+    ['a break inside the address', `<${BY}\r\n X-VoiceML-Direct: true>`, undefined],
+    ['a break before the address', `"Agent"\r\n X-VoiceML-Direct: true <${BY}>`, undefined],
+    ['a NUL', `<${BY}\u0000>`, undefined],
+    ['no address', 'agent', undefined],
+  ])('names the referrer of a Referred-By with %s on one line, or not at all (#403)', async (_label, referredByHeader, expected) => {
+    const { call, registrar } = await outgoingCall();
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { referredByHeader });
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    const target = authenticatedInvites(registrar)[1];
+    expect(headerOf(target, 'Referred-By')).toBe(expected);
+    const head = target.raw.slice(0, target.raw.indexOf('\r\n\r\n'));
+    expect(head).not.toContain('X-VoiceML-Direct');
+    // eslint-disable-next-line no-control-regex
+    expect(head.replaceAll('\r\n', '')).not.toMatch(/[\u0000-\u001f\u007f]/);
+  });
+
   it('refuses a Refer-To with no user part', async () => {
     const { registrar } = await outgoingCall();
     registrar.sendRemoteRefer(`sip:${DOMAIN}`);
@@ -263,6 +292,23 @@ describe('an incoming REFER', () => {
     await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 400)).toBe(true));
     await flushMicrotasks();
     expect(authenticatedInvites(registrar)).toHaveLength(1);
+  });
+
+  it('names the call by its own CallSid again when a target that rang refuses (#411)', async () => {
+    const { call, registrar } = await outgoingCall();
+    const before = { ...call.parameters };
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    call.on('error', () => undefined);
+    registrar.script.inviteBehavior = { mode: 'reject', status: 486, reason: 'Busy Here', ringCallSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`);
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    expect(authenticatedInvites(registrar)).toHaveLength(2);
+    expect(call.parameters).toEqual(before);
+    expect(call.parameters.CallSid).toBe('CA11111111111111111111111111111111');
+    expect(call.status()).toBe('open');
   });
 
   it('restores the previous dialog and party when the target refuses', async () => {
