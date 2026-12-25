@@ -219,6 +219,32 @@ describe('an incoming REFER', () => {
     expect(authenticatedInvites(registrar)).toHaveLength(1);
   });
 
+  it.each(['incoming', 'outgoing'] as const)('cancels the target INVITE when an originally %s call is hung up meanwhile (#372)', async (which) => {
+    const { call, registrar } = which === 'incoming' ? await incomingCall() : await outgoingCall();
+    const audio = vi.fn();
+    const disconnected = vi.fn();
+    registrar.script.inviteBehavior = { mode: 'ring-only' };
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`, { which });
+    await vi.waitFor(() => expect(registrar.sdhs).toHaveLength(2));
+    await vi.waitFor(() => expect(authenticatedInvites(registrar)).toHaveLength(which === 'incoming' ? 1 : 2));
+    await flushMicrotasks();
+    call.on('audio', audio);
+    call.on('disconnect', disconnected);
+    const target = authenticatedInvites(registrar).at(-1)!;
+
+    // The target's 200 is on its way when the CANCEL leaves.
+    registrar.answerRingingCall();
+    call.disconnect();
+    await flushMicrotasks();
+
+    const toTarget = registrar.received.filter((message) => headerOf(message, 'call-id') === headerOf(target, 'call-id'));
+    expect(toTarget.map((message) => message.method).slice(-3)).toEqual(['CANCEL', 'ACK', 'BYE']);
+    expect(registrar.sdhs[1].closed).toBe(true);
+    expect(audio).not.toHaveBeenCalled();
+    expect(disconnected).toHaveBeenCalledOnce();
+    expect(call.status()).toBe('closed');
+  });
+
   it('refuses a Refer-To with no user part', async () => {
     const { registrar } = await outgoingCall();
     registrar.sendRemoteRefer(`sip:${DOMAIN}`);
@@ -227,6 +253,7 @@ describe('an incoming REFER', () => {
     await flushMicrotasks();
     expect(authenticatedInvites(registrar)).toHaveLength(1);
   });
+
   it('restores the previous dialog and party when the target refuses', async () => {
     const { call, registrar, accepted } = await incomingCall();
     const reconnected = vi.fn();
