@@ -78,7 +78,13 @@ function send(response, status, body) {
 const TOKEN_PATHS = new Set(['/api/token', '/api/voiceml/token']);
 
 const server = createServer(async (request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
+  let url;
+  try {
+    url = new URL(request.url ?? '/', 'http://localhost');
+  } catch {
+    send(response, 400, { error: 'Bad request' });
+    return;
+  }
 
   if (request.method !== 'GET' || !TOKEN_PATHS.has(url.pathname)) {
     send(response, 404, { error: 'Not found' });
