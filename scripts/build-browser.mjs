@@ -44,8 +44,13 @@ export const BUNDLES = Object.freeze({
  * The far-end REFER host check raises the gzipped limit slightly: it rebuilds
  * the target INVITE from the Refer-To user at this device's own registration
  * domain and refuses a foreign host before sending anything.
+ *
+ * The failure paths of a far-end transfer, of registration, of messaging and
+ * of the audio controls (a hang-up, refusal or lost socket at the wrong
+ * moment) raise both limits: each one is handled where it used to leave a
+ * call, a promise or a microphone behind.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 540_000, gzipped: 132_500 });
+export const SIZE_BUDGET = Object.freeze({ minified: 550_000, gzipped: 136_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

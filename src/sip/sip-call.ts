@@ -586,6 +586,13 @@ function isOfferTransactionConflict(error: unknown): boolean {
   return error instanceof Error && OFFER_TRANSACTION_CONFLICTS.has(error.message);
 }
 
+// Whether this device placed the session. The direction of the call does not
+// say: after a far-end transfer an incoming call goes on in a dialog this
+// device placed.
+function isInviter(session: Session): session is Inviter {
+  return typeof (session as Inviter).cancel === 'function';
+}
+
 export class SipTransportCall extends Emitter<TransportCallEvents> implements TransportCall {
   readonly parameters: Record<string, string>;
   readonly customParameters: Map<string, string>;
@@ -1882,6 +1889,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     this.endSession(this.session);
+    // The target of a transfer has this device's microphone before it answers,
+    // and may never answer the CANCEL.
+    if (superseded) {
+      this.session.sessionDescriptionHandler?.close();
+    }
   }
 
   /**
@@ -1916,7 +1928,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // it ends a dialog of the identity that placed it, so it is queued with a
     // termination flag the transport keeps when the user agent is replaced.
     const sent = this.whenConnected(() => {
-      void this.sendEnd(session).catch(() => undefined);
+      void this.sendEnd(session).catch((error: unknown) => {
+        session.userAgent.getLogger('voiceml.call').warn(`The end of the call could not be sent: ${String(error)}`);
+      });
     }, true);
     if (!sent) {
       session.sessionDescriptionHandler?.close();
@@ -1931,8 +1945,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (state === SIP_STATE.Established) {
       await session.bye();
     } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
-      await (this.outgoing
-        ? (session as Inviter).cancel()
+      await (isInviter(session)
+        ? session.cancel()
         : (session as Invitation).reject(REJECT_RESPONSES[this.rejectStatus]));
     }
   }
@@ -3131,10 +3145,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   private emitOpen(): void {
+    if (this.hasEnded()) {
+      return;
+    }
     this.playbackAllowed = true;
     this.wireMediaHandlers();
     this.applyMuteToTracks();
-    if (!this.openEmitted && !this.locallyEnded && !this.ignored) {
+    if (!this.openEmitted) {
       this.openEmitted = true;
       this.emit('open');
       this.startMonitor();
