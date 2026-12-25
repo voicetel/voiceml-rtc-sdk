@@ -763,12 +763,14 @@ export class FakeRegistrar {
   /** Sends an in-dialog REFER from the remote side on the active outgoing dialog. */
   sendRemoteRefer(
     target: string,
-    options: { replaces?: string; referredBy?: string; which?: 'outgoing' | 'incoming'; referTo?: string } = {},
+    options: { replaces?: string; referredBy?: string; referredByHeader?: string; which?: 'outgoing' | 'incoming'; referTo?: string } = {},
   ): void {
     const replaces = options.replaces ? `?Replaces=${encodeURIComponent(options.replaces)}` : '';
     // referTo sends a Refer-To value exactly as given (an encoding that does not decode).
     const referTo = `Refer-To: ${options.referTo ?? `<${target}${replaces}>`}`;
-    const referredBy = options.referredBy ? [`Referred-By: <${options.referredBy}>`] : [];
+    // referredByHeader sends a Referred-By value exactly as given, line breaks included.
+    const by = options.referredByHeader ?? (options.referredBy ? `<${options.referredBy}>` : undefined);
+    const referredBy = by === undefined ? [] : [`Referred-By: ${by}`];
     if (options.which === 'incoming') {
       const dlg = this.lastIncomingDialog;
       if (!dlg) {
