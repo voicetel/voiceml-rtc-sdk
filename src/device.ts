@@ -1610,14 +1610,6 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     const call = this.trackCall(media, 'INCOMING');
     this.arriving.add(call);
-    call.once('accept', () => {
-      this.arriving.delete(call);
-      // A call taken stops the ringtone at once, however many are still
-      // arriving — one ignored does too, and only a call that ends
-      // unanswered rings on for the others. The device does all three; the
-      // parity rows record it.
-      this.sounds.stop('incoming');
-    });
     // No ringtone during a call.
     if (this.audio?.incoming() && !busy) {
       this.sounds.play('incoming');
@@ -1658,23 +1650,30 @@ export class Device extends PublicEmitter<DeviceEvents> {
         }
       },
       ignored: () => this.sounds.stop('incoming'),
+      accepted: () => {
+        // A browser names the devices once the page may use the microphone.
+        void this.audio?.refresh();
+        if (direction === 'INCOMING') {
+          this.arriving.delete(call);
+          // A call taken stops the ringtone at once, however many are still
+          // arriving — one ignored does too, and only a call that ends
+          // unanswered rings on for the others. The device does all three; the
+          // parity rows record it.
+          this.sounds.stop('incoming');
+        } else if (this.audio?.outgoing()) {
+          this.sounds.play('outgoing');
+        }
+      },
+      muted: () => this.syncAudioMute(),
+      failed: (error) => {
+        if (TOKEN_FAULTS.has(error.code)) {
+          detached(() => this.emit('error', error, call));
+        }
+      },
       digits: (digits) => this.sounds.playDigits(digits),
     });
 
     this.callsList.add(call);
-    call.on('error', (error) => {
-      if (TOKEN_FAULTS.has(error.code)) {
-        detached(() => this.emit('error', error, call));
-      }
-    });
-    call.on('mute', () => this.syncAudioMute());
-    // A browser names the devices once the page may use the microphone.
-    call.once('accept', () => {
-      void this.audio?.refresh();
-      if (direction === 'OUTGOING' && this.audio?.outgoing()) {
-        this.sounds.play('outgoing');
-      }
-    });
     return call;
   }
 

@@ -19,8 +19,18 @@ import { encodeConnectToken } from './connect-token.js';
 import { CallDirection, CallStatus } from './types.js';
 import type { AcceptOptions, CallMessage, CallSample, CallerInfo, Codec, FeedbackIssue, FeedbackScore, FeedbackScoreInput, RejectOptions, WarningData } from './types.js';
 
-/** What a call has its device play. */
-export interface CallSounds {
+/**
+ * What a call tells its device, apart from the events: an application that
+ * removes the listeners of a call removes its own, and not the device's. Each
+ * comes before the listeners of its event.
+ */
+export interface CallHooks {
+  /** Its media is up for the first time. */
+  accepted(): void;
+  /** It was muted or unmuted. */
+  muted(): void;
+  /** It has an error to raise. */
+  failed(error: VoiceMLError): void;
   /** It ended, and was neither cancelled nor declined. */
   ended(): void;
   /** It was ignored. */
@@ -166,7 +176,7 @@ export class Call extends PublicEmitter<CallEvents> {
     status: CallStatus,
     private onClose?: (call: Call) => void,
     private beforeAccept?: (call: Call) => void,
-    private readonly sounds?: CallSounds,
+    private readonly hooks?: CallHooks,
   ) {
     super();
 
@@ -175,10 +185,6 @@ export class Call extends PublicEmitter<CallEvents> {
     this.direction = direction;
     this.statusValue = status;
     this.codecValue = media.codec;
-
-    // The Call listens for its own errors: one that the
-    // application does not listen for is not thrown.
-    this.on('error', () => undefined);
 
     media.on('ringing', (hasEarlyMedia) => this.onRinging(hasEarlyMedia));
     media.on('open', () => this.onOpen());
@@ -196,6 +202,21 @@ export class Call extends PublicEmitter<CallEvents> {
     media.on('warningCleared', (...args) => this.relay('warning-cleared', ...args));
     media.on('audio', (audio) => this.relay('audio', audio));
     media.on('messageReceived', (message) => this.relay('messageReceived', message));
+  }
+
+  /**
+   * Raises event with args, and reports whether any listener ran. Unlike the
+   * device's, an `error` that nobody listens for is dropped and not thrown.
+   */
+  override emit<K extends keyof CallEvents>(event: K, ...args: Parameters<CallEvents[K]>): boolean {
+    if (event === 'error') {
+      this.hooks?.failed(args[0] as VoiceMLError);
+      if (this.listenerCount(event) === 0) {
+        return false;
+      }
+    }
+
+    return super.emit(event, ...args);
   }
 
   /**
@@ -278,7 +299,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     this.media.ignore();
     this.close();
-    this.sounds?.ignored();
+    this.hooks?.ignored();
   }
 
   /**
@@ -292,7 +313,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     this.media.disconnect();
     this.close();
-    this.sounds?.ended();
+    this.hooks?.ended();
     this.emit('disconnect', this);
   }
 
@@ -312,6 +333,7 @@ export class Call extends PublicEmitter<CallEvents> {
     const isMuted = this.media.isMuted();
 
     if (wasMuted !== isMuted) {
+      this.hooks?.muted();
       this.emit('mute', isMuted, this);
     }
   }
@@ -384,7 +406,7 @@ export class Call extends PublicEmitter<CallEvents> {
     }
 
     if (this.statusValue !== 'closed') {
-      this.sounds?.digits(digits);
+      this.hooks?.digits(digits);
     }
     void this.send((media) => media.sendDigits(digits));
   }
@@ -571,6 +593,7 @@ export class Call extends PublicEmitter<CallEvents> {
 
     if (!this.wasConnected) {
       this.wasConnected = true;
+      this.hooks?.accepted();
       this.emit('accept', this);
     }
   }
@@ -605,7 +628,7 @@ export class Call extends PublicEmitter<CallEvents> {
       // A listener of the error may have ended it already.
       if (this.statusValue !== 'closed') {
         this.close();
-        this.sounds?.ended();
+        this.hooks?.ended();
         this.emit('disconnect', this);
       }
     };

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Call } from '../src/call';
 import type { CallEvents } from '../src/call';
-import { InvalidArgumentError, InvalidStateError, VoiceMLError, voiceMLError } from '../src/errors';
+import { ErrorCode, InvalidArgumentError, InvalidStateError, VoiceMLError, voiceMLError } from '../src/errors';
 import type { CallDirection, CallMessage, CallSample, CallStatus } from '../src/types';
 import { FakeTransportCall, recorder, settled } from './helpers/fake-transport';
 
@@ -893,5 +893,31 @@ describe('Call.State and Call.CallDirection', () => {
       Closed: 'closed',
     });
     expect(Call.CallDirection).toEqual({ Incoming: 'INCOMING', Outgoing: 'OUTGOING' });
+  });
+});
+
+describe('an error nobody listens for', () => {
+  it('is dropped, and no listener of the SDK shows on the call', () => {
+    const uncaught = vi.fn();
+    vi.stubGlobal('reportError', uncaught);
+    try {
+      const media = new FakeTransportCall();
+      const call = new Call(media, 'OUTGOING', 'open');
+      expect(call.listenerCount('error')).toBe(0);
+      expect(call.eventNames()).toEqual([]);
+
+      const heard = vi.fn();
+      call.on('error', heard);
+      media.fail(ErrorCode.UnknownError);
+      expect(heard).toHaveBeenCalledOnce();
+
+      call.removeAllListeners();
+      media.fail(ErrorCode.UnknownError);
+      expect(call.emit('error', voiceMLError(ErrorCode.UnknownError))).toBe(false);
+      expect(uncaught).not.toHaveBeenCalled();
+      expect(heard).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
