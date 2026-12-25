@@ -6,11 +6,6 @@ dist/
 # Dependencies
 node_modules/
 
-# The Android application of the push check
-scripts/push-wake/android/.gradle/
-scripts/push-wake/android/build/
-scripts/push-wake/android/app/build/
-
 # Coverage and caches
 coverage/
 .vitest/
