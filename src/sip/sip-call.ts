@@ -546,7 +546,11 @@ type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 
 // host is refused locally rather than sent to the edge. Its Replaces value
 // becomes a header line of the target INVITE once decoded: one that decodes to
 // a control character (an encoded CR/LF would start a header line of the far
-// end's choosing) or does not decode is refused too.
+// end's choosing) or does not decode is refused too, and so is a user with one,
+// which the Call would show as its `From`.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
 function referralTarget(referral: Referral, session: Session): ReferralTarget {
   try {
     const referTo = referral.referTo.uri;
@@ -561,8 +565,7 @@ function referralTarget(referral: Referral, session: Session): ReferralTarget {
     }
     const encoded = referral.replaces;
     const replaces = encoded ? decodeURIComponent(encoded) : undefined;
-    // eslint-disable-next-line no-control-regex
-    if (replaces !== undefined && /[\u0000-\u001f\u007f]/.test(replaces)) {
+    if (CONTROL_CHARACTER.test(user + (replaces ?? ''))) {
       return { reject: 400 };
     }
     const uri = referTo.clone();
@@ -973,7 +976,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // response is taken only while the call has this session.
     try {
       await inviter.invite({
-        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
+        sessionDescriptionHandlerModifiers: [
+          this.mediaConfig.codecModifier,
+          this.recordAnswerCodec,
+          // A call that is held stays so with the party it is transferred to.
+          ...(this.held ? [directionModifier('sendonly')] : []),
+        ],
         sessionDescriptionHandlerOptions: this.sdhOptions,
         requestDelegate: {
           // The platform says at once that it has the call.
@@ -1382,9 +1390,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   // Both ends made an offer at once. Each waits a random time, and the one
-  // that placed the call the longer (RFC 3261, 14.1).
+  // that placed the dialog the longer (RFC 3261, 14.1).
   private glareDelay(): number {
-    return this.outgoing ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
+    return this.session && isInviter(this.session) ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
   }
 
   // RFC 3261, 14.1: the call is over, whatever its media does.
