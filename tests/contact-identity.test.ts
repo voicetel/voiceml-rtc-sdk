@@ -2,6 +2,7 @@
 // so that a reload refreshes one binding, and never another tab's.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PushContact } from '../src/push/push-contact.js';
 import { claimTabContact, tabRuntime, type ContactAddress } from '../src/sip/contact-identity.js';
 import { FakeLocks, FakeStorage } from './helpers/fake-tab.js';
 
@@ -169,6 +170,49 @@ describe('a browser that cannot keep an address', () => {
 
     expect(tab).toMatchObject({ address: SECOND, kept: false });
     expect(JSON.parse(storage.items.get(KEY)!)).toEqual(FIRST);
+  });
+
+  it('claims a fresh address for a restored tab when its kept address is held by a duplicate', async () => {
+    const storage = new FakeStorage();
+    const locks = new FakeLocks();
+    const original = await claimTabContact(AOR, FIRST, { storage, locks });
+    // The page is cached: its lock is released, while another tab (with a copy
+    // of the storage) takes the kept address meanwhile.
+    original.release();
+    await Promise.resolve();
+    const duplicate = await claimTabContact(AOR, SECOND, { storage: storage.copy(), locks });
+    expect(duplicate.address).toEqual(FIRST);
+
+    const restored = await claimTabContact(AOR, FIRST, { storage, locks });
+
+    expect(restored.address).not.toEqual(FIRST);
+    expect(restored.kept).toBe(true);
+    expect(restored.address.user).toMatch(/^[a-z0-9]{1,64}$/i);
+    expect(restored.address.host).toMatch(/^[a-z0-9-]{1,64}\.invalid$/i);
+    expect(locks.held.has(`voiceml-rtc:contact:${restored.address.user}@${restored.address.host}`)).toBe(true);
+    expect(JSON.parse(storage.items.get(KEY)!)).toEqual(restored.address);
+    restored.release();
+    duplicate.release();
+    await Promise.resolve();
+    expect(locks.held.size).toBe(0);
+  });
+
+  it('keeps the user agent\'s made-up address apart from the kept one for a later claim', () => {
+    const uri = {
+      user: FIRST.user as string | undefined,
+      host: FIRST.host,
+      setParam: () => undefined,
+      getParam: () => undefined,
+      deleteParam: () => undefined,
+      toString: function () {
+        return `sip:${this.user}@${this.host}`;
+      },
+    };
+    const contact = new PushContact(uri, AOR);
+    contact.rebase(SECOND, null, false);
+    expect(contact.own).toEqual(FIRST);
+    expect(uri.user).toBe(SECOND.user);
+    expect(uri.host).toBe(SECOND.host);
   });
 });
 

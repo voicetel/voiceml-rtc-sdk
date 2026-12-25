@@ -37,6 +37,8 @@ function digest(text: string, seed: number): string {
 }
 
 export class PushContact {
+  /** The address sip.js made up for the user agent, which can be claimed again if a kept one is taken. */
+  private readonly madeUp: { user: string | undefined; host: string };
   /** The device's own address, which serves while there is no push registration: what sip.js made up, or what the tab kept. */
   private made: { user: string | undefined; host: string };
   /** The contact as the last REGISTER had it, and as the registrar has it. */
@@ -49,7 +51,8 @@ export class PushContact {
     private readonly uri: ContactUri,
     private readonly address: string,
   ) {
-    this.made = { user: uri.user, host: uri.host };
+    this.madeUp = { user: uri.user, host: uri.host };
+    this.made = { ...this.madeUp };
   }
 
   /**
@@ -68,9 +71,9 @@ export class PushContact {
     return this.uri.toString() !== before;
   }
 
-  /** The address the device has without a push registration. */
+  /** The address sip.js made up, kept apart from one the tab rebased onto. */
   get own(): { user: string | undefined; host: string } {
-    return { ...this.made };
+    return { ...this.madeUp };
   }
 
   /**
