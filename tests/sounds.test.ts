@@ -183,6 +183,27 @@ describe('an incoming call', () => {
     expect(heard.slice(2)).toEqual(['play disconnect']);
   });
 
+  it('is still followed by the device once the application has removed every listener of the call', async () => {
+    const { device, arrive, open } = await makeRig();
+    const errors: unknown[][] = [];
+    device.on('error', (...args) => errors.push(args));
+    const { call, media } = await arrive();
+    call.removeAllListeners();
+
+    call.accept();
+    await open(media);
+    expect(heard).toEqual(['play incoming looped', 'stop incoming']);
+
+    call.mute(true);
+    expect(device.audio?.muted).toBe(true);
+    call.mute(false);
+    expect(device.audio?.muted).toBe(false);
+
+    const refusal = voiceMLError(20104);
+    media.emit('error', refusal);
+    expect(errors).toEqual([[refusal, call]]);
+  });
+
   it.each<[string, (call: Call, media: FakeTransportCall) => void]>([
     ['reject()', (call) => call.reject()],
     ['ignore()', (call) => call.ignore()],
