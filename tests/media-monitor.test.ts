@@ -135,6 +135,17 @@ describe('a sample', () => {
     expect(samples[0].totals.packetsLostFraction).toBe(100);
   });
 
+  it('clamps a negative total packet loss to zero', async () => {
+    const { connection, samples, seconds } = makeRig();
+    connection.next = { received: 10, lost: -1 };
+    await seconds(1);
+
+    expect(samples[0].packetsLost).toBe(0);
+    expect(samples[0].packetsLostFraction).toBe(0);
+    expect(samples[0].totals.packetsLost).toBe(0);
+    expect(samples[0].totals.packetsLostFraction).toBe(0);
+  });
+
   it('carries the addresses of the pair of ICE in use', async () => {
     const { samples, seconds } = makeRig();
     await seconds(1);

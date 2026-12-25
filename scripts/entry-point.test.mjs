@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,10 +24,10 @@ for (const key of Object.keys(cleanEnv)) {
 }
 cleanEnv.VOICEML_LIVE_ENV = path.join(temp, 'missing-live.env');
 
-function run(script, { args = [], cwd = temp } = {}) {
+function run(script, { args = [], cwd = temp, env = {} } = {}) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd,
-    env: cleanEnv,
+    env: { ...cleanEnv, ...env },
     encoding: 'utf8',
     timeout: 30_000,
   });
@@ -86,16 +86,29 @@ test('the browser build runs instead of exiting 0 silently when its project is m
   assert.match(result.output, /build-browser:/);
 });
 
+test('the demo server reads its settings instead of exiting 0 silently', () => {
+  const result = run(inRepo('demo/serve.mjs'), { cwd: repo, env: { PORT: 'none' } });
+  assert.equal(result.code, 1);
+  assert.match(result.output, /PORT must be/);
+});
+
+test('the check of the pinned versions asks npm instead of exiting 0 silently', () => {
+  // A stand-in npm with one other version, so that the test stays offline.
+  const bin = path.join(temp, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'npm'), "#!/usr/bin/env node\nconsole.log('[\"0.0.0-none\"]');\n", { mode: 0o755 });
+  const result = run(inRepo('scripts/cdn-pins.mjs'), { cwd: repo, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(result.code, 1);
+  assert.match(result.output, /README\.md names .*, which is not on npm/);
+});
+
 test('the source has no template-file main checks left', () => {
-  for (const name of [
-    'scripts/live/run.mjs',
-    'scripts/live/setup.mjs',
-    'scripts/release-guard.mjs',
-    'scripts/changelog-section.mjs',
-    'scripts/build-browser.mjs',
-    'scripts/runtime-support.mjs',
-  ]) {
+  // Every script, so that a new one cannot bring the old check back.
+  const names = ['scripts', 'scripts/live', 'demo'].flatMap((dir) =>
+    readdirSync(path.join(repo, dir)).filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs')).map((name) => `${dir}/${name}`));
+  assert.ok(names.includes('demo/serve.mjs') && names.includes('scripts/live/run.mjs'));
+  for (const name of names) {
     const source = readFileSync(path.join(repo, name), 'utf8');
-    assert.doesNotMatch(source, /import\.meta\.url ===|pathToFileURL\(process\.argv\[1\]\)|fileURLToPath\(import\.meta\.url\) === process\.argv\[1\]/);
+    assert.doesNotMatch(source, /import\.meta\.url ===|pathToFileURL\(process\.argv\[1\]\)|fileURLToPath\(import\.meta\.url\) === process\.argv\[1\]/, name);
   }
 });

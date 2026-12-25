@@ -600,6 +600,18 @@ function referralTarget(referral: Referral, session: Session): ReferralTarget {
   }
 }
 
+/**
+ * The Referred-By of a target INVITE: the SIP address the REFER names, and
+ * nothing else of its header. sip.js hands the header over as raw text, in
+ * which a folded or bare line break is still a line break, and writes what it
+ * is given as it is: copied, it would start header lines of the far end's
+ * choosing. A value with no plain address in front gives no header.
+ */
+function referredByHeader(value: string | undefined): string[] {
+  const uri = /^[^<\p{Cc}]{0,256}<(sips?:[\x21-\x3b\x3d\x3f-\x7e]{1,256})>|^(sips?:[\x21-\x2b\x2d-\x3a\x3d\x40-\x7e]{1,256})/iu.exec(value ?? '');
+  return uri ? [`Referred-By: <${uri[1] ?? uri[2]}>`] : [];
+}
+
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
 // Everything else an SDH or WebRTC rejects with is a local media failure.
 const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
@@ -607,6 +619,10 @@ const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
   'There is an ongoing re-INVITE client transaction.',
   'There is an ongoing re-INVITE server transaction.',
 ]);
+
+function unusableAnswer(): VoiceMLError {
+  return voiceMLError(ErrorCode.MediaConnectionFailed, "The platform's answer could not be applied.");
+}
 
 function isOfferTransactionConflict(error: unknown): boolean {
   return error instanceof Error && OFFER_TRANSACTION_CONFLICTS.has(error.message);
@@ -666,6 +682,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private muted = false;
   /** The one SDK-owned camera track on this call, while its change settles. */
   private videoTrack: MediaStreamTrack | undefined;
+  /** The camera track that was sending when the hold or handoff blanked it. */
+  private blankedVideo: MediaStreamTrack | undefined;
   private held = false;
   /** Silenced without signalling while a handoff moves the call elsewhere. */
   private isolated = false;
@@ -704,6 +722,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private answerDeadlines = new Set<ReturnType<typeof setTimeout>>();
   /** Whether an offer of ours is unanswered. A dialog has one at a time. */
   private offerPending = false;
+  /** Whether a re-INVITE of ours, a hold's included, has no final answer yet. */
+  private offerUnanswered = false;
   private iceRestartPending = false;
   /** When the present media reconnection began; the retry budget counts from it. */
   private mediaReconnectStart = 0;
@@ -1172,10 +1192,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (replaces) {
         extraHeaders.push(`Replaces: ${replaces}`);
       }
-      const referredBy = referral.referredBy;
-      if (referredBy) {
-        extraHeaders.push(`Referred-By: ${referredBy}`);
-      }
+      extraHeaders.push(...referredByHeader(referral.referredBy));
 
       const accepted = referral.accept();
       this.mediaConfig.beginDiscovery?.();
@@ -1730,8 +1747,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * the dialog method just for this offer so the redirect completes the same
    * rollback path as a rejection. The core dialog has already rolled its own
    * signalling state back before this callback runs.
+   *
+   * It also calls the delegate's onAccept for a 200 whose answer the browser
+   * could not apply, once it has hung up over it: `unusable` hears of that one.
    */
-  private invite(session: Session, options: SessionInviteOptions): ReturnType<Session['invite']> {
+  private invite(
+    session: Session,
+    options: SessionInviteOptions,
+    unusable: (error: VoiceMLError) => void,
+  ): ReturnType<Session['invite']> {
     const dialog = session.dialog;
     const requested = options.requestDelegate;
     if (!dialog) {
@@ -1744,7 +1768,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const invite = dialog.invite;
     const restore = (): void => {
       dialog.invite = invite;
+      this.offerUnanswered = false;
     };
+    this.offerUnanswered = true;
 
     dialog.invite = (delegate, requestOptions) => invite.call(dialog, {
       ...(delegate ?? {}),
@@ -1768,6 +1794,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           ...requested,
           onAccept: (response) => {
             restore();
+            if (String(session.state) === SIP_STATE.Terminated) {
+              unusable(unusableAnswer());
+              return;
+            }
             requested?.onAccept?.(response);
           },
           onReject: (response) => {
@@ -1815,7 +1845,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
               reject(voiceMLError(ErrorCode.MediaConnectionFailed, redirected.message, redirected));
             },
           },
-        })
+        }, reject)
           .then(() => {
             this.makingOffer = false;
           })
@@ -2201,6 +2231,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     this.isolated = isolated;
     this.applyMuteToTracks();
+    this.applyCameraState();
     this.applyPlaybackState();
   }
 
@@ -2212,6 +2243,26 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Whether remote playback is suspended: held, or isolated by a handoff. Mute affects the microphone only. */
   private audioIsolated(): boolean {
     return this.held || this.isolated;
+  }
+
+  /**
+   * Blanks the camera of a call that is held or isolated by a handoff: its
+   * direction is still `sendonly`, as the audio's is. What the application had
+   * switched off itself stays off on resume. Mute is the microphone's alone.
+   */
+  private applyCameraState(): void {
+    const { videoTrack } = this;
+    if (this.audioIsolated()) {
+      if (videoTrack?.enabled) {
+        videoTrack.enabled = false;
+        this.blankedVideo = videoTrack;
+      }
+      return;
+    }
+    if (videoTrack && this.blankedVideo === videoTrack) {
+      videoTrack.enabled = true;
+    }
+    this.blankedVideo = undefined;
   }
 
   /** Serializes hold and camera re-INVITEs: one at a time, in the order asked. */
@@ -2236,6 +2287,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         this.held = onHold;
         session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
         this.applyMuteToTracks();
+        this.applyCameraState();
         this.applyPlaybackState();
         return;
       }
@@ -2262,11 +2314,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     ];
     this.makingOffer = true;
     try {
-      await this.request((delegate) =>
+      await this.request((delegate, fail) =>
         this.invite(session, {
           sessionDescriptionHandlerOptions: this.sdhOptions,
           requestDelegate: delegate,
-        }),
+        }, fail),
       );
     } catch (error) {
       if (isOfferTransactionConflict(error)) {
@@ -2351,9 +2403,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   // Sends a request in the dialog, and settles with its answer. sip.js would
   // wait 32 seconds for one that does not come.
-  private request(send: (delegate: Core.OutgoingRequestDelegate) => Promise<unknown>): Promise<void> {
+  private request(
+    send: (delegate: Core.OutgoingRequestDelegate, fail: (error: unknown) => void) => Promise<unknown>,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       const deadline = this.expectAnswer(reject);
+      const fail = (error: unknown): void => {
+        this.forgetAnswer(deadline);
+        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+      };
       const refused: NonNullable<Core.OutgoingRequestDelegate['onReject']> = (response) => {
         this.forgetAnswer(deadline);
         reject(
@@ -2371,10 +2429,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         },
         onReject: refused,
         onRedirect: refused,
-      }).catch((error: unknown) => {
-        this.forgetAnswer(deadline);
-        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
-      });
+      }, fail).catch(fail);
     });
   }
 
@@ -2456,12 +2511,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     try {
+      // Before it is attached: a held call sends no first frame either.
+      this.videoTrack = track;
+      this.applyCameraState();
       if (!(await this.reuseVideoTransceiver(sdh, track))) {
         // sip.js updates only the kinds present here. Passing no audio track is
         // deliberate: the established microphone and its processing stay put.
         await sdh.setLocalMediaStream(this.runtime.createStream([track]));
       }
-      this.videoTrack = track;
       await this.offerVideoChange(session);
     } catch (error) {
       if (this.videoTrack === track) {
@@ -2694,7 +2751,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.iceRestartPending) {
         this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart ended the session.'));
       } else {
-        this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+        // An end that nobody gave a reason for, with an offer of ours out, is
+        // sip.js hanging up over an answer the browser would not take.
+        this.emitClosed(this.pendingEnd ?? { cause: 'hangup', ...(this.offerUnanswered ? { error: unusableAnswer() } : {}) });
       }
     });
   }

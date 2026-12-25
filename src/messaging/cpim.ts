@@ -9,7 +9,7 @@ export const IMDN_TYPE = 'message/imdn+xml';
 const IMDN_NAMESPACE = 'urn:ietf:params:imdn';
 /** VoiceML's own headers: one per media link in the text. */
 const VML_NAMESPACE = 'https://voiceml.voicetel.com/ns/cpim';
-const MEDIA = /^(ME[0-9a-f]{32})\s*;\s*type=([^\s;]+)/i;
+const MEDIA = /^(ME[0-9a-f]{32})\s*;\s*type=([\w.+-]+\/[\w.+-]+)\s*$/i;
 
 /** What a receipt says of a message: it arrived, it was read, or it could not be delivered. */
 export type TextReceiptStatus = 'delivered' | 'read' | 'failed';
@@ -54,7 +54,7 @@ export function buildCpim(message: {
 }): string {
   const headers = [
     `From: <${message.from}>`,
-    `To: <${message.to}>`,
+    `To: <${line(message.to)}>`,
     `DateTime: ${new Date().toISOString()}`,
     `NS: imdn <${IMDN_NAMESPACE}>`,
     `imdn.Message-ID: ${line(message.messageId)}`,
