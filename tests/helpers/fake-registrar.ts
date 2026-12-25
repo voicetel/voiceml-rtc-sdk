@@ -1041,6 +1041,13 @@ export class FakeRegistrar {
     this.reply(invite, status, reason, extra, '', dialog.toTag);
   }
 
+  /** Rings for the last INVITE, one that `never-answer` left without a response. */
+  ringUnansweredInvite(): void {
+    const invite = [...this.received].reverse().find((m) => !m.isResponse && m.method === 'INVITE');
+    if (!invite) throw new Error('No outgoing INVITE');
+    this.reply(invite, 180, 'Ringing', [`Contact: <sip:edge@${this.domain};transport=ws>`], '', 'late-ring');
+  }
+
   /** Answers a ring-only outgoing INVITE with 200 and the answer SDP. */
   answerRingingCall(): void {
     const dialog = this.lastOutgoingDialog;

@@ -18,6 +18,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A call whose microphone was changed keeps one after a far-end transfer.** The change marked the call as needing no microphone of its own for good, so the dialog of the new party was given an empty stream and sent nothing. That dialog now opens the input selected last, which also stands over the constraints the call was placed or accepted with. After a refused transfer the previous dialog keeps its microphone and does not open it again.
 
+- **A far-end transfer nobody answers for returns to the previous party.** When the platform gave no response at all to the target INVITE within 10 seconds, the whole call ended, the healthy previous dialog included. It is now a refused transfer: the INVITE is cancelled and the previous dialog restored. A socket lost while the target is being called gives the transfer up too, and the previous dialog is recovered on the next socket as for any other call.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.

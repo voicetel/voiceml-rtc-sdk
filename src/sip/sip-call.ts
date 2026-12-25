@@ -968,6 +968,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       heard = true;
       this.forgetAnswer(deadline);
     };
+    // A transfer that was given up leaves its INVITE behind, whose answers (the
+    // 487 to its CANCEL at the least) are not this call's any more: each
+    // response is taken only while the call has this session.
     try {
       await inviter.invite({
         sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
@@ -977,6 +980,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           onTrying: onHeard,
           onProgress: (response) => {
             onHeard();
+            if (this.session !== inviter) {
+              return;
+            }
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
               rang = true;
@@ -994,6 +1000,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onAccept: (response) => {
             onHeard();
+            if (this.session !== inviter) {
+              return;
+            }
             // sip.js hands over a 200 whose answer could not be applied too,
             // once it has hung up on it.
             if (String(inviter.state) !== SIP_STATE.Established) {
@@ -1020,7 +1029,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onReject: (response) => {
             onHeard();
-            if (this.locallyEnded) {
+            if (this.locallyEnded || this.session !== inviter) {
               return;
             }
             const status = response.message.statusCode ?? 500;
@@ -1039,7 +1048,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onRedirect: (response) => {
             onHeard();
-            if (this.locallyEnded) {
+            if (this.locallyEnded || this.session !== inviter) {
               return;
             }
             const err = mapSipResponseError(
@@ -1056,8 +1065,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
         },
       });
-      if (!heard && !this.hasEnded()) {
-        deadline = this.expectAnswer((error) => this.fail(error));
+      if (!heard && !this.hasEnded() && this.session === inviter) {
+        deadline = this.expectAnswer((error) => {
+          if (this.referral) {
+            this.failReferral(error);
+          } else if (this.session === inviter) {
+            this.fail(error);
+          }
+        });
       }
     } catch (error) {
       failed = true;
@@ -1184,7 +1199,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     void this.flushPending();
   }
 
-  private failReferral(error: unknown): void {
+  private failReferral(error: unknown, signallingUp = true): void {
     const handoff = this.referral;
     if (!handoff) {
       return;
@@ -1213,9 +1228,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.wireMediaHandlers();
       this.applyMuteToTracks();
       this.emit('error', failure);
-      this.emit('reconnected');
+      if (signallingUp) {
+        this.emit('reconnected');
+        void this.flushPending();
+      }
       this.replayMediaState();
-      void this.flushPending();
       return;
     }
     this.fail(failure);
@@ -1235,12 +1252,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   /** Ends a dialog the public Call no longer owns, without untracking it. */
   private endSupersededSession(session: Session): void {
-    const state = String(session.state);
-    if (state === SIP_STATE.Established) {
-      void session.bye().catch(() => undefined);
-    } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
-      void (session as Inviter).cancel().catch(() => undefined);
-    }
+    this.whenConnected(() => this.sendEndOf(session), true);
     session.sessionDescriptionHandler?.close();
   }
 
@@ -1306,9 +1318,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * The transport has no socket, or could not open another. The call is
    * reconnecting at once, whatever its media does, and says so again for
    * each attempt that fails. A call that is not answered yet has no dialog
-   * to restore, and is left as it is.
+   * to restore, and is left as it is. A far-end transfer whose target has not
+   * answered is given up while the previous dialog is there to go back to:
+   * the answer would not find its way to another socket.
    */
   signallingLost(): void {
+    if (String(this.referral?.previousSession.state) === SIP_STATE.Established) {
+      this.failReferral(voiceMLError(ErrorCode.SignalingConnectionDisconnected), false);
+    }
     if (this.hasEnded() || !this.openEmitted || String(this.session?.state) !== SIP_STATE.Established) {
       return;
     }
@@ -1850,6 +1867,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     this.recoveryPending = false;
     this.emit('reconnected');
+    void this.flushPending();
   }
 
   private failIceRestart(error: VoiceMLError, localMediaFailure?: boolean): void {
@@ -1972,15 +1990,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // A dialog termination (BYE/CANCEL/refusal) must survive an identity change:
     // it ends a dialog of the identity that placed it, so it is queued with a
     // termination flag the transport keeps when the user agent is replaced.
-    const sent = this.whenConnected(() => {
-      void this.sendEnd(session).catch((error: unknown) => {
-        session.userAgent.getLogger('voiceml.call').warn(`The end of the call could not be sent: ${String(error)}`);
-      });
-    }, true);
+    const sent = this.whenConnected(() => this.sendEndOf(session), true);
     if (!sent) {
       session.sessionDescriptionHandler?.close();
       this.onTerminated?.();
     }
+  }
+
+  private sendEndOf(session: Session): void {
+    void this.sendEnd(session).catch((error: unknown) => {
+      session.userAgent.getLogger('voiceml.call').warn(`The end of the call could not be sent: ${String(error)}`);
+    });
   }
 
   // Asynchronous for what sip.js throws, not for what it does: the request
