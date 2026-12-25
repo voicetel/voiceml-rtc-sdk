@@ -28,6 +28,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Starting the camera again no longer grows the call.** Each `startVideo()` after a `stopVideo()` added another video section to every later offer, and the old ones stayed for the rest of the call. The camera is now sent in the section the last one left.
 
+- **A hold whose answer the browser cannot apply is a failure.** sip.js hangs up over such an answer and still reports the re-INVITE as accepted: `hold()` resolved, and the call ended as if the far side had hung up. `hold()` now rejects, and the call ends with `disconnect`, then `error` (53405), after an ICE restart or a recovery offer as well.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.

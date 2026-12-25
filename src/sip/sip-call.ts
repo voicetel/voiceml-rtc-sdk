@@ -604,6 +604,10 @@ const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
   'There is an ongoing re-INVITE server transaction.',
 ]);
 
+function unusableAnswer(): VoiceMLError {
+  return voiceMLError(ErrorCode.MediaConnectionFailed, "The platform's answer could not be applied.");
+}
+
 function isOfferTransactionConflict(error: unknown): boolean {
   return error instanceof Error && OFFER_TRANSACTION_CONFLICTS.has(error.message);
 }
@@ -700,6 +704,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private answerDeadlines = new Set<ReturnType<typeof setTimeout>>();
   /** Whether an offer of ours is unanswered. A dialog has one at a time. */
   private offerPending = false;
+  /** Whether a re-INVITE of ours, a hold's included, has no final answer yet. */
+  private offerUnanswered = false;
   private iceRestartPending = false;
   /** When the present media reconnection began; the retry budget counts from it. */
   private mediaReconnectStart = 0;
@@ -1726,8 +1732,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * the dialog method just for this offer so the redirect completes the same
    * rollback path as a rejection. The core dialog has already rolled its own
    * signalling state back before this callback runs.
+   *
+   * It also calls the delegate's onAccept for a 200 whose answer the browser
+   * could not apply, once it has hung up over it: `unusable` hears of that one.
    */
-  private invite(session: Session, options: SessionInviteOptions): ReturnType<Session['invite']> {
+  private invite(
+    session: Session,
+    options: SessionInviteOptions,
+    unusable: (error: VoiceMLError) => void,
+  ): ReturnType<Session['invite']> {
     const dialog = session.dialog;
     const requested = options.requestDelegate;
     if (!dialog) {
@@ -1740,7 +1753,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const invite = dialog.invite;
     const restore = (): void => {
       dialog.invite = invite;
+      this.offerUnanswered = false;
     };
+    this.offerUnanswered = true;
 
     dialog.invite = (delegate, requestOptions) => invite.call(dialog, {
       ...(delegate ?? {}),
@@ -1764,6 +1779,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           ...requested,
           onAccept: (response) => {
             restore();
+            if (String(session.state) === SIP_STATE.Terminated) {
+              unusable(unusableAnswer());
+              return;
+            }
             requested?.onAccept?.(response);
           },
           onReject: (response) => {
@@ -1811,7 +1830,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
               reject(voiceMLError(ErrorCode.MediaConnectionFailed, redirected.message, redirected));
             },
           },
-        })
+        }, reject)
           .then(() => {
             this.makingOffer = false;
           })
@@ -2258,11 +2277,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     ];
     this.makingOffer = true;
     try {
-      await this.request((delegate) =>
+      await this.request((delegate, fail) =>
         this.invite(session, {
           sessionDescriptionHandlerOptions: this.sdhOptions,
           requestDelegate: delegate,
-        }),
+        }, fail),
       );
     } catch (error) {
       if (isOfferTransactionConflict(error)) {
@@ -2347,9 +2366,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
 
   // Sends a request in the dialog, and settles with its answer. sip.js would
   // wait 32 seconds for one that does not come.
-  private request(send: (delegate: Core.OutgoingRequestDelegate) => Promise<unknown>): Promise<void> {
+  private request(
+    send: (delegate: Core.OutgoingRequestDelegate, fail: (error: unknown) => void) => Promise<unknown>,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       const deadline = this.expectAnswer(reject);
+      const fail = (error: unknown): void => {
+        this.forgetAnswer(deadline);
+        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
+      };
       const refused: NonNullable<Core.OutgoingRequestDelegate['onReject']> = (response) => {
         this.forgetAnswer(deadline);
         reject(
@@ -2367,10 +2392,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         },
         onReject: refused,
         onRedirect: refused,
-      }).catch((error: unknown) => {
-        this.forgetAnswer(deadline);
-        reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
-      });
+      }, fail).catch(fail);
     });
   }
 
@@ -2690,7 +2712,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.iceRestartPending) {
         this.failIceRestart(voiceMLError(ErrorCode.MediaConnectionFailed, 'ICE restart ended the session.'));
       } else {
-        this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+        // An end that nobody gave a reason for, with an offer of ours out, is
+        // sip.js hanging up over an answer the browser would not take.
+        this.emitClosed(this.pendingEnd ?? { cause: 'hangup', ...(this.offerUnanswered ? { error: unusableAnswer() } : {}) });
       }
     });
   }
