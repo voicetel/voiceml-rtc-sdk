@@ -16,6 +16,7 @@
 //
 //   npm run live:setup
 
+import { isMainModule } from '../entry-point.mjs';
 import { loadEnv, saveEnv, envPath, requireSettings } from './env.mjs';
 
 export const NAME = 'voiceml-rtc-live';
@@ -109,7 +110,7 @@ export async function setup(saved = loadEnv(), fetchImpl = fetch) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const values = await setup();
   saveEnv(values);
   console.log(`Saved to ${envPath()}: application ${values.VOICEML_APPLICATION_SID}, key ${values.VOICEML_KEY_SID}, domain ${values.VOICEML_SIP_DOMAIN}.`);
