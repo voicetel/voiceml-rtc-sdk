@@ -50,8 +50,9 @@ The existing `device.calls` remains every call the device holds. Three snapshots
 `call.hold(true)` puts an open call on hold with the existing `sendonly` re-INVITE and `call.hold(false)` resumes it with `sendrecv`. While a call is held:
 
 - the local audio tracks it sends are disabled, so the microphone is not sent to the held call;
+- a camera track the SDK added is disabled, so the held call gets no picture; the camera itself stays open;
 - its remote audio is paused on every output element, including extra speakers; this device does not play a held call;
-- resuming re-enables the tracks and playback, keeping the call's mute state.
+- resuming re-enables the tracks and playback, keeping the call's mute state and a camera track the application had disabled itself.
 
 Muting is separate from holding: a muted call still plays what it receives, and a call that is muted before hold is still muted after resume.
 
@@ -131,7 +132,7 @@ The existing `Call` object is adopted onto the new dialog rather than replaced:
 
 - `reconnecting` is raised before the target INVITE, and `reconnected` after it answers; there is no second `accept`, and the call's direction and outbound connection ID stay the same.
 - `parameters.From` names the transfer target. If the new application-routed call carries a CallSid, it replaces the previous one. A direct extension call stays direct; an application-routed call carries the new target in `To`.
-- The old dialog's BYE, CANCEL and final state cannot close the adopted call. Remote media and monitoring move to the new dialog while the microphone selected last and the mute state remain in force, and a call on hold is offered to the target on hold; camera video belongs to the old peer and is stopped.
+- The old dialog's BYE, CANCEL and final state cannot close the adopted call. Remote media and monitoring move to the new dialog while the microphone selected last and the mute state remain in force, and a call on hold is offered to the target on hold; camera video belongs to the old peer and is stopped, and `device.meeting.startVideo(call)` starts it again.
 - Digits and messages sent while the target has not answered are kept, and go out once the call has a dialog again: the target's, or the old one.
 - If the target refuses while the old dialog is still established, the SDK restores that dialog and its previous `parameters`, raises a non-fatal `error`, and then raises `reconnected`. A target that gives no response within 10 seconds, or whose answer the browser cannot apply, counts as one that refused. If the signalling connection is lost first, the transfer is given up as well, and `reconnected` waits for the old dialog's own recovery. If the old dialog has already ended, the public call ends with the target's failure.
 
