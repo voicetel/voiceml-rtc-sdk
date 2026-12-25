@@ -82,6 +82,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `registering` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `registered` | `unregister()` succeeds | `unregistered` | `unregistered` | resolves |
 | `registered` | `unregister()` fails | unchanged | `error(err)` | rejects |
+| `registered` | `destroy()` while `unregister()` is unanswered | `unregistered` → `destroyed` | as `destroy()` | `unregister()` resolves: the registration is given up either way, and the answer is not waited for |
 | `destroyed` | `unregister()` | unchanged | none | rejects `InvalidStateError` |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early setup succeeds (idle) | unchanged | none before return | resolves `Call` (`OUTGOING`, `connecting`) after initial input, connection and INVITE setup |
 | `unregistered` / `registering` / `registered` | `connect(opts?)` early input / INVITE setup fails | unchanged | none on a Call; no Call is added to `calls` or returned | rejects the setup error; the outgoing slot is free for a retry |

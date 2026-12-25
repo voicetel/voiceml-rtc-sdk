@@ -50,10 +50,10 @@ logout, disable native delivery and destroy the device.
 
 The SDK waits up to five seconds for the initial push registration before
 continuing the SIP connection. A late token refreshes the Contact of an
-already registered device. `scripts/push-wake/android` is a small Android
-application with an adapter for Firebase, and the "Live push wake" workflow
-ends its process and has the platform wake it for a call. Verify the wake
-with your own adapter, too.
+already registered device. The offline binding tests cover the SDK's side of
+push wake; there is no bundled wake application in this repository. Verify the
+wake on your target Android and iOS devices with your own native adapter as
+part of your mobile push matrix.
 
 **Turn the SDK's ringtone off in such an application**, with
 `device.audio?.incoming(false)`: the system rings, and both would play at once.
