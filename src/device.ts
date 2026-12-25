@@ -520,6 +520,15 @@ export class Device extends PublicEmitter<DeviceEvents> {
   /** The expiry notice was still to come then. */
   private expiryNoticeDue = false;
 
+  private adoptToken(token: string): void {
+    try {
+      this.transport.updateToken(token);
+    } catch (error) {
+      this.transport.destroy();
+      throw error;
+    }
+  }
+
   constructor(token: string, options: DeviceOptions = {}) {
     super();
 
@@ -529,6 +538,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     this.mediaRuntime = new MediaRuntime(options);
     this.transport = transportOf(token, options, this.mediaRuntime);
+    this.adoptToken(token);
     if (options.fileInputStream) {
       // No microphone is opened for a call of this device: each takes a clone
       // of the stream, as it does of a microphone chosen with setInputDevice.
@@ -554,7 +564,6 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.audio = this.createAudio();
     this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
-    this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
@@ -1308,8 +1317,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * neither place nor take calls afterwards.
    */
   destroy(): void {
-    this.tearDown(false);
-    detachLogger(this.log);
+    try {
+      this.tearDown(false);
+    } finally {
+      detachLogger(this.log);
+    }
   }
 
   private tearDown(pageClosing: boolean): void {
@@ -1600,6 +1612,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   private onTransportError(error: VoiceMLError): void {
+    if (this.stateValue === 'destroyed') {
+      return;
+    }
     // An expired token ends the registration for good: nothing the
     // transport retries can succeed until a new token is given, so the
     // expiry notice is not left to fire at a token already gone.
