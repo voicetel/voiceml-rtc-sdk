@@ -59,10 +59,10 @@ Set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` and the answer also carries `iceServe
 npm test
 ```
 
-The tests use made-up credentials. They check the header, claims and signature, that the SDK's own `decodeToken` reads the identity and expiry, and the Cloudflare TURN request against a fake `fetch`.
+The tests use made-up credentials. They check the header, claims and signature, that the SDK's own `decodeToken` reads the identity and expiry, and the Cloudflare TURN request against a fake `fetch`, and that the server listens on this machine alone unless `HOST` is set.
 
 ## Before production
 
-- **Authenticate first.** This server gives a token to anyone, for any identity they ask for. It listens on `127.0.0.1` only by default, so it is not reachable from your network; set `HOST` only behind an authenticated reverse proxy. A real endpoint checks who the user is (session, login) and sets the identity itself.
+- **Authenticate first.** This server gives a token to anyone, for any identity they ask for. It listens on `127.0.0.1` only by default, so it is not reachable from your network; set `HOST` only behind an authenticated reverse proxy, or briefly on a network you trust, to try an example on a phone. A real endpoint checks who the user is (session, login) and sets the identity itself.
 - **Keep the secret on the server.** Load it from your secret store, never ship it to a client, and rotate the key if it leaks.
 - **Keep tokens short-lived.** The SDK raises `tokenWillExpire` before `exp`; answer it with `device.updateToken(await fetchToken())`, as the browser examples do.
