@@ -577,7 +577,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private readonly calls = new Set<SipTransportCall>();
   /** Why the socket could not be opened, until the calls have been told. */
   private unopened: VoiceMLError | undefined;
-  /** Attempts the SDK gave up itself. They raise no error. */
+  /** Failures that raise no error: attempts the SDK gave up itself, and what was raised already. */
   private readonly silentFailures = new WeakSet<VoiceMLError>();
   /** What calls could not send while signalling was down, oldest first. */
   private unsent: Array<{ send: () => void; until: number; termination?: boolean }> = [];
@@ -1191,10 +1191,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // A WebSocket that cannot be opened raises an `error` and then a `close`,
   // and the SDK raises an error for each: 31000, and then 31005. A socket
   // the SDK gave up itself is another matter: the SDK says nothing of it.
+  // Several callers can wait for one attempt: the first to hear of it says so.
   private emitFailure(error: VoiceMLError): void {
     if (this.silentFailures.has(error)) {
       return;
     }
+    this.silentFailures.add(error);
     if (error === this.unopened) {
       this.emit('error', voiceMLError(
         ErrorCode.UnknownError,
