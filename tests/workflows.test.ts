@@ -54,9 +54,10 @@ describe('the publish', () => {
   });
 
   it('keeps latest for a new version and gives an older line its own dist-tag', () => {
-    expect(job).toContain('dist-tags.latest');
-    expect(job).toContain('dist_tag="release-${tag%.*}"');
-    expect(job).toContain('dist_tag=latest');
+    // scripts/dist-tag.test.mjs covers the choice. Its failure has to end the
+    // run: `|| true` or a default here would publish an old line as latest.
+    expect(job).toMatch(/^ {10}dist_tag=\$\(node scripts\/dist-tag\.mjs "\$name" "\$tag"\)$/m);
+    expect(all(job, /(dist_tag=)/g)).toHaveLength(1);
   });
 
   it('checks the version against the tag, gates the publish, and publishes idempotently with provenance', () => {

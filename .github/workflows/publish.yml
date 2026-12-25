@@ -85,37 +85,9 @@ jobs:
             exit 1
           fi
           name=$(node -p "require('./package.json').name")
-          case "$tag" in
-            *-*)
-              dist_tag=next
-              prerelease=true
-              ;;
-            *)
-              prerelease=false
-              dist_tag=latest
-              latest=$(npm view "$name" dist-tags.latest --json 2>/dev/null || true)
-              latest=${latest//\"/}
-              if [ -n "$latest" ] && [ "$latest" != null ]; then
-                if ! node -e '
-                  const parse = (value) => {
-                    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-(.*))?$/.exec(value.trim());
-                    if (!match) throw new Error(`not a version: ${value}`);
-                    return { numbers: match.slice(1, 4).map(Number), pre: match[4] ?? "" };
-                  };
-                  const [candidate, current] = process.argv.slice(1).map(parse);
-                  for (let i = 0; i < 3; i++) {
-                    if (candidate.numbers[i] !== current.numbers[i]) {
-                      process.exit(candidate.numbers[i] > current.numbers[i] ? 0 : 1);
-                    }
-                  }
-                  if (candidate.pre === "") process.exit(current.pre === "" ? 1 : 0);
-                  process.exit(current.pre === "" || candidate.pre <= current.pre ? 1 : 0);
-                ' "$tag" "$latest"; then
-                  dist_tag="release-${tag%.*}"
-                fi
-              fi
-              ;;
-          esac
+          case "$tag" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # On a line of its own, so that a lookup npm does not answer ends the run.
+          dist_tag=$(node scripts/dist-tag.mjs "$name" "$tag")
           {
             echo "VERSION=$tag"
             echo "NAME=$name"
