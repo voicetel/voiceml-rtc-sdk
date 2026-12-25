@@ -60,7 +60,11 @@ npm run test:live -- hold forked-ring  # some of them
 ```
 
 Each scenario prints `PASS` or `FAIL` with its duration. The exit status is 0
-only when all of them pass. The phones need outbound UDP to the platform's
+only when all of them pass. Opening a phone and placing a call are each bounded
+to 15 seconds, and the whole run to 180 seconds by default
+(`VOICEML_LIVE_SUITE_TIMEOUT_MS` overrides it), so an unreachable edge ends in a
+`FAIL` line instead of hanging. `SIGINT` or `SIGTERM` stops the run and closes
+the browser and local server. The phones need outbound UDP to the platform's
 media addresses, as any browser phone does (see `docs/sip-transport.md`, ICE).
 
 ## Adding a scenario
