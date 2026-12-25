@@ -41,8 +41,20 @@ export function parseLogLevel(level: LogLevel | undefined, fallback: LogLevelNam
  * or reconnect header: a reconnect credential lets its holder take a call
  * over.
  */
-export function redact(message: string): string {
-  return redactPushToken(message)
+export function redact(message: unknown): string {
+  let text: string;
+  if (typeof message === 'string') {
+    text = message;
+  } else if (message instanceof Error) {
+    text = `${message.name}: ${message.message}`;
+  } else {
+    try {
+      text = String(message);
+    } catch {
+      text = Object.prototype.toString.call(message);
+    }
+  }
+  return redactPushToken(text)
     // SIP allows whitespace before the colon, and a value folded onto the
     // lines that follow, each starting with whitespace.
     .replace(/^((?:Proxy-)?Authorization|X-VoiceML-(?:Bridge-Token|Reconnect))[ \t]*:.*(?:\r?\n[ \t]+.*)*/gim, '$1: [redacted]')
@@ -78,33 +90,34 @@ export class Logger {
     return log;
   }
 
-  trace(message: string): void {
-    this.write(0, message, 'debug');
+  trace(message: unknown, ...rest: unknown[]): void {
+    this.write(0, [message, ...rest], 'debug');
   }
 
-  debug(message: string): void {
-    this.write(1, message, 'debug');
+  debug(message: unknown, ...rest: unknown[]): void {
+    this.write(1, [message, ...rest], 'debug');
   }
 
-  info(message: string): void {
-    this.write(2, message, 'log');
+  info(message: unknown, ...rest: unknown[]): void {
+    this.write(2, [message, ...rest], 'log');
   }
 
-  warn(message: string): void {
-    this.write(3, message, 'warn');
+  warn(message: unknown, ...rest: unknown[]): void {
+    this.write(3, [message, ...rest], 'warn');
   }
 
-  error(message: string): void {
-    this.write(4, message, 'error');
+  error(message: unknown, ...rest: unknown[]): void {
+    this.write(4, [message, ...rest], 'error');
   }
 
-  private write(level: number, message: string, method: 'debug' | 'log' | 'warn' | 'error'): void {
+  private write(level: number, messages: readonly unknown[], method: 'debug' | 'log' | 'warn' | 'error'): void {
     const { threshold } = this.shared;
     if (level < threshold || threshold >= LEVELS.length - 1) {
       return;
     }
 
-    console[method](`[${this.name}] ${redact(message)}`);
+    const line = messages.map((message) => redact(message)).join(' ').replace(/\r\n|\r|\n/g, ' ');
+    console[method](`[${this.name}] ${line}`);
   }
 
   // The static side of this class is the SDK's shared logger, the place the
@@ -117,24 +130,24 @@ export class Logger {
     return Object.freeze({ TRACE: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4, SILENT: 5 });
   }
 
-  static trace(message: string): void {
-    root().logger.trace(message);
+  static trace(message: unknown, ...rest: unknown[]): void {
+    root().logger.trace(message, ...rest);
   }
 
-  static debug(message: string): void {
-    root().logger.debug(message);
+  static debug(message: unknown, ...rest: unknown[]): void {
+    root().logger.debug(message, ...rest);
   }
 
-  static info(message: string): void {
-    root().logger.info(message);
+  static info(message: unknown, ...rest: unknown[]): void {
+    root().logger.info(message, ...rest);
   }
 
-  static warn(message: string): void {
-    root().logger.warn(message);
+  static warn(message: unknown, ...rest: unknown[]): void {
+    root().logger.warn(message, ...rest);
   }
 
-  static error(message: string): void {
-    root().logger.error(message);
+  static error(message: unknown, ...rest: unknown[]): void {
+    root().logger.error(message, ...rest);
   }
 
   /** Sets the shared level, by name or by number. Not persisted. */
