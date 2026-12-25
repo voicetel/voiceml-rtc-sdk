@@ -140,6 +140,10 @@ export class Messages extends PublicEmitter<MessagesEvents> {
   private handler: TextMessageHandler | undefined;
   /** The texts being taken, and those that were, by address and ID. */
   private readonly taking = new Map<string, Promise<boolean>>();
+  /** The texts whose handler is running now, by address and ID. */
+  private readonly takingNow = new Set<string>();
+  /** Read reports requested from a handler, held until that text is taken. */
+  private readonly pendingReads = new Set<string>();
   /** The read receipts already asked for. */
   private readonly read = new Set<string>();
   private waiting: WaitingReceipt[] = [];
@@ -217,6 +221,11 @@ export class Messages extends PublicEmitter<MessagesEvents> {
       return;
     }
 
+    const takeKey = `${user} ${key}`;
+    if (this.takingNow.has(takeKey)) {
+      this.pendingReads.add(takeKey);
+      return;
+    }
     remember(this.read, key);
     void this.report({ user, to: message.from, id: message.id, status: 'read' });
   }
@@ -225,6 +234,8 @@ export class Messages extends PublicEmitter<MessagesEvents> {
   destroy(): void {
     this.handler = undefined;
     if (this.texting) this.texting.receiver = undefined;
+    this.takingNow.clear();
+    this.pendingReads.clear();
     this.waiting = [];
     this.removeAllListeners();
   }
@@ -287,23 +298,40 @@ export class Messages extends PublicEmitter<MessagesEvents> {
       return known;
     }
 
-    const taken = (async () => {
+    this.takingNow.add(key);
+    const taken = Promise.resolve().then(async () => {
       try {
         await this.handler?.(message);
       } catch (error) {
         this.taking.delete(key);
+        this.takingNow.delete(key);
+        this.pendingReads.delete(key);
         this.log.warn(`The message handler failed, so the text was not taken: ${error instanceof Error ? error.message : String(error)}`);
         return false;
       }
+      this.takingNow.delete(key);
+      const readRequested = this.pendingReads.delete(key);
       if (user && wantsDelivery) {
         void this.report({ user, to: message.from, id: message.id, status: 'delivered' });
       }
+      if (readRequested && user) {
+        this.sendRead(user, message);
+      }
       return true;
-    })();
+    });
     this.taking.set(key, taken);
     trim(this.taking);
 
     return taken;
+  }
+
+  private sendRead(user: string, message: Pick<TextMessage, 'id' | 'from'>): void {
+    const key = `${message.from} ${message.id}`;
+    if (this.read.has(key)) {
+      return;
+    }
+    remember(this.read, key);
+    void this.report({ user, to: message.from, id: message.id, status: 'read' });
   }
 
   private async report(receipt: WaitingReceipt): Promise<void> {

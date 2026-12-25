@@ -796,21 +796,25 @@ export class Device extends PublicEmitter<DeviceEvents> {
     const media = await this.placeCallTransport(options, params);
 
     // An incoming call accepted during setup is replaced by the outgoing
-    // one being placed. A listener of that one may
-    // throw, and the device may be gone by now: this call is not exposed
-    // then, but its resources still belong here.
+    // one being placed. Track the outgoing call first, so a listener of the
+    // replaced call that accepts another call or calls disconnectAll() reaches
+    // it too. A listener may throw, and the device may be gone by now: this
+    // call is not exposed live then, but its resources still belong here.
+    const replacing = this.activeCall();
+    const call = this.trackCall(media, 'OUTGOING');
     try {
-      this.activeCall()?.disconnect();
+      replacing?.disconnect();
       this.throwIfDestroyed();
     } catch (error) {
-      media.disconnect();
+      if (call.status() !== 'closed') {
+        call.disconnect();
+      }
       throw error;
     }
 
     if (!this.connected) {
       this.onConnected();
     }
-    const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
     this.sounds.stop('incoming');
 
@@ -846,8 +850,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Answers a waiting incoming call without dropping the calls already on
    * the device: the active call is put on hold first, isolated from the
    * microphone and playback, and the incoming call becomes the active one.
-   * The call must still be `pending`. Requires the `callWaiting` capability;
-   * unsupported transports report unsupported and leave the call waiting.
+   * The call must still be `pending`. While another call is still being set
+   * up it rejects and the call stays waiting. Requires the `callWaiting`
+   * capability; unsupported transports report unsupported and leave the call
+   * waiting.
    */
   async answerWaiting(call: Call, options: AcceptOptions = {}): Promise<CallControlResult<Call>> {
     this.throwIfDestroyed();
@@ -866,6 +872,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
       if (!this.callsList.has(call) || call.status() !== 'pending') {
         throw new InvalidStateError('The call is no longer waiting.');
       }
+      // One that is not open yet cannot be held, and would open beside this one.
+      this.throwIfCallIsSettingUp();
       const held = await this.holdActiveCalls(call);
       if (call.status() !== 'pending') {
         await this.resumeCalls(held);
