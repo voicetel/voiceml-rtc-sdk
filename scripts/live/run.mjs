@@ -18,6 +18,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { isMainModule } from '../entry-point.mjs';
 import { loadEnv, requireSettings } from './env.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -215,7 +216,7 @@ async function main(names) {
   return results;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const results = await main(process.argv.slice(2));
   process.exitCode = results.every((result) => result.ok) ? 0 : 1;
 }

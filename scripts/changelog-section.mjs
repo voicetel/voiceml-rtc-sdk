@@ -11,7 +11,7 @@
 // released without its notes.
 
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from './entry-point.mjs';
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -36,7 +36,7 @@ export function changelogSection(changelog, version, { base } = {}) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   const version = process.argv[2]?.replace(/^v/, '');
   if (!version) {
     console.error('usage: node scripts/changelog-section.mjs <version> [<base URL>]');
