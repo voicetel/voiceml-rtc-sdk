@@ -8,16 +8,21 @@ import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { integerSetting } from '../scripts/live-support.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const port = integerSetting(process.env.PORT, 'PORT', { min: 1, max: 65_535, fallback: 8080 });
 const served = ['demo', 'dist', join('node_modules', 'sip.js', 'lib')];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.map': 'application/json' };
 
-if (!existsSync(join(root, 'dist', 'esm', 'index.js'))) {
-  console.error('There is no build. Run `npm run build` first.');
-  process.exit(1);
+function portSetting(value) {
+  if (value === undefined || value.trim() === '') {
+    return 8080;
+  }
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    console.error(`PORT must be an integer from 1 to 65535, not "${value}".`);
+    process.exit(1);
+  }
+  return port;
 }
 
 // The file a request names, or undefined when it is not one of those served.
@@ -40,23 +45,34 @@ function resolveFile(url) {
     : undefined;
 }
 
-createServer((request, response) => {
-  if (request.url === '/') {
-    response.writeHead(302, { Location: '/demo/' }).end();
-    return;
-  }
+export function createDemoServer() {
+  return createServer((request, response) => {
+    if (request.url === '/') {
+      response.writeHead(302, { Location: '/demo/' }).end();
+      return;
+    }
 
-  const file = resolveFile(request.url ?? '/');
-  if (!file) {
-    response.writeHead(404).end('Not found');
-    return;
-  }
+    const file = resolveFile(request.url ?? '/');
+    if (!file) {
+      response.writeHead(404).end('Not found');
+      return;
+    }
 
-  response.writeHead(200, {
-    'Content-Type': `${types[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`,
-    'Cache-Control': 'no-store',
+    response.writeHead(200, {
+      'Content-Type': `${types[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`,
+      'Cache-Control': 'no-store',
+    });
+    createReadStream(file).pipe(response);
   });
-  createReadStream(file).pipe(response);
-}).listen(port, '127.0.0.1', () => {
-  console.log(`Demo page: http://localhost:${port}/demo/`);
-});
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  if (!existsSync(join(root, 'dist', 'esm', 'index.js'))) {
+    console.error('There is no build. Run `npm run build` first.');
+    process.exit(1);
+  }
+  const port = portSetting(process.env.PORT);
+  createDemoServer().listen(port, '127.0.0.1', () => {
+    console.log(`Demo page: http://localhost:${port}/demo/`);
+  });
+}

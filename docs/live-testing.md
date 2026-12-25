@@ -6,7 +6,7 @@ microphone, call each other on the **VoiceML test account**. It answers the
 questions only a real call can, such as whether a call survives hold on the
 platform's media server.
 
-It uses test-only identities (`live-a-…`, `live-b-…`) on the test account.
+It uses test-only identities (`live_a_…`, `live_b_…`) on the test account.
 It dials no telephone number and touches no customer account. It never runs
 in CI: it needs the test account's credentials and makes real calls.
 
