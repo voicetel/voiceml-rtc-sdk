@@ -4,7 +4,7 @@ A release is a version tag on a commit of `main`. Pushing the tag starts the
 **Publish** workflow (`.github/workflows/publish.yml`), which runs the whole
 of CI on the tagged commit and then, from a clean checkout of that commit:
 
-1. checks that the tag, `package.json`, `package-lock.json` and
+1. checks that the commit is on `main`, that the tag, `package.json`, `package-lock.json` and
    `src/version.ts` name the same version, and that `CHANGELOG.md` has an
    entry for it;
 2. runs the publish gate (`scripts/release-guard.mjs`): the working tree is
@@ -110,7 +110,10 @@ again on the merge.
 
 A version with a pre-release part (`1.2.0-rc.1`) is published under the npm
 dist-tag `next`, not `latest`, and its GitHub Release is marked as a
-pre-release.
+pre-release. A version older than npm's `latest` (`0.7.5` after `0.8.0`) goes
+out under the tag of its line, `release-0.7`, so that `latest` never moves
+back. If npm does not say what `latest` is, the run stops before it publishes
+anything (`scripts/dist-tag.mjs`).
 
 ## 2. Tag the merge commit
 
