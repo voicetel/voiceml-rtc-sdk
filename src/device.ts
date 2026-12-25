@@ -846,8 +846,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Answers a waiting incoming call without dropping the calls already on
    * the device: the active call is put on hold first, isolated from the
    * microphone and playback, and the incoming call becomes the active one.
-   * The call must still be `pending`. Requires the `callWaiting` capability;
-   * unsupported transports report unsupported and leave the call waiting.
+   * The call must still be `pending`. While another call is still being set
+   * up it rejects and the call stays waiting. Requires the `callWaiting`
+   * capability; unsupported transports report unsupported and leave the call
+   * waiting.
    */
   async answerWaiting(call: Call, options: AcceptOptions = {}): Promise<CallControlResult<Call>> {
     this.throwIfDestroyed();
@@ -866,6 +868,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
       if (!this.callsList.has(call) || call.status() !== 'pending') {
         throw new InvalidStateError('The call is no longer waiting.');
       }
+      // One that is not open yet cannot be held, and would open beside this one.
+      this.throwIfCallIsSettingUp();
       const held = await this.holdActiveCalls(call);
       if (call.status() !== 'pending') {
         await this.resumeCalls(held);
