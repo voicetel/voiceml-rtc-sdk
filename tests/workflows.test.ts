@@ -47,6 +47,18 @@ describe('the publish', () => {
     expect(all(publish, /secrets\.(\w+)/g)).toEqual(['NPM_TOKEN']);
   });
 
+  it('requires the tagged commit to be on main', () => {
+    expect(job).toContain('fetch-depth: 0');
+    expect(job).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main');
+    expect(job).toContain('git merge-base --is-ancestor HEAD origin/main');
+  });
+
+  it('keeps latest for a new version and gives an older line its own dist-tag', () => {
+    expect(job).toContain('dist-tags.latest');
+    expect(job).toContain('dist_tag="release-${tag%.*}"');
+    expect(job).toContain('dist_tag=latest');
+  });
+
   it('checks the version against the tag, gates the publish, and publishes idempotently with provenance', () => {
     expect(job).toContain('src/version.ts');
     expect(job).toContain('node scripts/changelog-section.mjs');
@@ -55,5 +67,6 @@ describe('the publish', () => {
     expect(all(job, /if npm view "(\$\w+)@\$VERSION" version/g)).toEqual(['$NAME', '$GITHUB_NAME']);
     expect(job).toContain("GITHUB_NAME: '@voicetel/voiceml-rtc'");
     expect(job).toContain('gh release create "$GITHUB_REF_NAME"');
+    expect(job).not.toContain('actions: read');
   });
 });
