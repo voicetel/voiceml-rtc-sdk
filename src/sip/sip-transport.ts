@@ -639,7 +639,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   /** The lifetime the registrar granted the latest registration, when its answer said one. */
   private grantedExpires: number | undefined;
   private keepTimer: ReturnType<typeof setTimeout> | undefined;
-  private settleUnregister: (() => void) | undefined;
+  /** What settles each unregister() under way, when its answer cannot come any more. */
+  private readonly unregistering = new Set<() => void>();
   /** `registering` was raised, and what came of it was not yet. */
   private restoring = false;
   /** The page is in the back/forward cache: no connection is opened. */
@@ -1060,6 +1061,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.adoptToken(token, next);
     this.events.clear();
     this.retireUserAgent(ua, registerer, contact);
+    this.abandonUnregister();
 
     this.registrationEnded();
     // Reconnect the new identity, and the retired agents that still owe a
@@ -1260,8 +1262,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     // sip.js refuses a second REGISTER while one is unanswered.
     await this.registerPromise?.catch(() => undefined);
-    if (this.registerer) {
-      await settled(this.registerer);
+    const refresh = this.registerer && settled(this.registerer);
+    if (refresh) {
+      await this.untilAbandoned((resolve) => void refresh.then(resolve));
     }
 
     if (!this.registerer) {
@@ -1273,8 +1276,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const { contact, userAgent } = this;
     clearRegistererAuthHeaders(reg);
     contact?.offer();
-    await new Promise<void>((resolve, reject) => {
-      this.settleUnregister = resolve;
+    await this.untilAbandoned((resolve, reject) => {
       const refused: NonNullable<Core.OutgoingRequestDelegate['onReject']> = (response) => {
         clearRegistererAuthHeaders(reg);
         this.keepRegistration(reg);
@@ -1308,9 +1310,25 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         .catch((error: unknown) => {
           reject(asVoiceMLError(error, ErrorCode.SignalingConnectionError));
         });
-    }).finally(() => {
-      this.settleUnregister = undefined;
     });
+  }
+
+  // A wait of unregister(). The end of the user agent or of its socket settles
+  // it too: the device is unregistered with either, and sip.js drops the
+  // request without a word.
+  private untilAbandoned(wait: (resolve: () => void, reject: (error: VoiceMLError) => void) => void): Promise<void> {
+    let end: () => void;
+    return new Promise<void>((resolve, reject) => {
+      end = resolve;
+      this.unregistering.add(end);
+      wait(resolve, reject);
+    }).finally(() => this.unregistering.delete(end));
+  }
+
+  private abandonUnregister(): void {
+    for (const end of this.unregistering) {
+      end();
+    }
   }
 
   // A refused unregister() leaves the device registered, and has to keep it
@@ -1697,6 +1715,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     const closeError = voiceMLError(ErrorCode.TransportError, 'Transport has been destroyed.');
     this.cancelCloseWaits(closeError);
     this.abandonWaiters(closeError);
+    this.abandonUnregister();
 
     const reg = this.registerer;
     this.registerer = undefined;
@@ -2644,7 +2663,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.registrationEnded();
     // The device is unregistered with its socket, which is what unregister()
     // waits for. sip.js would say so after 32 seconds.
-    this.settleUnregister?.();
+    this.abandonUnregister();
     this.scheduleReconnect();
   }
 
