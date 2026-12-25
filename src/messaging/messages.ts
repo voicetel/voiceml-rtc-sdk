@@ -26,6 +26,7 @@ const REMEMBERED = 500;
 const MAX_WAITING_RECEIPTS = 100;
 
 const OK = 200;
+const BAD_REQUEST = 400;
 const NOT_NOW = 480;
 const UNSUPPORTED_TYPE = 415;
 
@@ -120,6 +121,15 @@ function addressOf(to: string, self: string): string {
   }
 
   return `sip:${user}@${domain}`;
+}
+
+/** A received address must round-trip through the same parser used for replies. */
+function receivedAddress(address: string): string | undefined {
+  try {
+    return addressOf(address, address);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -238,6 +248,12 @@ export class Messages extends PublicEmitter<MessagesEvents> {
 
   // Answers a MESSAGE: the status of the SIP response.
   private async receive(raw: TransportText): Promise<number> {
+    const from = receivedAddress(raw.from);
+    if (!from) return BAD_REQUEST;
+    return this.receiveValid({ ...raw, from });
+  }
+
+  private async receiveValid(raw: TransportText): Promise<number> {
     const envelope = mediaType(raw.contentType) === CPIM_TYPE ? parseCpim(raw.body) : undefined;
     const contentType = envelope?.contentType ?? (mediaType(raw.contentType) || 'text/plain');
     const content = envelope?.content ?? raw.body;
@@ -293,16 +309,20 @@ export class Messages extends PublicEmitter<MessagesEvents> {
   private async report(receipt: WaitingReceipt): Promise<void> {
     const { texting } = this;
     const self = texting?.address;
+    // An invalid target cannot be repaired by a later registration. Drop it
+    // rather than filling the waiting queue with receipts that always fail.
+    const target = receivedAddress(receipt.to);
+    if (!target) return;
     if (texting?.ready && self && this.user() === receipt.user) {
       try {
         const content = buildCpim({
           from: self,
-          to: receipt.to,
+          to: target,
           messageId: newId(),
           content: buildReceipt(receipt.id, receipt.status, self),
           contentType: IMDN_TYPE,
         });
-        await texting.send(receipt.to, content, CPIM_TYPE);
+        await texting.send(target, content, CPIM_TYPE);
         return;
       } catch (error) {
         this.log.debug(`A receipt could not be sent and waits: ${error instanceof Error ? error.message : String(error)}`);

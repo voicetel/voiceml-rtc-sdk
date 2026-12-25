@@ -155,6 +155,26 @@ describe('a text that arrives', () => {
     expect(receipts()).toEqual([]);
   });
 
+  it.each([
+    'sip:a%0d%0aX:%201@host',
+    'sip:a%40evil@host',
+    'sip:%2B1555%20123@host',
+  ])('refuses the malformed sender %s without queuing a receipt', async from => {
+    const { device, registrar, answersTo, receipts } = makeRig();
+    const handler = vi.fn();
+    device.messages.setHandler(handler);
+    await device.register();
+
+    const body = buildCpim({
+      from: BOB, to: ALICE, messageId: 'bad-address', content: 'hello', contentType: 'text/plain', requestReceipts: true,
+    });
+    registrar.sendText({ from, callId: 'bad-address', contentType: 'message/cpim', body });
+
+    await vi.waitFor(() => expect(answersTo('bad-address')).toEqual([400]));
+    expect(handler).not.toHaveBeenCalled();
+    expect(receipts()).toEqual([]);
+  });
+
   it('delivers a text that only starts like an IMDN report', async () => {
     const { device, registrar, answersTo } = makeRig();
     const got: TextMessage[] = [];
@@ -187,6 +207,17 @@ describe('a text that arrives', () => {
 });
 
 describe('a text that is sent', () => {
+  it('keeps a receipt target on one CPIM header line', () => {
+    const body = buildCpim({
+      from: BOB,
+      to: `sip:bob@${DOMAIN}>\r\nX-Injected: yes`,
+      messageId: 'm1',
+      content: 'hello',
+      contentType: 'text/plain',
+    });
+    expect(body).not.toContain('\r\nX-Injected:');
+  });
+
   it('goes out authenticated, asking for receipts, and resolves when the platform took it', async () => {
     const { device, registrar } = makeRig();
     await device.register();
