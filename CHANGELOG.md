@@ -10,6 +10,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Hanging up during a far-end transfer cancels the INVITE to its target.** On a call that was originally incoming the target INVITE was never cancelled, so the target went on ringing and its media handler kept the microphone. It is now cancelled whichever way the call was placed, its media is closed at once, and a target that answers all the same is hung up on without opening any media.
 
+- **Digits and messages sent during a far-end transfer are delivered when it is over.** They were kept for an answer that had already come once, so their promises never settled and every later `sendDigits()` on the call waited behind them. They now go out in order on the dialog the call goes on in: the new party's, or the previous one when the target refuses.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
