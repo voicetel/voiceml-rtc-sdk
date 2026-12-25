@@ -446,6 +446,145 @@ describe('the call-time microphone and the other inputs', () => {
   });
 });
 
+describe('a fileInputStream and what is no selection of a microphone', () => {
+  const headset = { kind: 'audioinput', deviceId: 'headset', label: 'Headset' };
+  const fallback = { kind: 'audioinput', deviceId: 'default', label: 'Default' };
+  let listed: object[];
+  let listeners: Array<() => void>;
+
+  beforeEach(() => {
+    listed = [fallback, headset];
+    listeners = [];
+    Object.assign(navigator.mediaDevices, {
+      enumerateDevices: async () => listed,
+      addEventListener: (_: string, listener: () => void) => listeners.push(listener),
+    });
+  });
+
+  async function fileRig() {
+    const registrar = new FakeRegistrar(DOMAIN);
+    const transport = new SipTransport({ domain: DOMAIN, transportConstructor: registrar.transportConstructor() });
+    const fileInputStream = new Stream(new Track('file')) as unknown as MediaStream;
+    const device = new Device(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600), { transport, fileInputStream });
+    devices.push(device);
+    await ready(device);
+    const place = async (): Promise<Call> => {
+      const call = await device.connect({ params: { To: 'client:bob' } });
+      await vi.waitFor(() => expect(call.status()).toBe('open'));
+      await flush();
+      return call;
+    };
+    return { device, place, audio: device.audio! };
+  }
+
+  async function plug(...devicesListed: object[]): Promise<void> {
+    listed = devicesListed;
+    listeners.forEach((listener) => listener());
+    await flush();
+    await flush();
+  }
+
+  // Not awaited: one that opens a microphone waits for it, and none is supplied.
+  it.each<[string, (audio: NonNullable<Device['audio']>) => unknown]>([
+    ['setAudioConstraints()', (audio) => audio.setAudioConstraints({ echoCancellation: false })],
+    ['unsetAudioConstraints()', (audio) => audio.unsetAudioConstraints()],
+    ['a devicechange', () => plug(fallback)],
+    ['addProcessor()', (audio) => audio.addProcessor(processor())],
+  ])('%s leaves the call and the next one on the file', async (_, change) => {
+    const { device, place, audio } = await fileRig();
+    const call = await place();
+
+    void change(audio);
+    await flush();
+    expect(requests).toHaveLength(0);
+    expect(sent(0)).toBe('file-c');
+    expect(audio.inputDevice).toBeNull();
+
+    await hangUp(call);
+    await place();
+    expect(requests).toHaveLength(0);
+    expect(sent(1)).toBe('file-c');
+    expect(device.calls).toHaveLength(1);
+  });
+
+  it('setAudioConstraints() with no call leaves the next one on the file, and holds for a microphone chosen later', async () => {
+    const { place, audio } = await fileRig();
+    await audio.setAudioConstraints({ echoCancellation: false });
+    await place();
+    expect(requests).toHaveLength(0);
+    expect(sent(0)).toBe('file-c');
+
+    const choosing = audio.setInputDevice('headset');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].constraints).toEqual({ audio: { echoCancellation: false, deviceId: { exact: 'headset' } } });
+    supply(requests[0], 'headset');
+    await choosing;
+    await flush();
+    expect(sent(0)).toBe('headset-c');
+
+    // The microphone is the input now: constraints reacquire it again.
+    void audio.unsetAudioConstraints();
+    await flush();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('a file given over a chosen microphone stays when that one is unplugged, and gives way when it is chosen again', async () => {
+    const { device } = makeRig();
+    await ready(device);
+    const audio = device.audio!;
+    const choosing = audio.setInputDevice('headset');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    supply(requests[0], 'headset');
+    await choosing;
+    const call = await device.connect({ params: { To: 'client:bob' } });
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+    const file = new Stream(new Track('file')) as unknown as MediaStream;
+    device.updateOptions({ fileInputStream: file });
+    await flush();
+    expect(sent(0)).toBe('file-c');
+
+    void audio.setAudioConstraints({ echoCancellation: false });
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    void audio.setInputDevice('headset');
+    await flush();
+    expect(requests).toHaveLength(2);
+    supply(requests[1], 'headset-again');
+    await flush();
+    expect(sent(0)).toBe('headset-again-c');
+
+    device.updateOptions({ fileInputStream: file });
+    await flush();
+    await plug(fallback);
+    expect(audio.inputDevice).toBeNull();
+    expect(requests).toHaveLength(2);
+    expect(sent(0)).toBe('file-c');
+  });
+
+  it('a file given during a call that captures through a processor stays for the next call', async () => {
+    const { device } = makeRig();
+    await ready(device);
+    const p = processor();
+    await add(device, p);
+    const call = await outgoing(device);
+    await vi.waitFor(() => expect(call.status()).toBe('open'));
+    await flush();
+    device.updateOptions({ fileInputStream: new Stream(new Track('file')) as unknown as MediaStream });
+    await flush();
+    void device.audio!.removeProcessor(p);
+    await flush();
+    expect(p.destroyed).toEqual(p.made);
+
+    await hangUp(call);
+    expect(isLive(p.given[0])).toBe(false);
+    await device.connect({ params: { To: 'client:bob' } });
+    await flush();
+    expect(requests).toHaveLength(1);
+    expect(sent(1)).toBe('file-c');
+  });
+});
+
 describe('the call-time microphone and a selection in flight', () => {
   it('a call placed while a selection opens waits for it, and sends the chosen microphone through the processor', async () => {
     const { device } = makeRig();
