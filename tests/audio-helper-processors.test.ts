@@ -548,6 +548,25 @@ describe('a pass-through processor does not have its source stopped', () => {
     expect(live(mic)).toBe(true);
   });
 
+  it('a failed reacquisition keeps the live call and later calls on a live processed stream', async () => {
+    const { helper, getUserMedia, heldInputs } = await makeRig();
+    const p = processor('p');
+    await helper.addProcessor(p);
+    const processed = helper.localProcessedStream!;
+    const callInput = heldInputs.at(-1)!;
+    expect(live(processed)).toBe(true);
+    expect(live(callInput)).toBe(true);
+
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('busy'), { name: 'NotReadableError' }));
+    await expect(helper.removeProcessor(p)).rejects.toThrow();
+
+    expect(live(processed)).toBe(true);
+    expect(live(callInput)).toBe(true);
+    expect(live(helper.inputStream)).toBe(true);
+    expect(helper.localProcessedStream).toBe(processed);
+    expect(p.destroyProcessedStream).not.toHaveBeenCalledWith(processed);
+  });
+
   it('a local processor that hands back the microphone: destroy() still closes the microphone it held', async () => {
     const { helper, streams } = await makeRig();
     const p = passThrough();
