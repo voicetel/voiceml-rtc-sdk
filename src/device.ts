@@ -1261,10 +1261,13 @@ export class Device extends PublicEmitter<DeviceEvents> {
       const onError = (error: VoiceMLError): void => {
         lastError = error;
       };
-      const onDisconnect = (): void => {
+      const ended = (): void => {
         cleanup();
         reject(lastError ?? new InvalidStateError('The call ended before the handoff completed.'));
       };
+      // A call whose own media failed raises the reason right after its
+      // disconnect: it is listened for until then.
+      const onDisconnect = (): void => queueMicrotask(ended);
       call.once('accept', onAccept);
       call.on('error', onError);
       call.once('disconnect', onDisconnect);
@@ -1272,8 +1275,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
         cleanup();
         resolve();
       } else if (call.status() === 'closed') {
-        cleanup();
-        reject(lastError ?? new InvalidStateError('The call ended before the handoff completed.'));
+        ended();
       }
     });
   }
