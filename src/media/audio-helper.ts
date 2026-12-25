@@ -689,10 +689,23 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       void this.sink.rerouteRemote?.().catch(() => undefined);
       return Promise.resolve();
     }
-    this.destroyLocalProcessedStream();
+    // A pass-through processor's stream is the microphone itself: its
+    // teardown does not stop the microphone, so it can be released now. A
+    // separate processed stream stays alive until the reacquisition commits
+    // (as replaceLocalProcessedStream does), so a failed capture leaves
+    // calls sending through the stream they already hold.
+    this.releaseProcessedOnRemoval();
     this.localProcessor = null;
     this.localGeneration += 1;
     return this.inTurn(() => this.restartInputStreams());
+  }
+
+  private releaseProcessedOnRemoval(): void {
+    const processed = this.processedLocal;
+    if (processed && processed.stream !== processed.source) {
+      return;
+    }
+    this.destroyLocalProcessedStream();
   }
 
   /**
