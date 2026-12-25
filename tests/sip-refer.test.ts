@@ -294,6 +294,23 @@ describe('an incoming REFER', () => {
     expect(authenticatedInvites(registrar)).toHaveLength(1);
   });
 
+  it('names the call by its own CallSid again when a target that rang refuses (#411)', async () => {
+    const { call, registrar } = await outgoingCall();
+    const before = { ...call.parameters };
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+    call.on('error', () => undefined);
+    registrar.script.inviteBehavior = { mode: 'reject', status: 486, reason: 'Busy Here', ringCallSid: NEXT_CALL_SID };
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`);
+
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    expect(authenticatedInvites(registrar)).toHaveLength(2);
+    expect(call.parameters).toEqual(before);
+    expect(call.parameters.CallSid).toBe('CA11111111111111111111111111111111');
+    expect(call.status()).toBe('open');
+  });
+
   it('restores the previous dialog and party when the target refuses', async () => {
     const { call, registrar, accepted } = await incomingCall();
     const reconnected = vi.fn();
