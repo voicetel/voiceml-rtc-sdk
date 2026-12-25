@@ -298,6 +298,36 @@ describe('SipTransport push registration', () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
+  it('registers nothing for a new push token while an expired access token keeps the device from it', async () => {
+    const mock = makeAdapter({ provider: 'fcm', token: 'one' });
+    const { registrar, device } = makeRig(mock.adapter);
+    await device.register();
+    const events: string[] = [];
+    device.on('registering', () => events.push('registering'));
+    device.on('registered', () => events.push('registered'));
+    device.on('unregistered', () => events.push('unregistered'));
+    device.on('error', ({ code }) => events.push(`error ${code}`));
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 20104 };
+    mock.emitToken({ provider: 'fcm', token: 'two' });
+    await flush();
+    expect(events).toEqual(['unregistered', 'error 20104']);
+    events.length = 0;
+    registrar.script.registerReject = undefined;
+    const asked = registrar.received.length;
+
+    mock.emitToken({ provider: 'fcm', token: 'three' });
+    await flush();
+    expect(events).toEqual([]);
+    expect(registrar.received).toHaveLength(asked);
+
+    // A fresh access token ends the pause, and registers the newest push token.
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    await flush();
+    expect(events).toEqual(['registering', 'registered']);
+    const last = registrar.received.filter(({ method }) => method === 'REGISTER').map((message) => headerOf(message, 'contact')!);
+    expect(last.some((contact) => contact.includes('three'))).toBe(true);
+  });
+
   it('does not report a call accepted here as ended while its media is being set up', async () => {
     const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
     const { registrar, device } = makeRig(mock.adapter);
