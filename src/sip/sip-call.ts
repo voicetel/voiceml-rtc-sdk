@@ -527,6 +527,19 @@ function withMediaDirections(sdp: string, direction: string): string {
   return out.join(lineBreak);
 }
 
+/**
+ * Readies a connection for an offer of this device. The answer to a far side
+ * that held a call held here leaves the microphone's transceiver inactive,
+ * which sip.js would offer as `recvonly`, and so never send again.
+ */
+function reviveSenders(connection: RTCPeerConnection | undefined): void {
+  for (const transceiver of connection?.getTransceivers?.() ?? []) {
+    if (transceiver.direction === 'inactive' && transceiver.sender?.track) {
+      transceiver.direction = 'sendonly';
+    }
+  }
+}
+
 interface ExtraOutput {
   element: HTMLAudioElement;
   stop: () => void;
@@ -1721,6 +1734,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return session.invite(options);
     }
 
+    reviveSenders((session.sessionDescriptionHandler as MediaCapableSdh | undefined)?.peerConnection);
+
     const pending = session as unknown as { pendingReinvite: boolean };
     const invite = dialog.invite;
     const restore = (): void => {
@@ -1812,7 +1827,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // The hold direction is this offer's alone: restore the standing
       // modifiers, and the options sip.js keeps for those that follow.
       session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
-      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+      session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
     }
 
     // sip.js asks its media handler to take back an offer that came to
@@ -2215,6 +2230,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (!this.offerPending && !this.makingOffer) {
         await this.exchangeHoldOffer(session, onHold);
         this.held = onHold;
+        session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
         this.applyMuteToTracks();
         this.applyPlaybackState();
         return;
@@ -2222,6 +2238,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       await pause(100);
     }
     throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+  }
+
+  /**
+   * What the far side's own offers are answered with: a call that is held
+   * stays so whatever they offer. This device's offers state their direction
+   * themselves, and take their options without it.
+   */
+  private answerOptions(): SessionDescriptionHandlerOptions {
+    return this.held ? ({ ...this.sdhOptions, hold: true } as SessionDescriptionHandlerOptions) : this.sdhOptions;
   }
 
   /** The offer that holds or unholds: the dialog's media direction alone changes. */
@@ -2253,7 +2278,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // The hold direction is this offer's alone; the standing modifiers
       // and options return as they were.
       session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
-      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+      session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
     }
     // A hold offer that came to nothing leaves the handler with a standing
     // local offer, which would stand in the way of the next one.
@@ -2552,7 +2577,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.session = session;
     this.refuseOffersWhileMakingOne(session);
     session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier, this.recordAnswerCodec];
-    session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+    session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
 
     session.delegate = {
       onCancel: (cancel) => {

@@ -24,6 +24,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A malformed payload in a remote description cannot break a call.** The first audio payload the far side names was put into a regular expression as it was, so a token like `(` threw while an incoming call was taken or an answer applied, and a crafted one could hang the page. Anything but a payload number now names no codec.
 
+- **An offer of the far side no longer lifts a hold.** A re-INVITE that arrived while the call was held here was answered `sendrecv`, so the platform took the call for resumed while `isOnHold()` stayed true. It is answered `sendonly`, or `inactive` when the far side holds too, until the call is taken off hold, and the microphone is sent again then.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
