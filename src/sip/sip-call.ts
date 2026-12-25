@@ -530,10 +530,12 @@ interface ExtraOutput {
   playing: boolean;
 }
 
-/** The dialog a far-end transfer replaces, and the party it used to name. */
+/** The dialog a far-end transfer replaces, and what the Call said of it. */
 interface ReferralHandoff {
   previousSession: Session;
-  previousFrom: string | undefined;
+  previousParameters: Record<string, string>;
+  previousCodec: Codec | undefined;
+  previousReconnect: string | undefined;
 }
 
 type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 400 | 403 };
@@ -991,6 +993,16 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onAccept: (response) => {
             onHeard();
+            // sip.js hands over a 200 whose answer could not be applied too,
+            // once it has hung up on it.
+            if (String(inviter.state) !== SIP_STATE.Established) {
+              if (this.referral) {
+                this.failReferral(voiceMLError(ErrorCode.MediaConnectionFailed, 'The answer of the transfer target could not be applied.'));
+              } else if (!this.hasEnded()) {
+                this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+              }
+              return;
+            }
             readCallHeaders(response.message, this.parameters);
             this.captureReconnect(response.message);
             const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
@@ -1084,7 +1096,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    this.referral = { previousSession: previousSession!, previousFrom: this.parameters.From };
+    this.referral = {
+      previousSession: previousSession!,
+      previousParameters: { ...this.parameters },
+      previousCodec: this.codecValue,
+      previousReconnect: this.deliveredReconnect,
+    };
     this.parameters.From = partyOf(target.user);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
     void this.startReferral(referral, session, target);
@@ -1171,11 +1188,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.referral = undefined;
-    if (handoff.previousFrom === undefined) {
-      delete this.parameters.From;
-    } else {
-      this.parameters.From = handoff.previousFrom;
+    // The target may have named its own CallSid while it rang.
+    for (const name of Object.keys(this.parameters)) {
+      delete this.parameters[name];
     }
+    Object.assign(this.parameters, handoff.previousParameters);
+    this.codecValue = handoff.previousCodec;
+    this.deliveredReconnect = handoff.previousReconnect;
     const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
 
     if (String(handoff.previousSession.state) === SIP_STATE.Established && !this.hasEnded()) {

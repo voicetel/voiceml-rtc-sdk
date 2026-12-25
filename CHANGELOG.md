@@ -14,6 +14,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A refused far-end transfer leaves the call's recovery working.** The watch on the connection state and the volumes stayed on the refused target's closed connection, so a later loss of media raised no `reconnecting` and started no ICE restart. Both return to the previous connection, and a failure it had while the target rang is recovered then. The media of a target that has not answered no longer starts a restart, nor ends the call.
 
+- **A transfer target whose answer cannot be applied leaves the call with the previous party.** sip.js hangs up on such an answer and still reports it as accepted, so the call moved to a dialog that was already over and stayed `open` with nobody on it. It is now a refused transfer: the previous dialog, its `parameters`, codec and reconnect token are restored. They are restored after any other refusal too, where a target that had named its own CallSid while it rang left it behind.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
