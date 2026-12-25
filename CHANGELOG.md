@@ -12,6 +12,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Digits and messages sent during a far-end transfer are delivered when it is over.** They were kept for an answer that had already come once, so their promises never settled and every later `sendDigits()` on the call waited behind them. They now go out in order on the dialog the call goes on in: the new party's, or the previous one when the target refuses.
 
+- **A refused far-end transfer leaves the call's recovery working.** The watch on the connection state and the volumes stayed on the refused target's closed connection, so a later loss of media raised no `reconnecting` and started no ICE restart. Both return to the previous connection, and a failure it had while the target rang is recovered then. The media of a target that has not answered no longer starts a restart, nor ends the call.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
