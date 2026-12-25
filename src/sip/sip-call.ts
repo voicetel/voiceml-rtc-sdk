@@ -596,6 +596,18 @@ function referralTarget(referral: Referral, session: Session): ReferralTarget {
   }
 }
 
+/**
+ * The Referred-By of a target INVITE: the SIP address the REFER names, and
+ * nothing else of its header. sip.js hands the header over as raw text, in
+ * which a folded or bare line break is still a line break, and writes what it
+ * is given as it is: copied, it would start header lines of the far end's
+ * choosing. A value with no plain address in front gives no header.
+ */
+function referredByHeader(value: string | undefined): string[] {
+  const uri = /^[^<\p{Cc}]{0,256}<(sips?:[\x21-\x3b\x3d\x3f-\x7e]{1,256})>|^(sips?:[\x21-\x2b\x2d-\x3a\x3d\x40-\x7e]{1,256})/iu.exec(value ?? '');
+  return uri ? [`Referred-By: <${uri[1] ?? uri[2]}>`] : [];
+}
+
 // sip.js 0.21.2 uses these alone for an offer that meets another transaction.
 // Everything else an SDH or WebRTC rejects with is a local media failure.
 const OFFER_TRANSACTION_CONFLICTS: ReadonlySet<string> = new Set([
@@ -1174,10 +1186,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (replaces) {
         extraHeaders.push(`Replaces: ${replaces}`);
       }
-      const referredBy = referral.referredBy;
-      if (referredBy) {
-        extraHeaders.push(`Referred-By: ${referredBy}`);
-      }
+      extraHeaders.push(...referredByHeader(referral.referredBy));
 
       const accepted = referral.accept();
       this.mediaConfig.beginDiscovery?.();

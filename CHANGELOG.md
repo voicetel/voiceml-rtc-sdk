@@ -30,6 +30,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A hold whose answer the browser cannot apply is a failure.** sip.js hangs up over such an answer and still reports the re-INVITE as accepted: `hold()` resolved, and the call ended as if the far side had hung up. `hold()` now rejects, and the call ends with `disconnect`, then `error` (53405), after an ICE restart or a recovery offer as well.
 
+- **A `Referred-By` from a transfer is sent on as one plain address.** The value of the far end's `REFER` was copied into the `INVITE` to the transfer target as it was, line breaks included, so a folded value could add headers of the far end's choosing. Only its SIP address is now sent, without display name or parameters, and nothing when there is none.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
