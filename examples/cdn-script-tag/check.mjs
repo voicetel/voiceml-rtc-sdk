@@ -17,11 +17,11 @@ const root = new URL('../../', import.meta.url);
 const html = await readFile(new URL('index.html', here), 'utf8');
 const { version } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
 
-// The page pins a version; keep it the package's.
-const cdn = `https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@${version}/dist/browser/voiceml-rtc.min.js`;
-if (!html.includes(`src="${cdn}"`)) {
-  throw new Error(`index.html should load ${cdn}: update its pinned version to the package's (${version})`);
-}
+// The page pins a published version, which may be older than this checkout's:
+// scripts/cdn-pins.mjs checks which. Here its URL is answered with the local
+// bundle, whatever version it names.
+const cdn = html.match(/src="(https:\/\/cdn\.jsdelivr\.net\/npm\/@voicetel\.com\/voiceml-rtc@\d[^/"]*\/dist\/browser\/voiceml-rtc\.min\.js)"/)?.[1];
+if (!cdn) throw new Error('index.html should load voiceml-rtc.min.js from jsDelivr, at a pinned version');
 
 const token = createAccessToken({
   accountSid: `AC${'0'.repeat(32)}`,
