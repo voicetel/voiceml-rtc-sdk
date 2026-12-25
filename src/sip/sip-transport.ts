@@ -1075,7 +1075,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // termination or the registration all need the socket.
     if (this.wantRegistered || this.connectionWaiters.length > 0 || this.calls.size > 0 || this.retiringTerminations.size > 0) {
       void this.ensureConnected()
-        .then(() => (this.wantRegistered ? this.restoreRegistration() : undefined))
+        // A register() that waited for this sends its own.
+        .then(() => (this.wantRegistered && this.patientRegisters === 0 ? this.restoreRegistration() : undefined))
         .catch((error: unknown) => this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError)));
     }
   }
@@ -1875,6 +1876,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
       this.closeBeforeResume = undefined;
       if (!closed) {
+        // The late event is ignored, and what waited for it ends here.
+        this.endCachedConnection();
         this.log.warn('The cached page\'s old connection did not close in time; replacing it');
         return;
       }
@@ -2644,17 +2647,26 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return isVoiceMLError(error) ? error : voiceMLError(ErrorCode.SignalingConnectionClosed, undefined, error);
   }
 
+  // Lets go of what waited for an answer on the connection of a cached page. A
+  // token for another identity may have waited for its REGISTER: the page
+  // registers that identity when it is back, and not the old one again.
+  private endCachedConnection(): void {
+    this.socketFault = undefined;
+    this.liveness.stop();
+    this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
+    this.registered = false;
+    this.restoring = false;
+    this.abandonUnregister();
+    this.useWaitingToken();
+  }
+
   private onTransportDisconnect(error: Error | undefined, broken: boolean): void {
     if (this.closeBeforeResume) {
       // The intentional close can finish after pageshow has set suspended back
       // to false. It still belongs to the cached page, not the registration
       // being restored, so close out its old state without a public event.
-      this.socketFault = undefined;
-      this.liveness.stop();
-      this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
-      this.registered = false;
-      this.restoring = false;
       this.closeBeforeResume = undefined;
+      this.endCachedConnection();
       return;
     }
 
