@@ -10,6 +10,24 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Hanging up during a far-end transfer cancels the INVITE to its target.** On a call that was originally incoming the target INVITE was never cancelled, so the target went on ringing and its media handler kept the microphone. It is now cancelled whichever way the call was placed, its media is closed at once, and a target that answers all the same is hung up on without opening any media.
 
+- **Digits and messages sent during a far-end transfer are delivered when it is over.** They were kept for an answer that had already come once, so their promises never settled and every later `sendDigits()` on the call waited behind them. They now go out in order on the dialog the call goes on in: the new party's, or the previous one when the target refuses.
+
+- **A refused far-end transfer leaves the call's recovery working.** The watch on the connection state and the volumes stayed on the refused target's closed connection, so a later loss of media raised no `reconnecting` and started no ICE restart. Both return to the previous connection, and a failure it had while the target rang is recovered then. The media of a target that has not answered no longer starts a restart, nor ends the call.
+
+- **A transfer target whose answer cannot be applied leaves the call with the previous party.** sip.js hangs up on such an answer and still reports it as accepted, so the call moved to a dialog that was already over and stayed `open` with nobody on it. It is now a refused transfer: the previous dialog, its `parameters`, codec and reconnect token are restored. They are restored after any other refusal too, where a target that had named its own CallSid while it rang left it behind.
+
+- **A call whose microphone was changed keeps one after a far-end transfer.** The change marked the call as needing no microphone of its own for good, so the dialog of the new party was given an empty stream and sent nothing. That dialog now opens the input selected last, which also stands over the constraints the call was placed or accepted with. After a refused transfer the previous dialog keeps its microphone and does not open it again.
+
+- **A far-end transfer nobody answers for returns to the previous party.** When the platform gave no response at all to the target INVITE within 10 seconds, the whole call ended, the healthy previous dialog included. It is now a refused transfer: the INVITE is cancelled and the previous dialog restored. A socket lost while the target is being called gives the transfer up too, and the previous dialog is recovered on the next socket as for any other call.
+
+- **The state of a call follows it through a far-end transfer.** A call on hold is offered to the new party on hold, where it used to report `isOnHold()` over a dialog that was not; after a glare the call waits as the side that placed the new dialog; and a `Refer-To` whose user decodes to a control character is refused with `400` instead of appearing in `parameters.From`. The behaviour of a far-end transfer, which an application cannot veto, is described in [docs/multi-call.md](docs/multi-call.md#following-a-far-end-transfer).
+
+- **A malformed payload in a remote description cannot break a call.** The first audio payload the far side names was put into a regular expression as it was, so a token like `(` threw while an incoming call was taken or an answer applied, and a crafted one could hang the page. Anything but a payload number now names no codec.
+
+- **An offer of the far side no longer lifts a hold.** A re-INVITE that arrived while the call was held here was answered `sendrecv`, so the platform took the call for resumed while `isOnHold()` stayed true. It is answered `sendonly`, or `inactive` when the far side holds too, until the call is taken off hold, and the microphone is sent again then.
+
+- **Starting the camera again no longer grows the call.** Each `startVideo()` after a `stopVideo()` added another video section to every later offer, and the old ones stayed for the rest of the call. The camera is now sent in the section the last one left.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.

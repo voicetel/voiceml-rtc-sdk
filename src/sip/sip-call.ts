@@ -415,7 +415,8 @@ function extractCallerInfo(invitation: Invitation): CallerInfo | null {
   return stirStatus ? { isVerified: stirStatus === 'TN-Validation-Passed-A' } : null;
 }
 
-function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
+/** The codec of the first audio payload of a description, when it names one. */
+export function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   if (!sdp) {
     return undefined;
   }
@@ -427,7 +428,9 @@ function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   }
 
   const pt = audioLine.split(' ')[3];
-  if (!pt) {
+  // The far side wrote it: anything but a payload number names no codec, and
+  // must not become part of a pattern.
+  if (!pt || !/^\d{1,3}$/.test(pt)) {
     return undefined;
   }
   if (pt === '0') {
@@ -524,16 +527,32 @@ function withMediaDirections(sdp: string, direction: string): string {
   return out.join(lineBreak);
 }
 
+/**
+ * Readies a connection for an offer of this device. The answer to a far side
+ * that held a call held here leaves the microphone's transceiver inactive,
+ * which sip.js would offer as `recvonly`, and so never send again.
+ */
+function reviveSenders(connection: RTCPeerConnection | undefined): void {
+  for (const transceiver of connection?.getTransceivers?.() ?? []) {
+    if (transceiver.direction === 'inactive' && transceiver.sender?.track) {
+      transceiver.direction = 'sendonly';
+    }
+  }
+}
+
 interface ExtraOutput {
   element: HTMLAudioElement;
   stop: () => void;
   playing: boolean;
 }
 
-/** The dialog a far-end transfer replaces, and the party it used to name. */
+/** The dialog a far-end transfer replaces, and what the Call said of it. */
 interface ReferralHandoff {
   previousSession: Session;
-  previousFrom: string | undefined;
+  previousParameters: Record<string, string>;
+  previousCodec: Codec | undefined;
+  previousReconnect: string | undefined;
+  previousOptions: SessionDescriptionHandlerOptions;
 }
 
 type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 400 | 403 };
@@ -543,7 +562,11 @@ type ReferralTarget = { user: string; uri: URI; replaces?: string } | { reject: 
 // host is refused locally rather than sent to the edge. Its Replaces value
 // becomes a header line of the target INVITE once decoded: one that decodes to
 // a control character (an encoded CR/LF would start a header line of the far
-// end's choosing) or does not decode is refused too.
+// end's choosing) or does not decode is refused too, and so is a user with one,
+// which the Call would show as its `From`.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
 function referralTarget(referral: Referral, session: Session): ReferralTarget {
   try {
     const referTo = referral.referTo.uri;
@@ -558,8 +581,7 @@ function referralTarget(referral: Referral, session: Session): ReferralTarget {
     }
     const encoded = referral.replaces;
     const replaces = encoded ? decodeURIComponent(encoded) : undefined;
-    // eslint-disable-next-line no-control-regex
-    if (replaces !== undefined && /[\u0000-\u001f\u007f]/.test(replaces)) {
+    if (CONTROL_CHARACTER.test(user + (replaces ?? ''))) {
       return { reject: 400 };
     }
     const uri = referTo.clone();
@@ -728,8 +750,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remotePlayback: MediaStream | undefined;
   /** Bumped by every reroute: a route that began earlier must not commit after a newer one. */
   private remoteRoute = 0;
-  /** Digits and messages that arrived while the call rang, sent once it opens. */
+  /** Digits and messages that arrived while no dialog could carry them, sent once one can. */
   private readonly pending: Array<{ run: () => Promise<void>; reject: (error: VoiceMLError) => void }> = [];
+  private flushing = false;
   /** The latest input volume, for the samples being batched. */
   private latestInputVolume = 0;
   /** The latest output volume, for the samples being batched. */
@@ -964,15 +987,26 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       heard = true;
       this.forgetAnswer(deadline);
     };
+    // A transfer that was given up leaves its INVITE behind, whose answers (the
+    // 487 to its CANCEL at the least) are not this call's any more: each
+    // response is taken only while the call has this session.
     try {
       await inviter.invite({
-        sessionDescriptionHandlerModifiers: [this.mediaConfig.codecModifier, this.recordAnswerCodec],
+        sessionDescriptionHandlerModifiers: [
+          this.mediaConfig.codecModifier,
+          this.recordAnswerCodec,
+          // A call that is held stays so with the party it is transferred to.
+          ...(this.held ? [directionModifier('sendonly')] : []),
+        ],
         sessionDescriptionHandlerOptions: this.sdhOptions,
         requestDelegate: {
           // The platform says at once that it has the call.
           onTrying: onHeard,
           onProgress: (response) => {
             onHeard();
+            if (this.session !== inviter) {
+              return;
+            }
             const status = response.message.statusCode ?? 0;
             if (status === 180 || status === 183) {
               rang = true;
@@ -990,6 +1024,19 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onAccept: (response) => {
             onHeard();
+            if (this.session !== inviter) {
+              return;
+            }
+            // sip.js hands over a 200 whose answer could not be applied too,
+            // once it has hung up on it.
+            if (String(inviter.state) !== SIP_STATE.Established) {
+              if (this.referral) {
+                this.failReferral(voiceMLError(ErrorCode.MediaConnectionFailed, 'The answer of the transfer target could not be applied.'));
+              } else if (!this.hasEnded()) {
+                this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+              }
+              return;
+            }
             readCallHeaders(response.message, this.parameters);
             this.captureReconnect(response.message);
             const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
@@ -1006,7 +1053,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onReject: (response) => {
             onHeard();
-            if (this.locallyEnded) {
+            if (this.locallyEnded || this.session !== inviter) {
               return;
             }
             const status = response.message.statusCode ?? 500;
@@ -1025,7 +1072,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
           onRedirect: (response) => {
             onHeard();
-            if (this.locallyEnded) {
+            if (this.locallyEnded || this.session !== inviter) {
               return;
             }
             const err = mapSipResponseError(
@@ -1042,8 +1089,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
           },
         },
       });
-      if (!heard && !this.hasEnded()) {
-        deadline = this.expectAnswer((error) => this.fail(error));
+      if (!heard && !this.hasEnded() && this.session === inviter) {
+        deadline = this.expectAnswer((error) => {
+          if (this.referral) {
+            this.failReferral(error);
+          } else if (this.session === inviter) {
+            this.fail(error);
+          }
+        });
       }
     } catch (error) {
       failed = true;
@@ -1083,7 +1136,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    this.referral = { previousSession: previousSession!, previousFrom: this.parameters.From };
+    this.referral = {
+      previousSession: previousSession!,
+      previousParameters: { ...this.parameters },
+      previousCodec: this.codecValue,
+      previousReconnect: this.deliveredReconnect,
+      previousOptions: this.sdhOptions,
+    };
     this.parameters.From = partyOf(target.user);
     this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
     void this.startReferral(referral, session, target);
@@ -1159,22 +1218,27 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.wireMediaHandlers();
     this.applyMuteToTracks();
     this.startMonitor();
-    this.onIceStateChange?.();
-    this.onPeerStateChange?.();
     this.emit('reconnected');
+    this.replayMediaState();
+    void this.flushPending();
   }
 
-  private failReferral(error: unknown): void {
+  private failReferral(error: unknown, signallingUp = true): void {
     const handoff = this.referral;
     if (!handoff) {
       return;
     }
     this.referral = undefined;
-    if (handoff.previousFrom === undefined) {
-      delete this.parameters.From;
-    } else {
-      this.parameters.From = handoff.previousFrom;
+    // The target may have named its own CallSid while it rang.
+    for (const name of Object.keys(this.parameters)) {
+      delete this.parameters[name];
     }
+    Object.assign(this.parameters, handoff.previousParameters);
+    this.codecValue = handoff.previousCodec;
+    this.deliveredReconnect = handoff.previousReconnect;
+    // The target captured as a call that starts now. An offer in the previous
+    // dialog with those constraints would open the microphone again.
+    this.sdhOptions = handoff.previousOptions;
     const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
 
     if (String(handoff.previousSession.state) === SIP_STATE.Established && !this.hasEnded()) {
@@ -1183,21 +1247,36 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (replacement && replacement !== handoff.previousSession) {
         this.endSupersededSession(replacement);
       }
+      // The target's media handler took over the watch on the connection and
+      // the volumes when it was made: both go back to this dialog's.
+      this.wireMediaHandlers();
+      this.applyMuteToTracks();
       this.emit('error', failure);
-      this.emit('reconnected');
+      if (signallingUp) {
+        this.emit('reconnected');
+        void this.flushPending();
+      }
+      this.replayMediaState();
       return;
     }
     this.fail(failure);
   }
 
+  /** Acts on what the connection came to while there was no dialog to act in. */
+  private replayMediaState(): void {
+    this.lastMediaState = undefined;
+    this.onIceStateChange?.();
+    this.onPeerStateChange?.();
+    // The replay may already have cleared a gathering failure or started the
+    // restart that carries its recovery; never start a second one.
+    if (this.iceGatheringFailed && !this.iceRestartPending) {
+      this.onGatheringFailure();
+    }
+  }
+
   /** Ends a dialog the public Call no longer owns, without untracking it. */
   private endSupersededSession(session: Session): void {
-    const state = String(session.state);
-    if (state === SIP_STATE.Established) {
-      void session.bye().catch(() => undefined);
-    } else if (state === SIP_STATE.Initial || state === SIP_STATE.Establishing) {
-      void (session as Inviter).cancel().catch(() => undefined);
-    }
+    this.whenConnected(() => this.sendEndOf(session), true);
     session.sessionDescriptionHandler?.close();
   }
 
@@ -1263,9 +1342,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
    * The transport has no socket, or could not open another. The call is
    * reconnecting at once, whatever its media does, and says so again for
    * each attempt that fails. A call that is not answered yet has no dialog
-   * to restore, and is left as it is.
+   * to restore, and is left as it is. A far-end transfer whose target has not
+   * answered is given up while the previous dialog is there to go back to:
+   * the answer would not find its way to another socket.
    */
   signallingLost(): void {
+    if (String(this.referral?.previousSession.state) === SIP_STATE.Established) {
+      this.failReferral(voiceMLError(ErrorCode.SignalingConnectionDisconnected), false);
+    }
     if (this.hasEnded() || !this.openEmitted || String(this.session?.state) !== SIP_STATE.Established) {
       return;
     }
@@ -1322,9 +1406,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   }
 
   // Both ends made an offer at once. Each waits a random time, and the one
-  // that placed the call the longer (RFC 3261, 14.1).
+  // that placed the dialog the longer (RFC 3261, 14.1).
   private glareDelay(): number {
-    return this.outgoing ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
+    return this.session && isInviter(this.session) ? 2_100 + Math.random() * 1_900 : Math.random() * 2_000;
   }
 
   // RFC 3261, 14.1: the call is over, whatever its media does.
@@ -1447,8 +1531,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     // Early media has a connection before the call is open. What becomes
-    // of it is dealt with once there is a dialog to restart it in.
-    if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
+    // of it is dealt with once there is a dialog to restart it in. So is the
+    // media of a transfer's target, which is not answered yet.
+    if (this.closedEmitted || this.locallyEnded || !this.openEmitted || this.referral) {
       return;
     }
     this.lastMediaState = mapped;
@@ -1507,6 +1592,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (
       this.hasEnded() ||
       !this.openEmitted ||
+      this.referral !== undefined ||
       this.lastMediaState !== 'disconnected' ||
       this.iceRestartPending
     ) {
@@ -1541,14 +1627,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /**
    * Gathering that times out, or completes without a candidate, ends an
    * ICE cycle the way a failure does. Before the answer there is no dialog
-   * to restart, so remember it for emitOpen().
+   * to restart, so remember it for replayMediaState().
    */
   private onGatheringFailure(): void {
     if (this.hasEnded()) {
       return;
     }
     this.iceGatheringFailed = true;
-    if (!this.openEmitted) {
+    if (!this.openEmitted || this.referral) {
       return;
     }
     if (this.reconnectingMedia) {
@@ -1648,6 +1734,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return session.invite(options);
     }
 
+    reviveSenders((session.sessionDescriptionHandler as MediaCapableSdh | undefined)?.peerConnection);
+
     const pending = session as unknown as { pendingReinvite: boolean };
     const invite = dialog.invite;
     const restore = (): void => {
@@ -1739,7 +1827,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // The hold direction is this offer's alone: restore the standing
       // modifiers, and the options sip.js keeps for those that follow.
       session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
-      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+      session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
     }
 
     // sip.js asks its media handler to take back an offer that came to
@@ -1805,6 +1893,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     this.recoveryPending = false;
     this.emit('reconnected');
+    void this.flushPending();
   }
 
   private failIceRestart(error: VoiceMLError, localMediaFailure?: boolean): void {
@@ -1927,15 +2016,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // A dialog termination (BYE/CANCEL/refusal) must survive an identity change:
     // it ends a dialog of the identity that placed it, so it is queued with a
     // termination flag the transport keeps when the user agent is replaced.
-    const sent = this.whenConnected(() => {
-      void this.sendEnd(session).catch((error: unknown) => {
-        session.userAgent.getLogger('voiceml.call').warn(`The end of the call could not be sent: ${String(error)}`);
-      });
-    }, true);
+    const sent = this.whenConnected(() => this.sendEndOf(session), true);
     if (!sent) {
       session.sessionDescriptionHandler?.close();
       this.onTerminated?.();
     }
+  }
+
+  private sendEndOf(session: Session): void {
+    void this.sendEnd(session).catch((error: unknown) => {
+      session.userAgent.getLogger('voiceml.call').warn(`The end of the call could not be sent: ${String(error)}`);
+    });
   }
 
   // Asynchronous for what sip.js throws, not for what it does: the request
@@ -2139,6 +2230,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (!this.offerPending && !this.makingOffer) {
         await this.exchangeHoldOffer(session, onHold);
         this.held = onHold;
+        session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
         this.applyMuteToTracks();
         this.applyPlaybackState();
         return;
@@ -2146,6 +2238,15 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       await pause(100);
     }
     throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+  }
+
+  /**
+   * What the far side's own offers are answered with: a call that is held
+   * stays so whatever they offer. This device's offers state their direction
+   * themselves, and take their options without it.
+   */
+  private answerOptions(): SessionDescriptionHandlerOptions {
+    return this.held ? ({ ...this.sdhOptions, hold: true } as SessionDescriptionHandlerOptions) : this.sdhOptions;
   }
 
   /** The offer that holds or unholds: the dialog's media direction alone changes. */
@@ -2177,7 +2278,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // The hold direction is this offer's alone; the standing modifiers
       // and options return as they were.
       session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
-      session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+      session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
     }
     // A hold offer that came to nothing leaves the handler with a standing
     // local offer, which would stand in the way of the next one.
@@ -2351,9 +2452,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     try {
-      // sip.js updates only the kinds present here. Passing no audio track is
-      // deliberate: the established microphone and its processing stay put.
-      await sdh.setLocalMediaStream(this.runtime.createStream([track]));
+      if (!(await this.reuseVideoTransceiver(sdh, track))) {
+        // sip.js updates only the kinds present here. Passing no audio track is
+        // deliberate: the established microphone and its processing stay put.
+        await sdh.setLocalMediaStream(this.runtime.createStream([track]));
+      }
       this.videoTrack = track;
       await this.offerVideoChange(session);
     } catch (error) {
@@ -2369,6 +2472,33 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         // detach it; do not turn that cleanup into a call-ending failure.
       }
       throw error;
+    }
+  }
+
+  /**
+   * Sends the track in the media section an earlier camera left. `addTrack`,
+   * which sip.js calls, never takes a transceiver that has sent before: each
+   * start of the camera would add a section to every later offer.
+   */
+  private async reuseVideoTransceiver(sdh: VideoCapableSdh, track: MediaStreamTrack): Promise<boolean> {
+    const idle = sdh.peerConnection
+      .getTransceivers?.()
+      .find(({ sender, receiver, direction }) => receiver.track.kind === 'video' && !sender.track && direction !== 'stopped');
+    if (!idle) {
+      return false;
+    }
+    await idle.sender.replaceTrack(track);
+    idle.sender.setStreams?.(sdh.localMediaStream);
+    idle.direction = 'sendrecv';
+    sdh.localMediaStream.addTrack(track);
+    this.announceTrack(sdh.localMediaStream, 'addtrack', track);
+    return true;
+  }
+
+  /** Explicit changes of a MediaStream raise no event by themselves: sip.js's do. */
+  private announceTrack(stream: MediaStream, event: 'addtrack' | 'removetrack', track: MediaStreamTrack): void {
+    if (typeof MediaStreamTrackEvent === 'function') {
+      stream.dispatchEvent(new MediaStreamTrackEvent(event, { track }));
     }
   }
 
@@ -2446,11 +2576,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     local.removeTrack(track);
-    // Explicit MediaStream removal does not raise this event by itself.
-    // Match sip.js's add/remove behaviour where the constructor exists.
-    if (typeof MediaStreamTrackEvent === 'function') {
-      local.dispatchEvent(new MediaStreamTrackEvent('removetrack', { track }));
-    }
+    this.announceTrack(local, 'removetrack', track);
   }
 
   // sip.js answers 491 to an offer that arrives once its own is sent, but
@@ -2476,7 +2602,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.session = session;
     this.refuseOffersWhileMakingOne(session);
     session.sessionDescriptionHandlerModifiersReInvite = [this.mediaConfig.codecModifier, this.recordAnswerCodec];
-    session.sessionDescriptionHandlerOptionsReInvite = this.sdhOptions;
+    session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
 
     session.delegate = {
       onCancel: (cancel) => {
@@ -2848,7 +2974,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         // sip.js closes the one in use once this one has taken its place.
         try {
           await sdh.setLocalMediaStream?.(stream);
-          this.initialInput.markReplaced();
+          this.initialInput.markReplaced(sdh);
+          // The selection stands over what the call was placed or accepted
+          // with, for a dialog that a far-end transfer opens later too.
+          this.wanted = { ...this.wanted, rtcConstraints: {} };
         } catch (error) {
           discard();
           if (this.hasEnded()) {
@@ -3155,26 +3284,24 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.openEmitted = true;
       this.emit('open');
       this.startMonitor();
-      this.onIceStateChange?.();
-      this.onPeerStateChange?.();
+      this.replayMediaState();
       // Digits and messages that arrived while the call rang go out now, in
       // the order they arrived. Their promises settle as each is sent.
       void this.flushPending();
-      // A gathering failure before the answer has waited for a dialog. The
-      // connection-state replay above may already have cleared it or started
-      // the restart that carries its recovery; never start a second one.
-      if (this.iceGatheringFailed && !this.iceRestartPending) {
-        this.onGatheringFailure();
-      }
     }
   }
 
-  /** Sends what arrived while the call rang, in order, once the dialog is established. */
+  /**
+   * Sends what arrived while the call rang, or while a far-end transfer had
+   * no dialog to send it in, in order, once the dialog is established. A
+   * transfer that begins mid-drain stops it, and its outcome drains the rest.
+   */
   private async flushPending(): Promise<void> {
-    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
+    if (this.flushing) {
       return;
     }
-    while (this.pending.length > 0 && !this.hasEnded()) {
+    this.flushing = true;
+    while (this.pending.length > 0 && !this.hasEnded() && String(this.session?.state) === SIP_STATE.Established) {
       const [entry] = this.pending;
       // Each queued send resolves or rejects its own waiter and never
       // throws: a failure of one must not lose the ones behind it. An entry
@@ -3184,6 +3311,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       await entry.run().catch(() => undefined);
       this.pending.shift();
     }
+    this.flushing = false;
   }
 
   /** Fails every waiter of what was queued while the call rang. */
