@@ -112,7 +112,9 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### The expiry notice
 
-`tokenWillExpire` is counted as in `@twilio/voice-sdk` 2.19.2:
+`tokenWillExpire` is counted as in `@twilio/voice-sdk` 2.19.2, but that a new
+token starts the count anew at once. There it does so with the next connection
+alone, and `updateToken()` leaves the notice of the old token under way.
 
 - From the first connection to the platform, which `register()` or `connect()`
   opens. A device that has done neither is not told.

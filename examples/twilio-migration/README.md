@@ -1,7 +1,7 @@
 # Migrate from `@twilio/voice-sdk`
 
 A side-by-side call flow for `@twilio/voice-sdk` 2.19.2 and VoiceML RTC SDK
-0.6.0. The core `Device` and `Call` surface is compatible; the access token
+0.8. The core `Device` and `Call` surface is compatible; the access token
 and package import change. Read the [compatibility matrix](../../docs/twilio-compatibility.md)
 for all shared behavior, VoiceML additions and remaining gaps.
 
