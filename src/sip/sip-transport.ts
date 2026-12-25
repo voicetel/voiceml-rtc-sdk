@@ -253,7 +253,7 @@ export interface SipTransportOptions {
    */
   endpointEventsUrl?: string | undefined;
 
-  /** SIP User-Agent header value. */
+  /** SIP User-Agent header value. It is refused when it holds a control character, such as a line break. */
   userAgentString?: string | undefined;
 
   /**
@@ -293,6 +293,14 @@ function hostName(domain: unknown): string {
     throw new InvalidArgumentError(`SipTransport requires a \`domain\` that is a host name, such as example.vml.voice.tel: ${JSON.stringify(domain)}`);
   }
   return name;
+}
+
+// It goes into every request as it is: a line break would add a header.
+function userAgentHeader(value = `VoiceML-RTC-SDK/${VERSION}`): string {
+  if (/\p{Cc}/u.test(value)) {
+    throw new InvalidArgumentError('SipTransport requires a `userAgentString` without control characters.');
+  }
+  return value;
 }
 
 type DurationOption =
@@ -702,7 +710,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.maxCallSignalingTimeoutMs = durationOrZero(options, 'maxCallSignalingTimeoutMs', 0);
     this.dtmfPauseMs = duration(options, 'dtmfPauseMs', DEFAULT_DTMF_PAUSE_MS);
     this.iceGatheringTimeoutMs = duration(options, 'iceGatheringTimeoutMs', DEFAULT_ICE_GATHERING_TIMEOUT_MS);
-    this.userAgentString = options.userAgentString ?? `VoiceML-RTC-SDK/${VERSION}`;
+    this.userAgentString = userAgentHeader(options.userAgentString);
     this.transportConstructor = options.transportConstructor;
     this.extraTransportOptions = options.transportOptions;
     this.sessionDescriptionHandlerFactory = options.sessionDescriptionHandlerFactory;
@@ -964,10 +972,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const current = this.currentCredentials;
     if (!this.userAgent || !current) {
-      // No user agent yet: adopt the token and clear the stale credentials so
-      // the next user agent resolves the new identity, not the old one.
-      this.retainBridgeClaims(token);
-      this.adoptToken(token);
+      this.adoptEarlyToken(token);
       return;
     }
 
@@ -986,6 +991,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
     }
+  }
+
+  // No user agent yet: adopt the token and clear the stale credentials so the
+  // next user agent resolves the new identity, not the old one. The token
+  // given first is read when it is used; one that replaces it and cannot be
+  // read is thrown back.
+  private adoptEarlyToken(token: string): void {
+    if (this.token) {
+      this.resolveCredentials(token, this.defaultDomain);
+    }
+    this.retainBridgeClaims(token);
+    this.adoptToken(token);
   }
 
   /** A claim may be used only by the account and identity that received it. */
@@ -1184,6 +1201,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private registerWithNewToken(): void {
+    // A token the platform would not take is not tried again, and nothing is
+    // said of it: updateToken() is what ends that.
+    if (!this.canRegister()) {
+      return;
+    }
     void this.restoreRegistration().catch((error: unknown) => {
       this.onRegisterFailed(asVoiceMLError(error, ErrorCode.Authorization));
     });
