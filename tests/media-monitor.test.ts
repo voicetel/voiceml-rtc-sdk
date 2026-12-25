@@ -269,6 +269,19 @@ describe('a warning', () => {
     expect(events).toEqual(['+high-rtt']);
   });
 
+  it('is raised before the sample whose rule produced it', async () => {
+    const { connection, monitor, seconds } = makeRig();
+    const order: string[] = [];
+    monitor.on('sample', () => order.push('sample'));
+    monitor.on('warning', (name) => order.push(`warning:${name}`));
+    await seconds(7);
+    order.length = 0;
+    connection.next = { bytesIn: 0 };
+    await seconds(3);
+
+    expect(order).toEqual(['sample', 'sample', 'warning:low-bytes-received', 'sample']);
+  });
+
   it('warms up from the making of the monitor', async () => {
     const connection = new FakeConnection();
     connection.next = { rtt: 0.42 };
