@@ -292,12 +292,17 @@ function stopStream(stream: MediaStream): void {
   stream.getTracks().forEach((track) => track.stop());
 }
 
-function levelsOf(meter: LevelMeter, durationMs: number): Promise<MicrophoneLevels> {
+function levelsOf(meter: LevelMeter, durationMs: number): Promise<MicrophoneLevels | undefined> {
   return new Promise((resolve) => {
     let total = 0;
     let peak = 0;
     let samples = 0;
     const sample = (): void => {
+      // A suspended context reads silence whatever the microphone says: do
+      // not turn that into a diagnosis.
+      if (!meter.running) {
+        return;
+      }
       const value = meter.read();
       total += value;
       peak = Math.max(peak, value);
@@ -307,7 +312,7 @@ function levelsOf(meter: LevelMeter, durationMs: number): Promise<MicrophoneLeve
     const interval = setInterval(sample, SAMPLE_INTERVAL_MS);
     setTimeout(() => {
       clearInterval(interval);
-      resolve({ average: total / samples, peak, samples });
+      resolve(samples > 0 ? { average: total / samples, peak, samples } : undefined);
     }, durationMs);
   });
 }
@@ -386,6 +391,9 @@ export async function runMicrophoneTest(
 
   try {
     const levels = await levelsOf(meter, durationMs);
+    if (!levels) {
+      return unsupportedMicrophone(permission, 'The browser kept the audio meter suspended, so microphone levels could not be measured.');
+    }
     const recovery = recoveryForPermission('granted');
     return {
       status: 'completed',

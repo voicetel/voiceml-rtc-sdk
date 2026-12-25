@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionDescriptionHandlerFactory } from 'sip.js';
 import type { Call } from '../src/call.js';
 import { Device } from '../src/device.js';
+import { RuntimeSessionDescriptionHandler } from '../src/sip/runtime-session-description-handler.js';
 import { FakeRegistrar, SAMPLE_ANSWER_SDP, headerOf } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
@@ -110,6 +111,74 @@ function watch(call: Call): string[] {
 afterEach(() => {
   activeDevices.splice(0).forEach((device) => device.destroy());
   vi.useRealTimers();
+});
+
+describe('the ICE gathering timer in the browser media handler', () => {
+  class ProbeHandler extends RuntimeSessionDescriptionHandler {
+    wait(restart = false, timeout = 0): Promise<void> {
+      return this.waitForIceGatheringComplete(restart, timeout);
+    }
+  }
+
+  function makeHandler(iceGatheringState: RTCIceGatheringState = 'gathering') {
+    const logger = { debug: vi.fn(), error: vi.fn(), warn: vi.fn(), log: vi.fn() };
+    const stream = { getTracks: () => [], getAudioTracks: () => [] } as unknown as MediaStream;
+    const connection = {
+      iceGatheringState,
+      signalingState: 'stable',
+      connectionState: 'new',
+      getSenders: () => [],
+      getReceivers: () => [],
+      close: vi.fn(),
+    } as unknown as RTCPeerConnection;
+    const runtime = {
+      createStream: () => ({ ...stream }) as unknown as MediaStream,
+      createPeerConnection: () => connection,
+    };
+    const handler = new ProbeHandler(
+      logger as unknown as ConstructorParameters<typeof RuntimeSessionDescriptionHandler>[0],
+      async () => stream,
+      undefined,
+      runtime as unknown as ConstructorParameters<typeof RuntimeSessionDescriptionHandler>[3],
+    );
+    return { handler, logger };
+  }
+
+  it('clears the superseded wait timer so it cannot resolve the newer wait early', async () => {
+    vi.useFakeTimers();
+    const { handler } = makeHandler();
+    const first = handler.wait(false, 1_000);
+    const second = handler.wait(false, 5_000);
+    await expect(first).rejects.toThrow('Promise superseded.');
+
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(settled).toBe(true);
+  });
+
+  it('clears the timer and rejects a pending wait when the handler closes', async () => {
+    vi.useFakeTimers();
+    const { handler, logger } = makeHandler();
+    const pending = handler.wait(false, 1_000);
+    handler.close();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(pending).rejects.toThrow('Peer connection closed.');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('rejects a wait with no timeout when the handler closes', async () => {
+    vi.useFakeTimers();
+    const { handler } = makeHandler();
+    const pending = handler.wait(false, 0);
+    handler.close();
+    await expect(pending).rejects.toThrow('Peer connection closed.');
+  });
 });
 
 describe('ICE gathering before the answer', () => {
