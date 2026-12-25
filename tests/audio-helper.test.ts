@@ -136,6 +136,16 @@ describe('AudioHelper', () => {
     expect(helper.availableInputDevices.size).toBe(0);
   });
 
+  it('ignores a device ID among the constraints, with nothing chosen too', async () => {
+    const { helper, useInput } = await makeRig();
+    const given = { echoCancellation: false, deviceId: 'headset' };
+    await helper.setAudioConstraints(given);
+
+    expect(helper.audioConstraints).toEqual({ echoCancellation: false });
+    expect(useInput).toHaveBeenLastCalledWith({ echoCancellation: false });
+    expect(given.deviceId).toBe('headset');
+  });
+
   it('changes the microphone of the calls in progress, and of later ones', async () => {
     const { helper, useInput } = await makeRig();
     await helper.setAudioConstraints({ echoCancellation: false, deviceId: 'ignored' });
