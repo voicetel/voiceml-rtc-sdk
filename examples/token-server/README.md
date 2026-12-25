@@ -63,6 +63,6 @@ The tests use made-up credentials. They check the header, claims and signature, 
 
 ## Before production
 
-- **Authenticate first.** This server gives a token to anyone, for any identity they ask for. A real endpoint checks who the user is (session, login) and sets the identity itself.
+- **Authenticate first.** This server gives a token to anyone, for any identity they ask for. It listens on `127.0.0.1` only by default, so it is not reachable from your network; set `HOST` only behind an authenticated reverse proxy. A real endpoint checks who the user is (session, login) and sets the identity itself.
 - **Keep the secret on the server.** Load it from your secret store, never ship it to a client, and rotate the key if it leaks.
 - **Keep tokens short-lived.** The SDK raises `tokenWillExpire` before `exp`; answer it with `device.updateToken(await fetchToken())`, as the browser examples do.
