@@ -2452,9 +2452,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     try {
-      // sip.js updates only the kinds present here. Passing no audio track is
-      // deliberate: the established microphone and its processing stay put.
-      await sdh.setLocalMediaStream(this.runtime.createStream([track]));
+      if (!(await this.reuseVideoTransceiver(sdh, track))) {
+        // sip.js updates only the kinds present here. Passing no audio track is
+        // deliberate: the established microphone and its processing stay put.
+        await sdh.setLocalMediaStream(this.runtime.createStream([track]));
+      }
       this.videoTrack = track;
       await this.offerVideoChange(session);
     } catch (error) {
@@ -2470,6 +2472,33 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         // detach it; do not turn that cleanup into a call-ending failure.
       }
       throw error;
+    }
+  }
+
+  /**
+   * Sends the track in the media section an earlier camera left. `addTrack`,
+   * which sip.js calls, never takes a transceiver that has sent before: each
+   * start of the camera would add a section to every later offer.
+   */
+  private async reuseVideoTransceiver(sdh: VideoCapableSdh, track: MediaStreamTrack): Promise<boolean> {
+    const idle = sdh.peerConnection
+      .getTransceivers?.()
+      .find(({ sender, receiver, direction }) => receiver.track.kind === 'video' && !sender.track && direction !== 'stopped');
+    if (!idle) {
+      return false;
+    }
+    await idle.sender.replaceTrack(track);
+    idle.sender.setStreams?.(sdh.localMediaStream);
+    idle.direction = 'sendrecv';
+    sdh.localMediaStream.addTrack(track);
+    this.announceTrack(sdh.localMediaStream, 'addtrack', track);
+    return true;
+  }
+
+  /** Explicit changes of a MediaStream raise no event by themselves: sip.js's do. */
+  private announceTrack(stream: MediaStream, event: 'addtrack' | 'removetrack', track: MediaStreamTrack): void {
+    if (typeof MediaStreamTrackEvent === 'function') {
+      stream.dispatchEvent(new MediaStreamTrackEvent(event, { track }));
     }
   }
 
@@ -2547,11 +2576,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     local.removeTrack(track);
-    // Explicit MediaStream removal does not raise this event by itself.
-    // Match sip.js's add/remove behaviour where the constructor exists.
-    if (typeof MediaStreamTrackEvent === 'function') {
-      local.dispatchEvent(new MediaStreamTrackEvent('removetrack', { track }));
-    }
+    this.announceTrack(local, 'removetrack', track);
   }
 
   // sip.js answers 491 to an offer that arrives once its own is sent, but
