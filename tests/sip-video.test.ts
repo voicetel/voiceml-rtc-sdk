@@ -73,6 +73,14 @@ interface VideoSdh extends FakeSessionDescriptionHandler {
 interface VideoPeerConnection extends FakePeerConnection {
   addTrack(track: MediaStreamTrack, stream: MediaStream): FakeRtpSender;
   removeTrack(sender: FakeRtpSender): void;
+  getTransceivers(): VideoTransceiver[];
+}
+
+/** A media section as a browser keeps it: once made it stays, sending or not. */
+interface VideoTransceiver {
+  sender: FakeRtpSender & { replaceTrack(track: MediaStreamTrack): Promise<void> };
+  receiver: { track: { kind: 'video' } };
+  direction: 'sendrecv' | 'recvonly';
 }
 
 /** Adds the browser SDH's one-video-track upgrade behaviour to the fake. */
@@ -80,20 +88,25 @@ function installVideo(sdh: FakeSessionDescriptionHandler): VideoSdh {
   const mediaSdh = sdh as VideoSdh;
   const pc = sdh.fakePeerConnection as VideoPeerConnection;
   const senders = pc.getSenders();
+  const transceivers: VideoTransceiver[] = [];
   const localTracks: MediaStreamTrack[] = [sdh.audioTrack as unknown as MediaStreamTrack];
 
   Object.assign(pc, {
     addTrack: (track: MediaStreamTrack, _stream: MediaStream): FakeRtpSender => {
-      const sender = new FakeRtpSender(track as unknown as FakeMediaTrack);
+      const sender = Object.assign(new FakeRtpSender(track as unknown as FakeMediaTrack), {
+        replaceTrack: async (next: MediaStreamTrack): Promise<void> => {
+          Object.assign(sender, { track: next });
+        },
+      });
       senders.push(sender);
+      transceivers.push({ sender, receiver: { track: { kind: 'video' } }, direction: 'sendrecv' });
       return sender;
     },
     removeTrack: (sender: FakeRtpSender): void => {
-      const index = senders.indexOf(sender);
-      if (index >= 0) {
-        senders.splice(index, 1);
-      }
+      Object.assign(sender, { track: null });
+      transceivers.filter((each) => each.sender === sender).forEach((each) => (each.direction = 'recvonly'));
     },
+    getTransceivers: () => transceivers,
   });
   Object.assign(sdh.localMediaStream, {
     getTracks: () => [...localTracks],
@@ -126,13 +139,12 @@ function installVideo(sdh: FakeSessionDescriptionHandler): VideoSdh {
   const getDescription = sdh.getDescription.bind(sdh);
   sdh.getDescription = (options, modifiers: SessionDescriptionHandlerModifier[] = []) => {
     const addVideo: SessionDescriptionHandlerModifier = (description) => {
-      if (description.type !== 'offer' || localTracks.every(({ kind }) => kind !== 'video')) {
+      if (description.type !== 'offer') {
         return Promise.resolve(description);
       }
-      return Promise.resolve({
-        ...description,
-        sdp: `${description.sdp ?? ''}m=video 49174 RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 VP8/90000\r\na=sendrecv\r\n`,
-      });
+      const sections = transceivers.map(({ direction }) =>
+        `m=video 49174 RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 VP8/90000\r\na=${direction}\r\n`);
+      return Promise.resolve({ ...description, sdp: `${description.sdp ?? ''}${sections.join('')}` });
     };
     return getDescription(options, [addVideo, ...modifiers]);
   };
@@ -254,10 +266,30 @@ describe('SIP camera video', () => {
 
     expect(videoInvites(registrar, baseline)).toHaveLength(4);
     expect(call.getLocalStream()?.getVideoTracks()).toEqual([]);
-    expect(sdh.fakePeerConnection.getSenders()).toEqual([audioSender]);
+    expect(sdh.fakePeerConnection.getSenders().filter(({ track }) => track)).toEqual([audioSender]);
     expect(cameras[0].stopped).toBe(true);
     expect(call.status()).toBe('open');
     expect(call.isOnHold()).toBe(false);
+  });
+
+  it('keeps to one video section however often the camera is started (#394)', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    const baseline = registrar.received.length;
+    const videoSections = (): string[] =>
+      [...videoInvites(registrar, baseline).at(-1)!.body.matchAll(/m=video[^]*?a=(sendrecv|recvonly)/g)].map(([, direction]) => direction);
+
+    for (let camera = 0; camera < 3; camera += 1) {
+      expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+      expect(videoSections()).toEqual(['sendrecv']);
+      const sending = registrar.sdhs[0].fakePeerConnection.getSenders().map(({ track }) => track).filter((track) => track?.kind === 'video');
+      expect(sending).toEqual([cameras[camera]]);
+      expect(call.getLocalStream()?.getVideoTracks()).toEqual([asTrack(cameras[camera])]);
+
+      await device.meeting.stopVideo(call);
+      expect(videoSections()).toEqual(['recvonly']);
+      expect(cameras[camera].stopped).toBe(true);
+    }
   });
 
   it('rolls back a rejected video offer and leaves the established audio call open', async () => {
@@ -278,7 +310,7 @@ describe('SIP camera video', () => {
     expect(result.originalError).toMatchObject({ message: expect.stringContaining('SIP 488') });
     expect(videoInvites(registrar, baseline)).toHaveLength(2);
     expect(call.getLocalStream()?.getVideoTracks()).toEqual([]);
-    expect(sdh.fakePeerConnection.getSenders()).toEqual([audioSender]);
+    expect(sdh.fakePeerConnection.getSenders().filter(({ track }) => track)).toEqual([audioSender]);
     expect(cameras[0].stopped).toBe(true);
     expect(call.status()).toBe('open');
     expect(errors).toEqual([]);
@@ -296,7 +328,7 @@ describe('SIP camera video', () => {
 
     expect(result).toMatchObject({ status: 'failed' });
     expect(call.getLocalStream()?.getVideoTracks()).toEqual([]);
-    expect(sdh.fakePeerConnection.getSenders()).toEqual([audioSender]);
+    expect(sdh.fakePeerConnection.getSenders().filter(({ track }) => track)).toEqual([audioSender]);
     expect(cameras[0].stopped).toBe(true);
     expect(call.status()).toBe('open');
   });

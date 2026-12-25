@@ -245,6 +245,17 @@ describe('an incoming REFER', () => {
     expect(call.status()).toBe('closed');
   });
 
+  it.each(['carol%0d%0aX:1', 'carol%00', 'carol%7f'])('refuses a Refer-To whose user decodes to a control character: %s (#379)', async (user) => {
+    const { call, registrar } = await outgoingCall();
+    const before = call.parameters.From;
+    registrar.sendRemoteRefer(`sip:${user}@${DOMAIN}`);
+
+    await vi.waitFor(() => expect(referResponses(registrar).some((response) => response.statusCode === 400)).toBe(true));
+    await flushMicrotasks();
+    expect(authenticatedInvites(registrar)).toHaveLength(1);
+    expect(call.parameters.From).toBe(before);
+  });
+
   it('refuses a Refer-To with no user part', async () => {
     const { registrar } = await outgoingCall();
     registrar.sendRemoteRefer(`sip:${DOMAIN}`);
