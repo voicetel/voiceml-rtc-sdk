@@ -144,7 +144,10 @@ export function buildReceipt(messageId: string, status: 'delivered' | 'read', re
 
 /** Whether content is a report, by its type or by its shape: a stored one can lose its type. */
 export function isReceipt(contentType: string, content: string): boolean {
-  return contentType === IMDN_TYPE || /^\s*(<\?xml[^>]*>\s*)?<imdn[\s>]/i.test(content);
+  if (contentType === IMDN_TYPE) {
+    return true;
+  }
+  return /^\s*(<\?xml[^>]*>\s*)?<imdn[\s>]/i.test(content) && parseReceipt(content) !== undefined;
 }
 
 /** Reads a report. One that names no message, or a status there is no name for, gives undefined. */
