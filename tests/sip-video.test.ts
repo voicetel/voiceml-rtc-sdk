@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionDescriptionHandlerFactory, SessionDescriptionHandlerModifier } from 'sip.js';
-import type { Call } from '../src/call.js';
+import { callTransport, type Call } from '../src/call.js';
 import { Device } from '../src/device.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import {
@@ -24,6 +24,10 @@ class TestTrack {
   stopped = false;
 
   constructor(readonly kind: 'audio' | 'video', readonly id: string) {}
+
+  get readyState(): MediaStreamTrackState {
+    return this.stopped ? 'ended' : 'live';
+  }
 
   stop(): void {
     this.stopped = true;
@@ -355,6 +359,85 @@ describe('SIP camera video', () => {
     expect(captureConstraints).toHaveLength(1);
     expect(camera.stopped).toBe(false);
     expect(call.status()).toBe('open');
+  });
+
+  it('sends no picture to a held call, and restores the camera on resume (#407)', async () => {
+    const { device } = makeRig();
+    const call = await openCall(device);
+    await device.meeting.startVideo(call);
+    const [camera] = cameras;
+    call.mute(true);
+    expect(camera.enabled).toBe(true);
+
+    await call.hold();
+    expect(camera.enabled).toBe(false);
+    expect(camera.stopped).toBe(false);
+    call.mute(false);
+    expect(camera.enabled).toBe(false);
+    await call.hold(false);
+    expect(camera.enabled).toBe(true);
+
+    camera.enabled = false;
+    await call.hold();
+    await call.hold(false);
+    expect(camera.enabled).toBe(false);
+  });
+
+  it('sends no picture from a camera that is started on a held call until it is resumed (#407)', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    await call.hold();
+    const pc = registrar.sdhs[0].fakePeerConnection as VideoPeerConnection;
+    const addTrack = pc.addTrack.bind(pc);
+    const enabledWhenAttached: boolean[] = [];
+    pc.addTrack = (track, stream) => {
+      enabledWhenAttached.push(track.enabled);
+      return addTrack(track, stream);
+    };
+
+    expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+    expect(enabledWhenAttached).toEqual([false]);
+    expect(cameras[0].enabled).toBe(false);
+    await call.hold(false);
+    expect(cameras[0].enabled).toBe(true);
+  });
+
+  it('sends no picture from a call that a handoff has silenced (#407)', async () => {
+    const { device } = makeRig();
+    const call = await openCall(device);
+    await device.meeting.startVideo(call);
+    const media = callTransport(call) as unknown as { isolateAudio(isolated: boolean): void };
+
+    media.isolateAudio(true);
+    expect(cameras[0].enabled).toBe(false);
+    await call.hold();
+    media.isolateAudio(false);
+    expect(cameras[0].enabled).toBe(false);
+    await call.hold(false);
+    expect(cameras[0].enabled).toBe(true);
+  });
+
+  it('starts the camera again after the far end has transferred the call (#408)', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    await device.meeting.startVideo(call);
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`);
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    expect(cameras[0].stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
+
+    expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+    expect(cameras).toHaveLength(2);
+    expect(device.meeting.getVideoTracks(call)).toEqual([asTrack(cameras[1])]);
+    expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+    expect(cameras).toHaveLength(2);
+
+    await device.meeting.stopVideo(call);
+    expect(cameras[1].stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
   });
 
   it('serializes camera renegotiation with hold and keeps the held direction', async () => {
