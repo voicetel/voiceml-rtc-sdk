@@ -15,12 +15,6 @@ export default tseslint.config(
       'coverage/**',
       'node_modules/**',
       '**/*.d.ts',
-      'scripts/push-wake/android/**/build/**',
-      'scripts/capacitor-smoke/dist/**',
-      'scripts/capacitor-smoke/android/**/public/**',
-      'scripts/capacitor-smoke/android/**/assets/**',
-      'scripts/capacitor-smoke/android/**/build/**',
-      'scripts/capacitor-smoke/node_modules/**',
       'examples/**/dist/**',
       'examples/**/node_modules/**',
       'examples/capacitor/android/**',
@@ -51,7 +45,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['demo/**/*.js', 'scripts/push-wake/**/www/*.js'],
+    files: ['demo/**/*.js'],
     languageOptions: {
       globals: { ...globals.browser },
     },
