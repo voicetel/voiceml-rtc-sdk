@@ -740,6 +740,26 @@ export class FakeRegistrar {
     this.deliverToClient(msg);
   }
 
+  /** Acknowledges the answer to the last re-INVITE from the remote side. */
+  acknowledgeReInvite(): void {
+    const dlg = this.lastOutgoingDialog;
+    if (!dlg) {
+      throw new Error('No outgoing dialog for ACK');
+    }
+    this.deliverToClient([
+      `ACK ${this.lastContact} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKreack${dlg.remoteCSeq}`,
+      'Max-Forwards: 70',
+      `To: ${dlg.fromHeader}`,
+      `From: ${dlg.toHeader}`,
+      `Call-ID: ${dlg.callId}`,
+      `CSeq: ${dlg.remoteCSeq} ACK`,
+      'Content-Length: 0',
+      '',
+      '',
+    ].join('\r\n'));
+  }
+
   /** Sends an in-dialog REFER from the remote side on the active outgoing dialog. */
   sendRemoteRefer(
     target: string,
@@ -998,7 +1018,9 @@ export class FakeRegistrar {
     const rawTo = headerOf(msg, 'to') ?? '';
     const toHeader = rawTo.includes(';tag=') ? rawTo : `${rawTo};tag=${toTag}`;
 
-    this.lastOutgoingDialog = { callId, fromHeader, toHeader, toTag, remoteCSeq: 100 };
+    // A re-INVITE goes on in the dialog, whose far side has counted its own requests.
+    const remoteCSeq = this.lastOutgoingDialog?.callId === callId ? this.lastOutgoingDialog.remoteCSeq : 100;
+    this.lastOutgoingDialog = { callId, fromHeader, toHeader, toTag, remoteCSeq };
     this.dialogs.add(callId);
 
     const ringCode = behavior.ringCode ?? 180;
