@@ -2,10 +2,11 @@
 // itself, and lets go of what they hold.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../src/device.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import type { SipTransportCall } from '../src/sip/sip-call.js';
 import type { TransportCall } from '../src/transport.js';
-import { FakeRegistrar } from './helpers/fake-registrar.js';
+import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
 import { tokenExpiringAt } from './helpers/fake-transport.js';
 
 let registrar: FakeRegistrar;
@@ -118,5 +119,84 @@ describe('destroy() with a call up', () => {
 
     expect(registrar.sdhs[0].closed).toBe(true);
     expect(sent('BYE')).toBe(0);
+  });
+});
+
+describe('an unregister() that is not answered', () => {
+  const token = (identity: string): string => tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, identity);
+  const silence = (): void => {
+    registrar.script.registerGate = new Promise<void>(() => undefined);
+  };
+  /** How many REGISTERs were sent with credentials, the un-REGISTERs among them. */
+  const authenticated = (): number => registrar.received.filter((message) =>
+    message.method === 'REGISTER' && headerOf(message, 'authorization') !== undefined).length;
+  const sentOneMore = async (before: number): Promise<void> => {
+    await vi.waitFor(() => expect(authenticated()).toBe(before + 1), { interval: 1 });
+  };
+
+  it('resolves with destroy()', async () => {
+    await transport.register();
+    const before = authenticated();
+    silence();
+    const unregistering = transport.unregister();
+    await sentOneMore(before);
+
+    transport.destroy();
+
+    await expect(unregistering).resolves.toBeUndefined();
+  });
+
+  it('resolves with the destroy() of a Device, which raises no error', async () => {
+    const device = new Device(token('alice'), {
+      logLevel: 'silent',
+      sip: {
+        domain: 'client.vml.voice.tel',
+        transportConstructor: registrar.transportConstructor(),
+        sessionDescriptionHandlerFactory: registrar.sdhFactory(),
+      },
+    });
+    const events: string[] = [];
+    device.on('unregistered', () => events.push('unregistered'));
+    device.on('destroyed', () => events.push('destroyed'));
+    device.on('error', () => events.push('error'));
+    await device.register();
+    const before = authenticated();
+    silence();
+    const unregistering = device.unregister();
+    await sentOneMore(before);
+
+    device.destroy();
+
+    await expect(unregistering).resolves.toBeUndefined();
+    expect(events).toEqual(['unregistered', 'destroyed']);
+    expect(device.state).toBe('destroyed');
+  });
+
+  it('resolves with destroy() while it waits for a refresh', async () => {
+    await transport.register();
+    const before = authenticated();
+    silence();
+    // The refresh of sip.js, which nothing in the transport awaits.
+    void (transport as unknown as { registerer: { register(): Promise<unknown> } }).registerer.register();
+    await sentOneMore(before);
+    const unregistering = transport.unregister();
+    // Lets it reach the wait for that refresh.
+    await new Promise((resolve) => setTimeout(resolve));
+
+    transport.destroy();
+
+    await expect(unregistering).resolves.toBeUndefined();
+  });
+
+  it('resolves with a token for another identity', async () => {
+    await transport.register();
+    const before = authenticated();
+    silence();
+    const unregistering = transport.unregister();
+    await sentOneMore(before);
+
+    transport.updateToken(token('bob'));
+
+    await expect(unregistering).resolves.toBeUndefined();
   });
 });
