@@ -1012,7 +1012,13 @@ export class FakeRegistrar {
       const extra = behavior.errorCode !== undefined ? [`X-Twilio-Error: ${behavior.errorCode}`] : [];
       if (behavior.ringCallSid) {
         // The target rings, named by its own CallSid, before it refuses.
-        this.reply(msg, 180, 'Ringing', [`X-Twilio-CallSid: ${behavior.ringCallSid}`]);
+        this.reply(msg, 180, 'Ringing', [
+          `Contact: <sip:edge@${this.domain};transport=ws>`,
+          ...this.routeHeaders(),
+          `X-Twilio-CallSid: ${behavior.ringCallSid}`,
+        ], '', 'rang');
+        setTimeout(() => this.reply(msg, behavior.status, behavior.reason, extra), 0);
+        return;
       }
       this.reply(msg, behavior.status, behavior.reason, extra);
       return;
