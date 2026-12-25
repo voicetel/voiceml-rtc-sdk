@@ -46,6 +46,24 @@ describe('the domain', () => {
   });
 });
 
+describe('userAgentString', () => {
+  it('goes into the requests as it is', async () => {
+    const registrar = new FakeRegistrar('example.vml.voice.tel');
+    const device = new Device(TOKEN, {
+      sip: { domain: 'example.vml.voice.tel', userAgentString: 'Büro/1.0 (kiosk)', transportConstructor: registrar.transportConstructor() },
+    });
+
+    await device.register();
+
+    expect(headerOf(registrar.received[0], 'user-agent')).toBe('Büro/1.0 (kiosk)');
+    device.destroy();
+  });
+
+  it.each(['MyApp/1.0\r\nX-Injected-Header: yes', 'MyApp\n1.0', 'MyApp\r1.0', 'MyApp\u00001.0'])('cannot add a header: %j', (userAgentString) => {
+    expect(() => make({ userAgentString })).toThrow(InvalidArgumentError);
+  });
+});
+
 describe('the options that are lengths of time', () => {
   const names = ['registerExpires', 'reconnectMinMs', 'reconnectMaxMs', 'dtmfPauseMs', 'iceGatheringTimeoutMs'] as const;
 
