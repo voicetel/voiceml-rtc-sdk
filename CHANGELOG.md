@@ -36,6 +36,62 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **The camera can be started again after a far-end transfer.** The transfer stops the camera with the old connection, but `device.meeting.startVideo(call)` still took it for active: it answered `supported` and sent no video, until `stopVideo()` was called first.
 
+- **`unregister()` settles when the device is destroyed.** `destroy()` while the registrar had not answered the un-`REGISTER`, or a refresh that `unregister()` waited for, left its promise pending for ever. It now resolves, as the registration is given up either way; so does one that is overtaken by a token for another identity.
+
+- **A registrar's `Retry-After` is honoured when the page wakes, and is an hour at most.** Each `online` event, and each return to the page, sent a `REGISTER` at once to a registrar that had asked to be left alone. The socket is still reopened then, and the `REGISTER` follows when the time is over; an explicit `register()` is sent at once and ends the wait. A `Retry-After` of more than 24.8 days no longer sets off a timer every millisecond.
+
+- **A token for another identity is used at once when the connection drops during a registration.** The device registered the old identity again with the old token, and only then changed over. The next `REGISTER` is now for the new identity, with one `registering` and one `registered`.
+
+- **A failed attempt to open the connection is reported once.** When `register()` and `connect()` waited for the same attempt, or a `register()` joined a reconnect under way, `error` was raised as 31000, 31005, 31005. It is now one 31000 and one 31005 for each attempt, however many wait for it.
+
+- **A tab restored from the page cache does not share its address with another tab.** Where another tab had taken over the kept address meanwhile, the restored one registered under it as well. It now takes an address of its own.
+
+- **`call.removeAllListeners()` no longer cuts a call off from its device.** It took the device's own listeners as well: the ringtone went on after the call was accepted, `device.audio` lost the mute state, a token error did not reach the device, and an `error` of the call was thrown. `call.listenerCount('error')` is now 0 on a fresh call.
+
+- **A call handoff rejects with the reason it failed for.** Where the target call of `device.handoffCall()` could not open its microphone, or lost its media, the promise rejected with a bare `InvalidStateError`.
+
+- **`device.answerWaiting()` refuses while another call is being set up.** That call cannot be held, and opened beside the one just answered with both on the microphone. It now rejects with `InvalidStateError`, as `connectAdditional()` and `consult()` do, and the call stays waiting.
+
+- **A long-lived device lets go of consultations that have ended.** One that ended by a hangup, and not by `cancelConsult()`, was kept with its original call until the device was destroyed.
+
+- **Removing an audio processor keeps the call's audio when the microphone cannot be opened again.** The processed stream was stopped first, and a capture that failed left the call silent.
+
+- **`inputVolume` and the microphone test work with an audio context that starts suspended.** The context is resumed; where the browser keeps it suspended, the test says that it could not measure and no longer reports a silent microphone.
+
+- **A negative count of lost packets no longer reaches the samples.** A sample's total loss, and its fraction, are 0 at least.
+
+- **A text that only starts like a delivery receipt is delivered.** A message body that opened with `<imdn` was taken for a receipt and dropped, whatever followed.
+
+- **A read receipt is not sent for a text the application refuses.** `markRead()` called in the text handler waits until the handler has taken the text. A media type that is not of the form `type/subtype` is not taken for one.
+
+- **One push without a call ID is one wake.** Copies of it, before the call arrives or after, armed further wakes, and a `wakeTimeout` came for a call already there.
+
+- **The documented CDN URLs load again.** The README and the browser-bundle guide pinned 0.8.1, which was not on npm, so their jsDelivr and unpkg URLs answered `404`. They name the newest version on npm.
+
+- **A new token starts the quality samples again.** After the platform had refused a batch they stayed off for the life of the device; a new token or endpoint now gives them another try.
+
+- **A page that enters the back/forward cache lets go of what it was waiting for.** An `unregister()` under way stayed pending, and rejected with an `error` (31003) half a minute after the page was back; it now resolves as the connection closes. A token for another identity that waited for a `REGISTER` had the old identity registered once more first; the page now registers the new one alone. A page whose old connection was slow to close no longer waits for the `REGISTER` that went down with it.
+
+- **`callEndedPush` is no longer raised on the device that answered.** The platform's push that a call was answered could arrive between `accept()` and the call's opening, and was then reported for the device's own call. A call counts as answered here from the moment it is accepted.
+
+- **`updateToken()` refuses an unreadable token before the first connection too.** It replaced the token without a word, and the next `register()` failed. It now raises `error` (20101) and keeps the token there was, as it does on a connected device.
+
+- **A new push token no longer repeats the error of an expired access token.** While registration was paused for the expired token, each push token change raised `registering`, `unregistered` and `error` (20104) again. Nothing is raised now until `updateToken()`, which registers the newest push token.
+
+- **A `userAgentString` with a control character is refused.** A line break in it added a header to every SIP request. `SipTransport` now throws `InvalidArgumentError` at construction.
+
+- **A call that sends a file stays off the microphone.** On a device with a `fileInputStream`, `setAudioConstraints()`, `unsetAudioConstraints()`, a local audio processor or a headset plugged in opened the microphone and switched the live call to it. Constraints and a processor are now kept for a microphone opened later, and only `setInputDevice()` replaces the file. A `deviceId` given to `setAudioConstraints()` is ignored in every case.
+
+- **A preflight test with `fakeMicInput` ends when its call is not answered.** Its twenty seconds began with the answer, so a test call that only rang went on for ever. They now begin when the call is placed.
+
+- **`device.connect()` ends its call when a handler empties the device meanwhile.** Where the call it replaces has a `disconnect` handler that accepts another call or calls `device.disconnectAll()`, the outgoing call was left up. It now ends too, as in `@twilio/voice-sdk`.
+
+- **A quality warning comes before the sample it was computed from.** `warning` and `warning-cleared` followed the `sample` of the same second; the order is now that of `@twilio/voice-sdk`.
+
+- **Nothing of a device outlives `destroy()`.** An `error` of a custom transport that came afterwards was reported as an uncaught exception, a listener that threw kept the device's logger attached, and a push registration under way kept its timer for ten seconds. A `Device` whose transport refuses its token at construction leaves nothing behind either.
+
+- **The `Logger` takes any value, and writes one line for each message.** A value that was not a string threw a `TypeError`, and a line break in a message began a line that looked like another message.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
