@@ -323,18 +323,22 @@ function extractIncomingParameters(invitation: Invitation): Record<string, strin
 }
 
 // Without its header a call has no CallSid. The SIP Call-ID is not one: an
-// application that looked it up would find nothing.
+// application that looked it up would find nothing. A folded or malformed
+// value is refused rather than trusted as the platform's identifier.
+const CALL_SID = /^CA[0-9a-f]{32}$/i;
+const ACCOUNT_SID = /^AC[0-9A-Za-z]{1,64}$/;
+
 function readCallHeaders(
   source: { getHeader(name: string): string | undefined },
   params: Record<string, string>,
 ): void {
   const callSid = readHeader(source, CALL_SID_HEADER);
-  if (callSid) {
+  if (callSid && CALL_SID.test(callSid)) {
     params.CallSid = callSid;
   }
 
   const accountSid = readHeader(source, ACCOUNT_SID_HEADER);
-  if (accountSid) {
+  if (accountSid && ACCOUNT_SID.test(accountSid)) {
     params.AccountSid = accountSid;
   }
 }

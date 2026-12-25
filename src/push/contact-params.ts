@@ -141,6 +141,18 @@ export function applyPushContactParams(
 /**
  * Redacts RFC 8599 `pn-prid` push tokens from diagnostic text or SIP traces.
  */
-export function redactPushToken(text: string): string {
-  return text.replace(/(\bpn-prid=)[^;>\s,"]+/gi, '$1<redacted>');
+export function redactPushToken(text: unknown): string {
+  let value: string;
+  if (typeof text === 'string') {
+    value = text;
+  } else if (text instanceof Error) {
+    value = `${text.name}: ${text.message}`;
+  } else {
+    try {
+      value = String(text);
+    } catch {
+      value = Object.prototype.toString.call(text);
+    }
+  }
+  return value.replace(/(\bpn-prid=)[^;>\s,"]+/gi, '$1<redacted>');
 }
