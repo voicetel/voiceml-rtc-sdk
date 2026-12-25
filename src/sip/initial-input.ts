@@ -23,8 +23,10 @@ function stop(stream: MediaStream): void {
 export class InitialInput {
   private generation = 0;
   private closed = false;
-  private replaced = false;
-  private guarded: MediaHandler | undefined;
+  // Kept by handler: a far-end transfer gives the call another one, which
+  // needs an input of its own although the first one's was replaced.
+  private readonly replaced = new WeakSet<SessionDescriptionHandler>();
+  private readonly guarded = new WeakSet<SessionDescriptionHandler>();
   private held: (() => MediaStream | undefined) | undefined;
   private readonly tickets = new WeakMap<MediaStream, number>();
   private readonly runtime: MediaRuntime;
@@ -37,8 +39,8 @@ export class InitialInput {
     return this.closed || this.options.ended();
   }
 
-  private obsolete(): boolean {
-    return this.isClosed() || this.replaced;
+  private obsolete(handler: SessionDescriptionHandler): boolean {
+    return this.isClosed() || this.replaced.has(handler);
   }
 
   /** A selection started for this call: an initial result from before it is stale. */
@@ -48,10 +50,10 @@ export class InitialInput {
     }
   }
 
-  /** The selected stream is in place, so no initial stream is needed. */
-  markReplaced(): void {
+  /** The selected stream is in place on this handler, so it needs no initial stream. */
+  markReplaced(handler: SessionDescriptionHandler): void {
     if (!this.isClosed()) {
-      this.replaced = true;
+      this.replaced.add(handler);
     }
   }
 
@@ -75,36 +77,40 @@ export class InitialInput {
     this.guard(handler);
     for (;;) {
       await this.options.pendingSelection().catch(() => undefined);
-      if (this.obsolete()) {
+      if (this.obsolete(handler)) {
         return this.runtime.createStream();
       }
 
       const generation = this.generation;
-      const stream = await this.open(this.options.constraints() ?? fallback, generation);
+      const stream = await this.open(this.options.constraints() ?? fallback, generation, handler);
       if (!stream) {
         continue;
       }
-      if (generation === this.generation && !this.obsolete()) {
+      if (generation === this.generation && !this.obsolete(handler)) {
         this.tickets.set(stream, generation);
         return stream;
       }
 
       stop(stream);
-      if (this.obsolete()) {
+      if (this.obsolete(handler)) {
         return this.runtime.createStream();
       }
     }
   }
 
-  private async open(constraints: MediaStreamConstraints, generation: number): Promise<MediaStream | undefined> {
+  private async open(
+    constraints: MediaStreamConstraints,
+    generation: number,
+    handler: SessionDescriptionHandler,
+  ): Promise<MediaStream | undefined> {
     try {
       const held = this.held?.();
       return held ? held.clone() : await this.runtime.getUserMedia(constraints);
     } catch (error) {
-      if (generation === this.generation && !this.obsolete()) {
+      if (generation === this.generation && !this.obsolete(handler)) {
         throw error;
       }
-      return this.obsolete() ? this.runtime.createStream() : undefined;
+      return this.obsolete(handler) ? this.runtime.createStream() : undefined;
     }
   }
 
@@ -122,7 +128,7 @@ export class InitialInput {
 
     stop(stream);
     await this.options.pendingSelection().catch(() => undefined);
-    if (this.obsolete()) {
+    if (this.obsolete(handler)) {
       return undefined;
     }
     return this.acquire(this.options.constraints() ?? { audio: true, video: false }, handler, this.held);
@@ -134,12 +140,12 @@ export class InitialInput {
    */
   guard(handler: SessionDescriptionHandler): void {
     const media = handler as MediaHandler;
-    if (this.guarded === media || typeof media.setLocalMediaStream !== 'function') {
+    if (this.guarded.has(media) || typeof media.setLocalMediaStream !== 'function') {
       return;
     }
 
     const apply = media.setLocalMediaStream.bind(media);
-    this.guarded = media;
+    this.guarded.add(media);
     media.setLocalMediaStream = async (stream): Promise<void> => {
       let next = stream;
       for (;;) {
