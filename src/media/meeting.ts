@@ -349,6 +349,7 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     if (capability.status === 'unsupported') {
       return capability;
     }
+    this.forgetEndedVideo(call);
     if (this.videos.has(call)) {
       return supported();
     }
@@ -376,6 +377,17 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     }
 
     return this.negotiateVideo(call, transport as VideoTransportCall, track);
+  }
+
+  /**
+   * A transfer of the call by the far end ends its camera with the old peer,
+   * and the call stays open: its camera can be started again.
+   */
+  private forgetEndedVideo(call: Call): void {
+    const track = this.videos.get(call)?.track;
+    if (track?.readyState === 'ended' && !this.getVideoTracks(call).includes(track)) {
+      this.releaseVideo(call);
+    }
   }
 
   private async openCamera(): Promise<CameraCapture> {

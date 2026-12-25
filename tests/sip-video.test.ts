@@ -25,6 +25,10 @@ class TestTrack {
 
   constructor(readonly kind: 'audio' | 'video', readonly id: string) {}
 
+  get readyState(): MediaStreamTrackState {
+    return this.stopped ? 'ended' : 'live';
+  }
+
   stop(): void {
     this.stopped = true;
   }
@@ -411,6 +415,29 @@ describe('SIP camera video', () => {
     expect(cameras[0].enabled).toBe(false);
     await call.hold(false);
     expect(cameras[0].enabled).toBe(true);
+  });
+
+  it('starts the camera again after the far end has transferred the call (#408)', async () => {
+    const { device, registrar } = makeRig();
+    const call = await openCall(device);
+    await device.meeting.startVideo(call);
+    const reconnected = vi.fn();
+    call.on('reconnected', reconnected);
+
+    registrar.sendRemoteRefer(`sip:carol@${DOMAIN}`);
+    await vi.waitFor(() => expect(reconnected).toHaveBeenCalledOnce());
+    expect(cameras[0].stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
+
+    expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+    expect(cameras).toHaveLength(2);
+    expect(device.meeting.getVideoTracks(call)).toEqual([asTrack(cameras[1])]);
+    expect(await device.meeting.startVideo(call)).toEqual({ status: 'supported' });
+    expect(cameras).toHaveLength(2);
+
+    await device.meeting.stopVideo(call);
+    expect(cameras[1].stopped).toBe(true);
+    expect(device.meeting.getVideoTracks(call)).toEqual([]);
   });
 
   it('serializes camera renegotiation with hold and keeps the held direction', async () => {
