@@ -24,7 +24,7 @@ const PIN = /@voicetel\.com\/voiceml-rtc@(\d[^/\s"'`)]+)|badge\/version-([\w.]+(
 
 /** Every pin in `text`, as versions. A badge writes a hyphen as two. */
 export function pinsIn(text) {
-  return [...text.matchAll(PIN)].map(([, url, badge]) => url ?? badge.replaceAll('--', '-'));
+  return [...text.matchAll(PIN)].map(([, url, badge]) => url ?? badge.replace(/--/g, '-'));
 }
 
 /** Every pin of the tracked README, docs and examples, as `{ path, version }`. */
