@@ -1209,17 +1209,16 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // while there is a token worth trying.
   private onRegisterFailed(error: VoiceMLError): void {
     // What became of a token replaced since is no news of the one in use,
-    // whose REGISTER follows. A page that is put away gave this one up.
-    if (this.destroyed || this.suspended || error === this.staleRefusal) {
+    // whose REGISTER follows. A page that is put away gave this one up. A
+    // socket that dropped during the attempt has been reported already, and
+    // what follows it is under way.
+    if (this.destroyed || this.suspended || error === this.staleRefusal || error === this.dropped) {
       return;
     }
 
     this.registrationEnded();
-    // A socket that dropped during the attempt has been reported already.
-    if (error !== this.dropped) {
-      this.emitFailure(error);
-      this.reportUnopened(error);
-    }
+    this.emitFailure(error);
+    this.reportUnopened(error);
     this.scheduleReconnect();
   }
 
@@ -2678,7 +2677,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // The device is unregistered with its socket, which is what unregister()
     // waits for. sip.js would say so after 32 seconds.
     this.abandonUnregister();
-    this.scheduleReconnect();
+    // A token for another identity may have waited for the REGISTER that went
+    // down with the socket. The old identity is not registered again for it:
+    // the change opens a socket of its own, and tries again if that fails.
+    const ua = this.userAgent;
+    this.useWaitingToken();
+    if (ua === this.userAgent) {
+      this.scheduleReconnect();
+    }
   }
 
   private onIncomingInvite(ua: UserAgent, invitation: Invitation): void {

@@ -241,3 +241,94 @@ describe('an identity change while a call rings', () => {
     expect(device.identity).toBe('bob');
   });
 });
+
+describe('an identity change that waits for a REGISTER whose socket is lost', () => {
+  /** The digest username of each authenticated REGISTER. */
+  const registeredAs = (registrar: FakeRegistrar): string[] => registrar.received.flatMap((message) => {
+    const authorization = message.method === 'REGISTER' ? headerOf(message, 'authorization') : undefined;
+    return authorization === undefined ? [] : [parseDigestHeader(authorization).username ?? ''];
+  });
+
+  function watched(token: string) {
+    const rig = makeRig(token);
+    const events: string[] = [];
+    rig.device.on('registering', () => events.push('registering'));
+    rig.device.on('registered', () => events.push(`registered:${rig.device.identity}`));
+    rig.device.on('unregistered', () => events.push('unregistered'));
+    rig.device.on('error', ({ code }) => events.push(`error:${code}`));
+    return { ...rig, events };
+  }
+
+  const silence = (registrar: FakeRegistrar): void => {
+    registrar.script.registerGate = new Promise<void>(() => undefined);
+  };
+
+  it('registers the new identity next, without the old token, which has expired', async () => {
+    const { registrar, device, events } = watched(tokenFor('alice', 60));
+    await device.register();
+    silence(registrar);
+    device.updateToken(tokenFor('alice', 5));
+    await tick(10);
+    expect(registeredAs(registrar)).toEqual(['alice', 'alice']);
+    device.updateToken(tokenFor('bob'));
+    await tick(6_000);
+    events.length = 0;
+
+    registrar.dropConnection();
+    await tick(30_000);
+
+    expect(registeredAs(registrar)).toEqual(['alice', 'alice', 'bob']);
+    expect(events).toEqual(['error:31005', 'unregistered', 'registering', 'registered:bob']);
+  });
+
+  it('does so when the REGISTER lost was that of a reconnect', async () => {
+    const { registrar, device, events } = watched(tokenFor('alice'));
+    await device.register();
+    silence(registrar);
+    registrar.dropConnection();
+    await tick(1_100);
+    expect(registeredAs(registrar)).toEqual(['alice', 'alice']);
+    device.updateToken(tokenFor('bob'));
+    events.length = 0;
+
+    registrar.dropConnection();
+    await tick(30_000);
+
+    expect(registeredAs(registrar)).toEqual(['alice', 'alice', 'bob']);
+    expect(events).toEqual(['error:31005', 'unregistered', 'registering', 'registered:bob']);
+  });
+
+  it('does so when the REGISTER lost was that of register(), which rejects', async () => {
+    const { registrar, device, events } = watched(tokenFor('alice'));
+    silence(registrar);
+    const registering = device.register();
+    const outcome = expect(registering).rejects.toMatchObject({ code: 31005 });
+    await vi.waitFor(() => expect(registeredAs(registrar)).toEqual(['alice']));
+    device.updateToken(tokenFor('bob'));
+
+    registrar.dropConnection();
+    await tick(30_000);
+    await outcome;
+
+    expect(registeredAs(registrar)).toEqual(['alice', 'bob']);
+    expect(events).toEqual(['registering', 'unregistered', 'error:31005', 'registering', 'registered:bob']);
+  });
+
+  it('is tried again when the new socket cannot be opened', async () => {
+    const { registrar, device, events } = watched(tokenFor('alice'));
+    await device.register();
+    silence(registrar);
+    device.updateToken(tokenFor('alice', 7_200));
+    await tick(10);
+    device.updateToken(tokenFor('bob'));
+
+    registrar.script.connectError = new Error('network unreachable');
+    registrar.dropConnection();
+    await tick(500);
+    registrar.script.connectError = undefined;
+    await tick(30_000);
+
+    expect(registeredAs(registrar)).toEqual(['alice', 'alice', 'bob']);
+    expect(events.at(-1)).toBe('registered:bob');
+  });
+});
