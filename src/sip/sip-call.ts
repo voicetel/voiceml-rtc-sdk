@@ -415,7 +415,8 @@ function extractCallerInfo(invitation: Invitation): CallerInfo | null {
   return stirStatus ? { isVerified: stirStatus === 'TN-Validation-Passed-A' } : null;
 }
 
-function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
+/** The codec of the first audio payload of a description, when it names one. */
+export function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   if (!sdp) {
     return undefined;
   }
@@ -427,7 +428,9 @@ function extractPrimaryCodec(sdp: string | undefined): Codec | undefined {
   }
 
   const pt = audioLine.split(' ')[3];
-  if (!pt) {
+  // The far side wrote it: anything but a payload number names no codec, and
+  // must not become part of a pattern.
+  if (!pt || !/^\d{1,3}$/.test(pt)) {
     return undefined;
   }
   if (pt === '0') {

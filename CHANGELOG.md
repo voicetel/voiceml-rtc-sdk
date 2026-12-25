@@ -22,6 +22,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **The state of a call follows it through a far-end transfer.** A call on hold is offered to the new party on hold, where it used to report `isOnHold()` over a dialog that was not; after a glare the call waits as the side that placed the new dialog; and a `Refer-To` whose user decodes to a control character is refused with `400` instead of appearing in `parameters.From`. The behaviour of a far-end transfer, which an application cannot veto, is described in [docs/multi-call.md](docs/multi-call.md#following-a-far-end-transfer).
 
+- **A malformed payload in a remote description cannot break a call.** The first audio payload the far side names was put into a regular expression as it was, so a token like `(` threw while an incoming call was taken or an answer applied, and a crafted one could hang the page. Anything but a payload number now names no codec.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
