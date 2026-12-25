@@ -401,6 +401,25 @@ describe('PushWakeController', () => {
     vi.useRealTimers();
   });
 
+  it('clears the registration read deadline when destroyed', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockAdapter();
+    mock.adapter.getRegistration = vi.fn(() => new Promise<PushRegistration | null>(() => undefined));
+    const controller = new PushWakeController({
+      adapter: mock.adapter,
+      onWake: () => undefined,
+    });
+    const startup = controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    controller.destroy();
+
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(startup).resolves.toBeNull();
+    vi.useRealTimers();
+  });
+
   describe('a registration read that answers after the deadline', () => {
     const late: PushRegistration = { provider: 'fcm', token: 'late-token', param: 'demo-project' };
     const start = () => {
