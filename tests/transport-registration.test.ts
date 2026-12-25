@@ -163,6 +163,89 @@ describe('a registrar that says when to come back', () => {
     await tick(5_000);
     expect(device.state).toBe('registered');
   });
+
+  it('is not left alone for longer than an hour, nor asked in a loop of timers', async () => {
+    const { registrar, device, registers } = await makeRig();
+    // Above 2^31-1 ms, which a timer takes for none at all.
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable\r\nRetry-After: 3000000' };
+    registrar.dropConnection();
+    await tick(5_000);
+    registrar.script.registerReject = undefined;
+    const asked = registers();
+
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    await tick(10_000);
+    expect(timers.mock.calls.length).toBeLessThan(20);
+    timers.mockRestore();
+
+    await tick(3_500_000);
+    expect(registers()).toBe(asked);
+    await tick(100_000);
+    expect(device.state).toBe('registered');
+  });
+
+  describe('on a page that wakes', () => {
+    const listeners = new Map<string, () => void>();
+
+    beforeEach(() => {
+      const target = {
+        addEventListener: (event: string, listener: () => void) => listeners.set(event, listener),
+        removeEventListener: (event: string) => listeners.delete(event),
+      };
+      vi.stubGlobal('window', target);
+      vi.stubGlobal('document', { ...target, visibilityState: 'visible' });
+    });
+
+    afterEach(() => {
+      listeners.clear();
+      vi.unstubAllGlobals();
+    });
+
+    async function refused() {
+      const rig = await makeRig();
+      rig.registrar.script.registerReject = { status: 503, reason: 'Service Unavailable\r\nRetry-After: 300' };
+      rig.registrar.dropConnection();
+      await tick(5_000);
+      rig.registrar.script.registerReject = undefined;
+      return rig;
+    }
+
+    it.each(['online', 'visibilitychange'])('is still left alone after %s, and asked when it said', async (event) => {
+      const { device, registers } = await refused();
+      const asked = registers();
+
+      for (let i = 0; i < 3; i += 1) {
+        listeners.get(event)!();
+        await tick(5_000);
+      }
+      expect(registers()).toBe(asked);
+      expect(device.state).toBe('unregistered');
+
+      await tick(300_000);
+      expect(device.state).toBe('registered');
+    });
+
+    it('has the socket reopened, without a REGISTER', async () => {
+      const { registrar, registers } = await refused();
+      const asked = registers();
+      registrar.dropConnection();
+      await tick(5_000);
+      const connections = registrar.connectCount;
+
+      listeners.get('online')!();
+      await tick(5_000);
+      expect(registrar.connectCount).toBe(connections + 1);
+      expect(registers()).toBe(asked);
+    });
+
+    it('is asked at once by register()', async () => {
+      const { device } = await refused();
+      listeners.get('online')!();
+      await tick(10);
+      await device.register();
+      expect(device.state).toBe('registered');
+    });
+  });
 });
 
 describe('destroy()', () => {
