@@ -37,6 +37,7 @@
     "prepare": "npm run build",
     "prepublishOnly": "node scripts/release-guard.mjs && npm run release:local",
     "release:check": "node scripts/release-guard.mjs",
+    "release:pins": "node scripts/cdn-pins.mjs",
     "release:local": "npm run lint && npm run typecheck && npm test && npm run test:scripts && npm run build && npm run check:exports",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && npm run build:esm && npm run build:cjs && npm run build:types && npm run build:browser",

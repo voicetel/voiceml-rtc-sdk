@@ -12,6 +12,8 @@ import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain ES module without declarations.
 import { BUNDLES, GLOBAL_NAME, SIZE_BUDGET } from '../scripts/build-browser.mjs';
+// @ts-expect-error: a plain ES module without declarations.
+import { pinsIn } from '../scripts/cdn-pins.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const at = (path: string) => resolve(root, path);
@@ -38,13 +40,15 @@ describe('the browser bundles', () => {
     expect(manifest.dependencies?.['sip.js']).toBeUndefined();
   });
 
-  it('pins the current package version in the README and browser-bundle guide', () => {
-    const cdn = `https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@${manifest.version}/dist/browser/voiceml-rtc.min.js`;
-    expect(read('README.md')).toContain(`badge/version-${manifest.version}-blue`);
+  it('are what the CDN URLs in the README and the browser-bundle guide load', () => {
+    // The version is the published one, not package.json's: scripts/cdn-pins.mjs.
+    const [version] = pinsIn(read('README.md'));
+    const cdn = `https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@${version}/${BUNDLES.iife}`;
+    expect(read('README.md')).toContain(`badge/version-${version}-blue`);
     for (const path of ['README.md', 'docs/browser-bundle.md']) {
       expect(read(path), path).toContain(`<script src="${cdn}"></script>`);
     }
-    const moduleCdn = `https://unpkg.com/@voicetel.com/voiceml-rtc@${manifest.version}/dist/browser/voiceml-rtc.esm.min.js`;
+    const moduleCdn = `https://unpkg.com/@voicetel.com/voiceml-rtc@${version}/${BUNDLES.esm}`;
     expect(read('docs/browser-bundle.md')).toContain(moduleCdn);
   });
 
