@@ -50,6 +50,28 @@ function serve() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Bounds one page operation, so a blocked connection cannot hang the suite. */
+export const START_TIMEOUT_MS = 15_000;
+export const CONNECT_TIMEOUT_MS = 15_000;
+export const OPERATION_TIMEOUT_MS = 15_000;
+export const CLEANUP_TIMEOUT_MS = 5_000;
+export const DEFAULT_SUITE_TIMEOUT_MS = 180_000;
+
+export function withDeadline(work, timeoutMs, what) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), timeoutMs);
+  });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
+/** The scenario names to run, refusing inherited property names. */
+export function selectedScenarios(names) {
+  const unknown = names.filter((name) => !Object.hasOwn(scenarios, name));
+  if (unknown.length > 0) throw new Error(`Unknown scenario ${unknown.join(', ')}; known: ${Object.keys(scenarios).join(', ')}`);
+  return names.length > 0 ? names : Object.keys(scenarios);
+}
+
 /** Waits for `test` to hold, polling, and says what was seen when it does not. */
 async function until(test, what, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -62,8 +84,25 @@ async function until(test, what, timeoutMs = 15000) {
 
 class Phone {
   constructor(name, page) { this.name = name; this.page = page; }
-  run(method, ...args) { return this.page.evaluate(([m, a]) => globalThis.lab[m](...a), [method, args]); }
-  events() { return this.page.evaluate(() => globalThis.lab.events.map((e) => e.what)); }
+  run(method, ...args) {
+    const work = this.page.evaluate(([m, a]) => globalThis.lab[m](...a), [method, args]);
+    const timeout = method === 'start' ? START_TIMEOUT_MS : method === 'connect' ? CONNECT_TIMEOUT_MS : OPERATION_TIMEOUT_MS;
+    return withDeadline(work, timeout, `${this.name}: ${method}`);
+  }
+  events() {
+    return withDeadline(
+      this.page.evaluate(() => globalThis.lab.events.map((e) => e.what)),
+      OPERATION_TIMEOUT_MS,
+      `${this.name}: events`,
+    );
+  }
+  destroy() {
+    return withDeadline(
+      this.page.evaluate(() => globalThis.lab.destroy()),
+      CLEANUP_TIMEOUT_MS,
+      `${this.name}: destroy`,
+    );
+  }
   async saw(event) { return (await this.events()).includes(event); }
   status() { return this.run('status'); }
   async waitFor(event, timeoutMs) { await until(() => this.saw(event), `${this.name}: ${event}`, timeoutMs); }
@@ -80,12 +119,17 @@ class Phone {
 async function openPhone(browser, base, settings, name, identity) {
   const context = await browser.newContext({ permissions: ['microphone'] });
   const page = await context.newPage();
-  await page.goto(base);
-  const phone = new Phone(name, page);
-  await phone.run('start', token(settings, identity), settings.VOICEML_SIP_DOMAIN);
-  await phone.waitFor('registered');
-  phone.close = () => context.close();
-  return phone;
+  try {
+    await page.goto(base);
+    const phone = new Phone(name, page);
+    await phone.run('start', token(settings, identity), settings.VOICEML_SIP_DOMAIN);
+    await phone.waitFor('registered');
+    phone.close = () => context.close();
+    return phone;
+  } catch (error) {
+    await withDeadline(context.close(), CLEANUP_TIMEOUT_MS, `${name}: close`).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** A calls B; B answers; both sides hear audio. */
@@ -188,35 +232,69 @@ async function runScenario(name, browser, base, settings) {
     for (const phone of phones) seen[phone.name] = await phone.events().catch(() => []);
     return { name, ok: false, ms: Date.now() - started, error: error.message, seen };
   } finally {
-    for (const phone of phones) {
-      await phone.run('destroy').catch(() => undefined);
-      await phone.close();
-    }
+    await Promise.all(phones.map(async (phone) => {
+      await phone.destroy().catch(() => undefined);
+      await withDeadline(phone.close(), CLEANUP_TIMEOUT_MS, `${phone.name}: close`).catch(() => undefined);
+    }));
   }
 }
 
-async function main(names) {
+export async function main(names, options = {}) {
+  const selected = selectedScenarios(names);
+  if (options.signal?.aborted) throw new Error('The live suite was interrupted.');
   const settings = requireSettings(loadEnv(), ['VOICEML_ACCOUNT_SID', 'VOICEML_KEY_SID', 'VOICEML_KEY_SECRET', 'VOICEML_APPLICATION_SID', 'VOICEML_SIP_DOMAIN']);
   if (!fs.existsSync(bundle)) throw new Error('No browser bundle: run npm run build first.');
-  const unknown = names.filter((name) => !scenarios[name]);
-  if (unknown.length > 0) throw new Error(`Unknown scenario ${unknown.join(', ')}; known: ${Object.keys(scenarios).join(', ')}`);
+  const timeoutMs = options.timeoutMs ?? (Number(process.env.VOICEML_LIVE_SUITE_TIMEOUT_MS) || DEFAULT_SUITE_TIMEOUT_MS);
   const server = await serve();
-  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
-  const results = [];
+  let browser;
+  let timer;
+  let current = selected[0];
+  let stopReject;
+  const stopped = new Promise((_, reject) => {
+    stopReject = reject;
+  });
+  void stopped.catch(() => undefined);
+  const interrupt = (reason, code) => {
+    if (code !== undefined) process.exitCode = code;
+    stopReject(new Error(reason));
+  };
+  const onSignal = (signal) => interrupt(`The live suite was interrupted by ${signal}.`, signal === 'SIGTERM' ? 143 : 130);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, onSignal);
+  const onExternalAbort = () => interrupt('The live suite was interrupted.');
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
   try {
-    for (const name of names.length > 0 ? names : Object.keys(scenarios)) {
-      const result = await runScenario(name, browser, `http://127.0.0.1:${server.address().port}/`, settings);
-      results.push(result);
-      console.log(`${result.ok ? 'PASS' : 'FAIL'} ${name} (${(result.ms / 1000).toFixed(1)} s)${result.ok ? '' : `: ${result.error}\n     seen: ${JSON.stringify(result.seen)}`}`);
-    }
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`The live suite exceeded ${timeoutMs} ms while running ${current}`)), timeoutMs);
+    });
+    void deadline.catch(() => undefined);
+    const work = (async () => {
+      browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+      const results = [];
+      for (const name of selected) {
+        current = name;
+        const result = await runScenario(name, browser, `http://127.0.0.1:${server.address().port}/`, settings);
+        results.push(result);
+        console.log(`${result.ok ? 'PASS' : 'FAIL'} ${name} (${(result.ms / 1000).toFixed(1)} s)${result.ok ? '' : `: ${result.error}\n     seen: ${JSON.stringify(result.seen)}`}`);
+      }
+      return results;
+    })();
+    void work.catch(() => undefined);
+    return await Promise.race([work, stopped, deadline]);
   } finally {
-    await browser.close();
+    clearTimeout(timer);
+    for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, onSignal);
+    options.signal?.removeEventListener('abort', onExternalAbort);
+    await withDeadline(browser?.close(), CLEANUP_TIMEOUT_MS, 'browser close').catch(() => undefined);
     server.close();
   }
-  return results;
 }
 
 if (isMainModule(import.meta.url)) {
-  const results = await main(process.argv.slice(2));
-  process.exitCode = results.every((result) => result.ok) ? 0 : 1;
+  try {
+    const results = await main(process.argv.slice(2));
+    process.exitCode = results.every((result) => result.ok) ? 0 : 1;
+  } catch (error) {
+    console.error(`FAIL ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = process.exitCode || 1;
+  }
 }
