@@ -796,21 +796,25 @@ export class Device extends PublicEmitter<DeviceEvents> {
     const media = await this.placeCallTransport(options, params);
 
     // An incoming call accepted during setup is replaced by the outgoing
-    // one being placed. A listener of that one may
-    // throw, and the device may be gone by now: this call is not exposed
-    // then, but its resources still belong here.
+    // one being placed. Track the outgoing call first, so a listener of the
+    // replaced call that accepts another call or calls disconnectAll() reaches
+    // it too. A listener may throw, and the device may be gone by now: this
+    // call is not exposed live then, but its resources still belong here.
+    const replacing = this.activeCall();
+    const call = this.trackCall(media, 'OUTGOING');
     try {
-      this.activeCall()?.disconnect();
+      replacing?.disconnect();
       this.throwIfDestroyed();
     } catch (error) {
-      media.disconnect();
+      if (call.status() !== 'closed') {
+        call.disconnect();
+      }
       throw error;
     }
 
     if (!this.connected) {
       this.onConnected();
     }
-    const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
     this.sounds.stop('incoming');
 
