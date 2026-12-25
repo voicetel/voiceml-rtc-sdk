@@ -30,8 +30,10 @@ on every CI run.
   catch it, and it is an uncaught exception (the console and `window.onerror`).
 - An `error` of a `Device` or of `device.audio` that nobody listens for is
   thrown, and so is an uncaught exception. **Listen for `error` on every
-  device.** A `Call` listens for its own, so one you do not listen for is
-  dropped.
+  device.** A `Call`'s built-in hooks are private, not entries in its public
+  listener registry: a non-fatal `Call` error nobody listens for is dropped,
+  and `removeAllListeners()` does not break the ringtone, mute sync, token
+  relay or error handling.
 
 The transitions below complete in either case: a call is released and a device
 is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).

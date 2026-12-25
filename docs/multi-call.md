@@ -99,7 +99,7 @@ device.on('incoming', async (waiting) => {
 });
 ```
 
-`device.answerWaiting(call, options?)` requires the `callWaiting` capability and a `pending` call of this device. It holds the active call first, then accepts the waiting call without replacing the others. If the hold is refused, the call stays waiting; if the waiting call is cancelled while the hold runs, the held call is resumed and the method rejects. The call's media opens asynchronously as with `call.accept()`; its `accept` and failure events are unchanged.
+`device.answerWaiting(call, options?)` requires the `callWaiting` capability and a `pending` call of this device. While another call is still being set up, it rejects with `InvalidStateError` and the waiting call stays waiting, as with `connectAdditional()` and `consult()`. Otherwise it holds the active call first, then accepts the waiting call without replacing the others. If the hold is refused, the call stays waiting; if the waiting call is cancelled while the hold runs, the held call is resumed and the method rejects. The call's media opens asynchronously as with `call.accept()`; its `accept` and failure events are unchanged.
 
 ### Consultation, cancellation, transfer and three-way
 
