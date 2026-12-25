@@ -496,8 +496,12 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private controlChain: Promise<unknown> = Promise.resolve();
   /** The incoming call being accepted by answerWaiting(), which holds the others instead of replacing them. */
   private concurrentAccept: Call | undefined;
-  /** The original call of each consultation call, until the consultation is cancelled. */
-  private readonly consultCalls = new Map<Call, Call>();
+  /**
+   * The original call of each consultation call, until the consultation is
+   * cancelled. That may come after either has ended, or never: an entry is
+   * held only for as long as the application holds the consultation call.
+   */
+  private readonly consultCalls = new WeakMap<Call, Call>();
   private tokenValue: string;
   private stateValue: DeviceStateName = 'unregistered';
   /** The application registration operation most recently started. */
@@ -1122,7 +1126,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
   private inControlTurn<T>(action: () => Promise<T>): Promise<T> {
     const run = this.controlChain.then(action);
-    this.controlChain = run.catch(() => undefined);
+    // Without its result, which would hold the last call for as long as the device.
+    const done = (): void => undefined;
+    this.controlChain = run.then(done, done);
     return run;
   }
 
@@ -1327,6 +1333,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       () => {
         this.sounds.destroy();
         this.callsList.clear();
+        this.arriving.clear();
         this.removeAllListeners();
       },
     );

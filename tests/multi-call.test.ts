@@ -2,6 +2,8 @@
 // against the in-memory registrar and through the transport seam. Everything
 // here is simulated: no sockets, no browser audio and no live calls.
 
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Call, callTransport } from '../src/call.js';
 import { Device } from '../src/device.js';
@@ -713,6 +715,35 @@ describe('consult, cancel, transfer and three-way', () => {
     expect(consultation.status()).toBe('closed');
     expect(device.calls).toEqual([]);
     expect(device.isBusy).toBe(false);
+  });
+
+  it('does not keep a consultation that ended without cancelConsult()', async () => {
+    const transport = new FakeTransport();
+    const capabilities: TransportCapabilities = { multiCall: true };
+    Object.assign(transport, { capabilities });
+    const device = new Device(TOKEN, { transport, logLevel: 'silent' });
+    activeDevices.push(device);
+    const original = await device.connect();
+    transport.calls[0]!.answer();
+
+    // In a function of its own, so that no variable here holds the call.
+    const consultation = await (async () => {
+      const call = valueOf(await device.consult(original));
+      transport.calls[1]!.answer();
+      call.disconnect();
+      return new WeakRef(call);
+    })();
+    // The transport of the test lists its calls; a real one lets them go.
+    transport.calls.splice(1);
+
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    await vi.waitFor(() => {
+      collect();
+      // Not the call itself, which the failed expectation would hold.
+      expect(consultation.deref() === undefined).toBe(true);
+    });
+    expect(original.status()).toBe('open');
   });
 
   it('resumes the original when the consultation cannot be placed', async () => {
