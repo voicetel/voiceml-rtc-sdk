@@ -54,7 +54,7 @@ export function buildCpim(message: {
 }): string {
   const headers = [
     `From: <${message.from}>`,
-    `To: <${message.to}>`,
+    `To: <${line(message.to)}>`,
     `DateTime: ${new Date().toISOString()}`,
     `NS: imdn <${IMDN_NAMESPACE}>`,
     `imdn.Message-ID: ${line(message.messageId)}`,
