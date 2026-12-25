@@ -234,6 +234,16 @@ export class RuntimeSessionDescriptionHandler implements SessionDescriptionHandl
    */
   public close(): void {
     this.logger.debug("SessionDescriptionHandler.close");
+    if (this.iceGatheringCompleteTimeoutId !== undefined) {
+      clearTimeout(this.iceGatheringCompleteTimeoutId);
+      this.iceGatheringCompleteTimeoutId = undefined;
+    }
+    if (this.iceGatheringCompleteReject) {
+      this.iceGatheringCompleteReject(new Error("Peer connection closed."));
+    }
+    this.iceGatheringCompletePromise = undefined;
+    this.iceGatheringCompleteResolve = undefined;
+    this.iceGatheringCompleteReject = undefined;
     if (this._peerConnection === undefined) {
       return;
     }
@@ -940,6 +950,10 @@ export class RuntimeSessionDescriptionHandler implements SessionDescriptionHandl
     // only one may be waiting, reject any prior
     if (this.iceGatheringCompletePromise !== undefined) {
       this.logger.debug("SessionDescriptionHandler.waitForIceGatheringToComplete - rejecting prior waiting promise");
+      if (this.iceGatheringCompleteTimeoutId !== undefined) {
+        clearTimeout(this.iceGatheringCompleteTimeoutId);
+        this.iceGatheringCompleteTimeoutId = undefined;
+      }
       this.iceGatheringCompleteReject && this.iceGatheringCompleteReject(new Error("Promise superseded."));
       this.iceGatheringCompletePromise = undefined;
       this.iceGatheringCompleteResolve = undefined;
