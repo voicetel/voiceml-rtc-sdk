@@ -1160,9 +1160,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.wireMediaHandlers();
     this.applyMuteToTracks();
     this.startMonitor();
-    this.onIceStateChange?.();
-    this.onPeerStateChange?.();
     this.emit('reconnected');
+    this.replayMediaState();
     void this.flushPending();
   }
 
@@ -1185,12 +1184,29 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (replacement && replacement !== handoff.previousSession) {
         this.endSupersededSession(replacement);
       }
+      // The target's media handler took over the watch on the connection and
+      // the volumes when it was made: both go back to this dialog's.
+      this.wireMediaHandlers();
+      this.applyMuteToTracks();
       this.emit('error', failure);
       this.emit('reconnected');
+      this.replayMediaState();
       void this.flushPending();
       return;
     }
     this.fail(failure);
+  }
+
+  /** Acts on what the connection came to while there was no dialog to act in. */
+  private replayMediaState(): void {
+    this.lastMediaState = undefined;
+    this.onIceStateChange?.();
+    this.onPeerStateChange?.();
+    // The replay may already have cleared a gathering failure or started the
+    // restart that carries its recovery; never start a second one.
+    if (this.iceGatheringFailed && !this.iceRestartPending) {
+      this.onGatheringFailure();
+    }
   }
 
   /** Ends a dialog the public Call no longer owns, without untracking it. */
@@ -1450,8 +1466,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     // Early media has a connection before the call is open. What becomes
-    // of it is dealt with once there is a dialog to restart it in.
-    if (this.closedEmitted || this.locallyEnded || !this.openEmitted) {
+    // of it is dealt with once there is a dialog to restart it in. So is the
+    // media of a transfer's target, which is not answered yet.
+    if (this.closedEmitted || this.locallyEnded || !this.openEmitted || this.referral) {
       return;
     }
     this.lastMediaState = mapped;
@@ -1510,6 +1527,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (
       this.hasEnded() ||
       !this.openEmitted ||
+      this.referral !== undefined ||
       this.lastMediaState !== 'disconnected' ||
       this.iceRestartPending
     ) {
@@ -1544,14 +1562,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /**
    * Gathering that times out, or completes without a candidate, ends an
    * ICE cycle the way a failure does. Before the answer there is no dialog
-   * to restart, so remember it for emitOpen().
+   * to restart, so remember it for replayMediaState().
    */
   private onGatheringFailure(): void {
     if (this.hasEnded()) {
       return;
     }
     this.iceGatheringFailed = true;
-    if (!this.openEmitted) {
+    if (!this.openEmitted || this.referral) {
       return;
     }
     if (this.reconnectingMedia) {
@@ -3158,17 +3176,10 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       this.openEmitted = true;
       this.emit('open');
       this.startMonitor();
-      this.onIceStateChange?.();
-      this.onPeerStateChange?.();
+      this.replayMediaState();
       // Digits and messages that arrived while the call rang go out now, in
       // the order they arrived. Their promises settle as each is sent.
       void this.flushPending();
-      // A gathering failure before the answer has waited for a dialog. The
-      // connection-state replay above may already have cleared it or started
-      // the restart that carries its recovery; never start a second one.
-      if (this.iceGatheringFailed && !this.iceRestartPending) {
-        this.onGatheringFailure();
-      }
     }
   }
 
