@@ -12,7 +12,8 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isMainModule } from './entry-point.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -50,7 +51,7 @@ function publishedVersions() {
   return [JSON.parse(execFileSync('npm', ['view', PACKAGE, 'versions', '--json'], { cwd: root, encoding: 'utf8' }))].flat();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   const pins = readPins();
   const problems = pinProblems(pins, publishedVersions());
   if (problems.length > 0) {
