@@ -8,6 +8,7 @@ import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../scripts/entry-point.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const served = ['demo', 'dist', join('node_modules', 'sip.js', 'lib')];
@@ -66,7 +67,7 @@ export function createDemoServer() {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   if (!existsSync(join(root, 'dist', 'esm', 'index.js'))) {
     console.error('There is no build. Run `npm run build` first.');
     process.exit(1);
