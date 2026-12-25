@@ -50,8 +50,9 @@ The existing `device.calls` remains every call the device holds. Three snapshots
 `call.hold(true)` puts an open call on hold with the existing `sendonly` re-INVITE and `call.hold(false)` resumes it with `sendrecv`. While a call is held:
 
 - the local audio tracks it sends are disabled, so the microphone is not sent to the held call;
+- a camera track the SDK added is disabled, so the held call gets no picture; the camera itself stays open;
 - its remote audio is paused on every output element, including extra speakers; this device does not play a held call;
-- resuming re-enables the tracks and playback, keeping the call's mute state.
+- resuming re-enables the tracks and playback, keeping the call's mute state and a camera track the application had disabled itself.
 
 Muting is separate from holding: a muted call still plays what it receives, and a call that is muted before hold is still muted after resume.
 
