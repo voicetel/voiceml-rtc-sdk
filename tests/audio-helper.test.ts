@@ -813,13 +813,16 @@ describe('the input volume', () => {
     }
   }
 
-  const contexts: Array<{ analyser: FakeAnalyser; sources: FakeSource[]; closed: boolean }> = [];
+  const contexts: Array<{ state: string; analyser: FakeAnalyser; sources: FakeSource[]; closed: boolean; resumed: boolean }> = [];
 
   class FakeAudioContext {
-    state = 'running';
+    static initialState = 'running';
+    static resumeState: string | null = 'running';
+    state = FakeAudioContext.initialState;
     readonly analyser = new FakeAnalyser();
     readonly sources: FakeSource[] = [];
     closed = false;
+    resumed = false;
     constructor() {
       contexts.push(this);
     }
@@ -830,6 +833,12 @@ describe('the input volume', () => {
       const source = new FakeSource();
       this.sources.push(source);
       return source;
+    }
+    async resume(): Promise<void> {
+      this.resumed = true;
+      if (FakeAudioContext.resumeState) {
+        this.state = FakeAudioContext.resumeState;
+      }
     }
     async close(): Promise<void> {
       this.closed = true;
@@ -842,6 +851,8 @@ describe('the input volume', () => {
   beforeEach(() => {
     contexts.length = 0;
     scheduled = [];
+    FakeAudioContext.initialState = 'running';
+    FakeAudioContext.resumeState = 'running';
     vi.stubGlobal('AudioContext', FakeAudioContext);
     vi.stubGlobal('requestAnimationFrame', (callback: () => void): number => scheduled.push(callback));
   });
@@ -890,6 +901,25 @@ describe('the input volume', () => {
 
     expect(scheduled).toEqual([]);
     expect(contexts).toEqual([]);
+  });
+
+  it('resumes a suspended measurement context and emits only while it runs', async () => {
+    FakeAudioContext.initialState = 'suspended';
+    FakeAudioContext.resumeState = null;
+    const { helper } = await makeRig(true, true);
+    const volumes: number[] = [];
+    helper.on('inputVolume', (volume) => volumes.push(volume));
+    await helper.setInputDevice('headset');
+    expect(contexts[0].resumed).toBe(true);
+
+    contexts[0].analyser.level = 64;
+    await runFrame();
+    expect(volumes).toEqual([]);
+    expect(scheduled).toHaveLength(1);
+
+    contexts[0].state = 'running';
+    await runFrame();
+    expect(volumes).toEqual([64 / 255]);
   });
 
   it('stops measuring when the last listener goes', async () => {

@@ -133,7 +133,7 @@ interface FakeContext {
 
 let analyserLevel = 128;
 
-function installAudioContext(options: { level?: number; refusing?: boolean; sourceThrows?: boolean; suspended?: boolean } = {}) {
+function installAudioContext(options: { level?: number; refusing?: boolean; sourceThrows?: boolean; suspended?: boolean; staySuspended?: boolean } = {}) {
   analyserLevel = options.level ?? 128;
   const contexts: FakeContext[] = [];
   const closedOnFailure: number[] = [];
@@ -162,7 +162,9 @@ function installAudioContext(options: { level?: number; refusing?: boolean; sour
       return { connect: () => undefined, disconnect: () => undefined };
     }
     async resume(): Promise<void> {
-      this.state = 'running';
+      if (!options.staySuspended) {
+        this.state = 'running';
+      }
     }
     async close(): Promise<void> {
       this.closed = true;
@@ -482,6 +484,18 @@ describe('microphone self-test', () => {
     expect(result.detected).toBe(false);
     expect(result.levels).toEqual({ average: 0, peak: 0, samples: result.levels.samples });
     expect(rig.getUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(rig.streams[0].getTracks()[0].stopped).toBe(true);
+  });
+
+  it('does not diagnose a suspended audio meter as a silent microphone', async () => {
+    installAudioContext({ suspended: true, staySuspended: true });
+    stubNavigator({ permission: 'granted' });
+    const rig = await makeRig();
+
+    const result = await rig.helper.testMicrophone({ durationMs: 20 });
+
+    expect(result.status).toBe('unsupported');
+    expect(result.detected).toBe(false);
     expect(rig.streams[0].getTracks()[0].stopped).toBe(true);
   });
 
