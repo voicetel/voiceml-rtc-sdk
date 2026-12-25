@@ -36,6 +36,40 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **The camera can be started again after a far-end transfer.** The transfer stops the camera with the old connection, but `device.meeting.startVideo(call)` still took it for active: it answered `supported` and sent no video, until `stopVideo()` was called first.
 
+- **`unregister()` settles when the device is destroyed.** `destroy()` while the registrar had not answered the un-`REGISTER`, or a refresh that `unregister()` waited for, left its promise pending for ever. It now resolves, as the registration is given up either way; so does one that is overtaken by a token for another identity.
+
+- **A registrar's `Retry-After` is honoured when the page wakes, and is an hour at most.** Each `online` event, and each return to the page, sent a `REGISTER` at once to a registrar that had asked to be left alone. The socket is still reopened then, and the `REGISTER` follows when the time is over; an explicit `register()` is sent at once and ends the wait. A `Retry-After` of more than 24.8 days no longer sets off a timer every millisecond.
+
+- **A token for another identity is used at once when the connection drops during a registration.** The device registered the old identity again with the old token, and only then changed over. The next `REGISTER` is now for the new identity, with one `registering` and one `registered`.
+
+- **A failed attempt to open the socket is reported once.** Each caller that waited for the attempt raised the same `error` again.
+
+- **A tab restored from the page cache does not share its address with another tab.** Where another tab had taken over the kept address meanwhile, the restored one registered under it as well. It now takes an address of its own.
+
+- **`call.removeAllListeners()` no longer cuts a call off from its device.** It took the device's own listeners as well: the ringtone went on after the call was accepted, `device.audio` lost the mute state, a token error did not reach the device, and an `error` of the call was thrown. `call.listenerCount('error')` is now 0 on a fresh call.
+
+- **A call handoff rejects with the reason it failed for.** Where the target call of `device.handoffCall()` could not open its microphone, or lost its media, the promise rejected with a bare `InvalidStateError`.
+
+- **`device.answerWaiting()` refuses while another call is being set up.** That call cannot be held, and opened beside the one just answered with both on the microphone. It now rejects with `InvalidStateError`, as `connectAdditional()` and `consult()` do, and the call stays waiting.
+
+- **A long-lived device lets go of consultations that have ended.** One that ended by a hangup, and not by `cancelConsult()`, was kept with its original call until the device was destroyed.
+
+- **Removing an audio processor keeps the call's audio when the microphone cannot be opened again.** The processed stream was stopped first, and a capture that failed left the call silent.
+
+- **`inputVolume` and the microphone test work with an audio context that starts suspended.** The context is resumed; where the browser keeps it suspended, the test says that it could not measure and no longer reports a silent microphone.
+
+- **A negative count of lost packets no longer reaches the samples.** A sample's total loss, and its fraction, are 0 at least.
+
+- **A text that only starts like a delivery receipt is delivered.** A message body that opened with `<imdn` was taken for a receipt and dropped, whatever followed.
+
+- **A read receipt is not sent for a text the application refuses.** `markRead()` called in the text handler waits until the handler has taken the text. A media type that is not of the form `type/subtype` is not taken for one.
+
+- **One push without a call ID is one wake.** Copies of it, before the call arrives or after, armed further wakes, and a `wakeTimeout` came for a call already there.
+
+- **The documented CDN URLs load again.** The README and the browser-bundle guide pinned 0.8.1, which was not on npm, so their jsDelivr and unpkg URLs answered `404`. They name the newest version on npm.
+
+- **A new token starts the quality samples again.** After the platform had refused a batch they stayed off for the life of the device; a new token or endpoint now gives them another try.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
