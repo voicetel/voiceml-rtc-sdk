@@ -50,15 +50,28 @@ jobs:
       contents: write # the GitHub Release
       packages: write # GitHub Packages
       id-token: write # npm provenance
-      actions: read # the live runs, when a dispatch requires them
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
+
+      - name: The tagged commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_SHA is not a commit of main; a release tag must be on main"
+            exit 1
+          fi
 
       - name: The tag, the manifests and src/version.ts name one version, which CHANGELOG.md has
         run: |
@@ -71,10 +84,41 @@ jobs:
             echo "::error::the tag v$tag does not match package.json ($pkg), package-lock.json ($lock) and src/version.ts ($src)"
             exit 1
           fi
-          case "$tag" in *-*) dist_tag=next prerelease=true ;; *) dist_tag=latest prerelease=false ;; esac
+          name=$(node -p "require('./package.json').name")
+          case "$tag" in
+            *-*)
+              dist_tag=next
+              prerelease=true
+              ;;
+            *)
+              prerelease=false
+              dist_tag=latest
+              latest=$(npm view "$name" dist-tags.latest --json 2>/dev/null || true)
+              latest=${latest//\"/}
+              if [ -n "$latest" ] && [ "$latest" != null ]; then
+                if ! node -e '
+                  const parse = (value) => {
+                    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-(.*))?$/.exec(value.trim());
+                    if (!match) throw new Error(`not a version: ${value}`);
+                    return { numbers: match.slice(1, 4).map(Number), pre: match[4] ?? "" };
+                  };
+                  const [candidate, current] = process.argv.slice(1).map(parse);
+                  for (let i = 0; i < 3; i++) {
+                    if (candidate.numbers[i] !== current.numbers[i]) {
+                      process.exit(candidate.numbers[i] > current.numbers[i] ? 0 : 1);
+                    }
+                  }
+                  if (candidate.pre === "") process.exit(current.pre === "" ? 1 : 0);
+                  process.exit(current.pre === "" || candidate.pre <= current.pre ? 1 : 0);
+                ' "$tag" "$latest"; then
+                  dist_tag="release-${tag%.*}"
+                fi
+              fi
+              ;;
+          esac
           {
             echo "VERSION=$tag"
-            echo "NAME=$(node -p "require('./package.json').name")"
+            echo "NAME=$name"
             echo "DIST_TAG=$dist_tag"
             echo "PRERELEASE=$prerelease"
           } >> "$GITHUB_ENV"
