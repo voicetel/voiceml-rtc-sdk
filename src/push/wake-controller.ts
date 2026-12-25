@@ -158,6 +158,21 @@ interface PendingWakeEntry {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface ConsumedAnonymousWake {
+  notification: PushIncomingCallNotification;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Whether two type-less wakes can be the same push: any field both name must match. */
+function sameAnonymousWake(one: PushIncomingCallNotification, two: PushIncomingCallNotification): boolean {
+  for (const field of ['callerNumber', 'callerName', 'verStat'] as const) {
+    if (one[field] !== undefined && two[field] !== undefined && one[field] !== two[field]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // A registration read that never settles would hang every register() and
 // connect() behind it: after the deadline the device goes on without push,
 // and the timer is let go when the read settles first. A read that settles
@@ -201,6 +216,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly pendingByCallId = new Map<string, PendingWakeEntry>();
   private readonly anonymousWakes = new Set<PendingWakeEntry>();
   private readonly expiredAnonymousWakes = new Set<PendingWakeEntry>();
+  private readonly consumedAnonymousWakes = new Set<ConsumedAnonymousWake>();
   private readonly endedCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly answeredCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly deliveredCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -350,7 +366,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       }
       this.remember(this.deliveredCallTimers, callId);
       if (!hadPending) {
-        this.consumeOldestAnonymousWake();
+        this.consumeAnonymousWakes();
       }
     } else {
       // Without a Call-ID, a late INVITE for an expired wake cannot be told
@@ -360,8 +376,8 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
         return 'reject';
       }
 
-      // Match the oldest wake that carried no Call-ID.
-      this.consumeOldestAnonymousWake();
+      // Match the anonymous wakes that carried no Call-ID.
+      this.consumeAnonymousWakes();
     }
 
     return 'accept';
@@ -409,6 +425,11 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       clearTimeout(entry.timer);
     }
     this.expiredAnonymousWakes.clear();
+
+    for (const entry of this.consumedAnonymousWakes) {
+      clearTimeout(entry.timer);
+    }
+    this.consumedAnonymousWakes.clear();
 
     for (const timers of [this.endedCallTimers, this.answeredCallTimers, this.deliveredCallTimers]) {
       timers.forEach((timer) => clearTimeout(timer));
@@ -518,6 +539,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
 
       this.pendingByCallId.set(callId, { notification, timer });
     } else {
+      const duplicate = this.anonymousDuplicate(notification);
+      if (duplicate !== undefined) {
+        return duplicate ?? undefined;
+      }
       const entry: PendingWakeEntry = {
         notification,
         timer: setTimeout(() => {
@@ -543,6 +568,25 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       .then(() => this.onWake(notification))
       .catch((error: unknown) => this.reportError(error));
     return notification;
+  }
+
+  /**
+   * Returns null for a late copy of a consumed wake, the merged notification
+   * for a duplicate still pending, and undefined for a new anonymous wake.
+   */
+  private anonymousDuplicate(notification: PushIncomingCallNotification): PushIncomingCallNotification | null | undefined {
+    for (const consumed of this.consumedAnonymousWakes) {
+      if (sameAnonymousWake(consumed.notification, notification)) {
+        return null;
+      }
+    }
+    for (const entry of this.anonymousWakes) {
+      if (sameAnonymousWake(entry.notification, notification)) {
+        entry.notification = { ...entry.notification, ...notification };
+        return entry.notification;
+      }
+    }
+    return undefined;
   }
 
   private isPendingNotification(notification: PushIncomingCallNotification): boolean {
@@ -579,14 +623,27 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     this.remember(this.endedCallTimers, callId);
   }
 
-  /** Takes the oldest pending wake that carried no Call-ID, stopping its timer. */
-  private consumeOldestAnonymousWake(): void {
-    const first = this.anonymousWakes.values().next().value;
-    if (first) {
-      clearTimeout(first.timer);
-      this.anonymousWakes.delete(first);
-      this.onAnonymousWakeConsumed?.(first.notification);
+  /**
+   * Takes every pending wake that carried no Call-ID, stopping its timer and
+   * remembering it for the wake window so a late copy does not arm again.
+   */
+  private consumeAnonymousWakes(): void {
+    for (const entry of [...this.anonymousWakes]) {
+      clearTimeout(entry.timer);
+      this.anonymousWakes.delete(entry);
+      this.rememberConsumedAnonymousWake(entry.notification);
+      this.onAnonymousWakeConsumed?.(entry.notification);
     }
+  }
+
+  private rememberConsumedAnonymousWake(notification: PushIncomingCallNotification): void {
+    const entry: ConsumedAnonymousWake = {
+      notification,
+      timer: setTimeout(() => {
+        this.consumedAnonymousWakes.delete(entry);
+      }, ENDED_CALL_RETENTION_MS),
+    };
+    this.consumedAnonymousWakes.add(entry);
   }
 
   private remember(timers: Map<string, ReturnType<typeof setTimeout>>, callId: string): void {
