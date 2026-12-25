@@ -378,6 +378,59 @@ describe('receipts', () => {
     await device.register();
     await vi.waitFor(() => expect(receipts()).toHaveLength(2));
   });
+
+  it('holds a read receipt requested in the handler until the text is taken', async () => {
+    const { device, answersTo, text, receipts } = makeRig();
+    let attempts = 0;
+    device.messages.setHandler((message) => {
+      attempts += 1;
+      device.messages.markRead(message);
+      if (attempts === 1) {
+        throw new Error('not saved yet');
+      }
+    });
+    await device.register();
+
+    text('m1', 'hi', 'c1');
+    await vi.waitFor(() => expect(answersTo('c1')).toEqual([480]));
+    expect(receipts()).toEqual([]);
+
+    text('m1', 'hi', 'c2');
+    await vi.waitFor(() => expect(answersTo('c2')).toEqual([200]));
+    await vi.waitFor(() => expect(receipts()).toEqual([
+      { to: BOB, messageId: 'm1', status: 'delivered' },
+      { to: BOB, messageId: 'm1', status: 'read' },
+    ]));
+    expect(receipts().filter((receipt) => receipt.status === 'read')).toHaveLength(1);
+  });
+});
+
+describe('media in a CPIM envelope', () => {
+  const sid = `ME${'0'.repeat(32)}`;
+
+  it('drops a media type that is not two RFC tokens', () => {
+    const body = buildCpim({
+      from: BOB,
+      to: ALICE,
+      messageId: 'm1',
+      content: 'hi',
+      contentType: 'text/plain',
+      media: [{ sid, type: 'image/svg+xml"onload="alert(1)' }],
+    });
+    expect(parseCpim(body)?.media).toEqual([]);
+  });
+
+  it('normalizes a valid media type to lower case', () => {
+    const body = buildCpim({
+      from: BOB,
+      to: ALICE,
+      messageId: 'm1',
+      content: 'hi',
+      contentType: 'text/plain',
+      media: [{ sid, type: 'IMAGE/SVG+XML' }],
+    });
+    expect(parseCpim(body)?.media).toEqual([{ sid, type: 'image/svg+xml' }]);
+  });
 });
 
 it('a transport without texts says so', async () => {
