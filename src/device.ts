@@ -520,6 +520,15 @@ export class Device extends PublicEmitter<DeviceEvents> {
   /** The expiry notice was still to come then. */
   private expiryNoticeDue = false;
 
+  private adoptToken(token: string): void {
+    try {
+      this.transport.updateToken(token);
+    } catch (error) {
+      this.transport.destroy();
+      throw error;
+    }
+  }
+
   constructor(token: string, options: DeviceOptions = {}) {
     super();
 
@@ -529,6 +538,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     this.mediaRuntime = new MediaRuntime(options);
     this.transport = transportOf(token, options, this.mediaRuntime);
+    this.adoptToken(token);
     if (options.fileInputStream) {
       // No microphone is opened for a call of this device: each takes a clone
       // of the stream, as it does of a microphone chosen with setInputDevice.
@@ -551,10 +561,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
       options.disableAudioContextSounds === true,
       () => this.audio?.digits() ?? true,
     );
-    this.audio = this.createAudio();
+    this.audio = this.createAudio(Boolean(options.fileInputStream));
     this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
-    this.transport.updateToken(token);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
@@ -796,21 +805,25 @@ export class Device extends PublicEmitter<DeviceEvents> {
     const media = await this.placeCallTransport(options, params);
 
     // An incoming call accepted during setup is replaced by the outgoing
-    // one being placed. A listener of that one may
-    // throw, and the device may be gone by now: this call is not exposed
-    // then, but its resources still belong here.
+    // one being placed. Track the outgoing call first, so a listener of the
+    // replaced call that accepts another call or calls disconnectAll() reaches
+    // it too. A listener may throw, and the device may be gone by now: this
+    // call is not exposed live then, but its resources still belong here.
+    const replacing = this.activeCall();
+    const call = this.trackCall(media, 'OUTGOING');
     try {
-      this.activeCall()?.disconnect();
+      replacing?.disconnect();
       this.throwIfDestroyed();
     } catch (error) {
-      media.disconnect();
+      if (call.status() !== 'closed') {
+        call.disconnect();
+      }
       throw error;
     }
 
     if (!this.connected) {
       this.onConnected();
     }
-    const call = this.trackCall(media, 'OUTGOING');
     for (const pending of this.callsList) pending.ignore();
     this.sounds.stop('incoming');
 
@@ -1304,8 +1317,11 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * neither place nor take calls afterwards.
    */
   destroy(): void {
-    this.tearDown(false);
-    detachLogger(this.log);
+    try {
+      this.tearDown(false);
+    } finally {
+      detachLogger(this.log);
+    }
   }
 
   private tearDown(pageClosing: boolean): void {
@@ -1482,7 +1498,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
   }
 
-  private createAudio(): AudioHelper | null {
+  private createAudio(fileInput: boolean): AudioHelper | null {
     const devices = this.mediaRuntime.devices;
     const { transport } = this;
     if (
@@ -1492,7 +1508,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return null;
     }
 
-    const helper = new AudioHelper(devices, this.audioSink(transport), (message) => this.log.warn(message));
+    const helper = new AudioHelper(devices, this.audioSink(transport, fileInput), (message) => this.log.warn(message));
     // The calls learn the helper's remote processing through the transport.
     if (transport instanceof SipTransport) {
       transport.remoteStreamProcessor = (stream) => helper.processRemoteStream(stream);
@@ -1502,8 +1518,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   /** What the audio helper asks of the transport, in the Device's wiring. */
-  private audioSink(transport: Transport): AudioSink {
+  private audioSink(transport: Transport, fileInput: boolean): AudioSink {
     return {
+      // A transport that cannot hold a stream was not given it.
+      fileInput: fileInput && transport.useInputStream !== undefined,
       useInput: (constraints) => transport.useInput!(constraints),
       useOutput: async (deviceIds) => {
         await playOn(transport, deviceIds);
@@ -1596,6 +1614,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   private onTransportError(error: VoiceMLError): void {
+    if (this.stateValue === 'destroyed') {
+      return;
+    }
     // An expired token ends the registration for good: nothing the
     // transport retries can succeed until a new token is given, so the
     // expiry notice is not left to fire at a token already gone.

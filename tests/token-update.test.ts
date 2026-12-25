@@ -107,6 +107,33 @@ describe('a token that cannot be read', () => {
   });
 });
 
+describe('a token that cannot be read, on a device that has not connected yet', () => {
+  it('raises 20101, and the token there was is used', async () => {
+    const alice = tokenFor('alice');
+    const { device, events } = makeRig(alice);
+
+    device.updateToken('not-a-token');
+    expect(events).toEqual([]);
+    await tick();
+
+    expect(events).toEqual([`error:${ErrorCode.AccessTokenInvalidVoice}`]);
+    expect(device.token).toBe(alice);
+    await device.register();
+    expect(device.identity).toBe('alice');
+  });
+
+  it('is reported by register() when the device was made with it, and can be replaced', async () => {
+    const { device, events } = makeRig('not-a-token');
+    await tick();
+    expect(events).toEqual([]);
+
+    await expect(device.register()).rejects.toMatchObject({ code: ErrorCode.AccessTokenInvalidVoice });
+    device.updateToken(tokenFor('alice'));
+    await device.register();
+    expect(device.identity).toBe('alice');
+  });
+});
+
 describe('the token the device has already', () => {
   it('sends nothing', async () => {
     const alice = tokenFor('alice');

@@ -15,7 +15,7 @@ A `useDevice` hook and a dialer component built on it.
    npm run dev
    ```
 
-3. Open http://localhost:5173 and click **Register**. To try an incoming call, register a second tab as `bob` and call `client:alice`.
+3. Open http://localhost:5173 and click **Register**. To try an incoming call, register a second tab as `bob` and call `client:alice`. Placing any call needs `VOICEML_TWIML_APP_SID` on the token server: the application it names decides what the call does.
 
 `npm run build` type-checks and builds to `dist/`.
 

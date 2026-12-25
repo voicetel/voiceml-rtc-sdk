@@ -30,8 +30,10 @@ on every CI run.
   catch it, and it is an uncaught exception (the console and `window.onerror`).
 - An `error` of a `Device` or of `device.audio` that nobody listens for is
   thrown, and so is an uncaught exception. **Listen for `error` on every
-  device.** A `Call` listens for its own, so one you do not listen for is
-  dropped.
+  device.** A `Call`'s built-in hooks are private, not entries in its public
+  listener registry: a non-fatal `Call` error nobody listens for is dropped,
+  and `removeAllListeners()` does not break the ringtone, mute sync, token
+  relay or error handling.
 
 The transitions below complete in either case: a call is released and a device
 is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
@@ -43,8 +45,11 @@ it. When `stop()` ends the test, what a `failed` listener throws comes out of
 it, nobody is there to catch it, and
 it is an uncaught exception. The test settles its own state before it raises
 an event, so a listener that throws does not keep it from ending: by
-`completed` or `failed` its `status` is set and its timers are cleared, and
-`connected` is raised only after the timer that ends the echo test is armed.
+`completed` or `failed` its `status` is set and its timers are cleared. With
+`fakeMicInput`, the twenty-second timer that ends the test is armed as soon as
+the test call is placed, so a call that is never answered still completes;
+without it, a ringing test call ends only with `stop()` or the far end. While
+the call is being placed, the signalling deadline still bounds it.
 The verdict may be raised while the device is going offline, from inside its
 `destroy()`; the device is still destroyed and the fake microphone still
 released whatever a listener throws (`tests/preflight.test.ts`). A
@@ -100,6 +105,7 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 | `destroyed` | `destroy()` | `destroyed` | none | no-op |
 | non-`destroyed` | the page is left (`pagehide`) | as `destroy()` | as `destroy()` | also when the page may be cached (`persisted`) and there is a call: one in progress, one being placed, or one that rings |
 | `registering` / `registered` | the page goes into the back/forward cache with no call | `unregistered` | `unregistered` | the connection is closed and stays closed; a `register()` under way rejects, without an `error` event |
+| `registered` | the page goes into the back/forward cache with no call while `unregister()` is unanswered | `unregistered` | `unregistered` | `unregister()` resolves as the connection closes, and the device stays unregistered when the page is back. The registrar can keep the binding until it expires, when the request did not reach it |
 | `unregistered` | the page goes into the back/forward cache with no call | unchanged | none | as above |
 | `unregistered` | the page is back from the cache (`pageshow`), and was registered or was to be | as `register()` | as `register()` | one that fails is tried again, as after a connection that dropped |
 | `registering` / `registered` | transport `unregistered` | `unregistered` | `unregistered` | after `error(31005)` when the connection broke, and without an `error` when it was closed in good order or fell silent |
@@ -112,7 +118,9 @@ A newly constructed `Device` starts in `unregistered` and opens no signalling ch
 
 ### The expiry notice
 
-`tokenWillExpire` is counted as in `@twilio/voice-sdk` 2.19.2:
+`tokenWillExpire` is counted as in `@twilio/voice-sdk` 2.19.2, but that a new
+token starts the count anew at once. There it does so with the next connection
+alone, and `updateToken()` leaves the notice of the old token under way.
 
 - From the first connection to the platform, which `register()` or `connect()`
   opens. A device that has done neither is not told.

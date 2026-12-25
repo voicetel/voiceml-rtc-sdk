@@ -1,7 +1,7 @@
 # Twilio Voice SDK compatibility matrix
 
 A practical comparison of **`@twilio/voice-sdk` 2.19.2** and **VoiceML RTC SDK
-0.6.0**, reviewed on 2026-12-21 from their published packages, public
+0.8**, reviewed on 2026-12-21 and amended since, from their published packages, public
 TypeScript declarations and documentation.
 
 This compares the browser Voice SDKs, not the whole Twilio and VoiceML
@@ -11,12 +11,12 @@ Twilio products may provide it separately. Likewise, a VoiceML method does
 not remove the need to configure the VoiceML application or remote peer.
 
 - Twilio reference: [`@twilio/voice-sdk` 2.19.2](https://www.npmjs.com/package/@twilio/voice-sdk/v/2.19.2)
-- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.6.0](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.6.0)
+- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.8](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc)
 - Migration example: [twilio-migration](../examples/twilio-migration)
 
 ## Core compatibility
 
-| Capability | Twilio Voice SDK 2.19.2 | VoiceML RTC SDK 0.6.0 | Migration note |
+| Capability | Twilio Voice SDK 2.19.2 | VoiceML RTC SDK 0.8 | Migration note |
 | --- | --- | --- | --- |
 | Access-token identity and voice grants | Yes | Twilio-compatible shape | Change the token issuer; VoiceML outgoing grants still select a TwiML application |
 | `Device` registration and incoming calls | Yes | Yes | `register()`, `unregister()`, `incoming`, `accept()`, `reject()` and `ignore()` carry over |
@@ -47,7 +47,7 @@ not remove the need to configure the VoiceML application or remote peer.
 These are additions to the compatible core, not claims that every row is
 unique across all Twilio products.
 
-| Capability | Twilio browser Voice SDK 2.19.2 | VoiceML RTC SDK 0.6.0 |
+| Capability | Twilio browser Voice SDK 2.19.2 | VoiceML RTC SDK 0.8 |
 | --- | --- | --- |
 | Camera video on a voice call | No video API in the Voice SDK | `device.meeting.startVideo()` / `stopVideo()`, with SIP renegotiation and remote video in `getRemoteStream()` |
 | Camera enumeration and selection | No camera-selection API in the Voice SDK | `availableCameras`, `selectCamera()` and capability reporting |
@@ -129,6 +129,7 @@ VoiceML is not a complete drop-in replacement for every Twilio feature.
 | Area | Twilio Voice SDK | VoiceML RTC SDK | What to change |
 | --- | --- | --- | --- |
 | Reconnect state | Signalling restoration can leave the call `open` while media is still lost | `reconnecting` lasts until signalling and media are both back | Gate restored-media UI on `reconnected` or actual media state |
+| `tokenWillExpire` after `updateToken()` | Counted from the next connection; the old token's notice stays under way | Counted anew at once, for the new token | Nothing; do not fetch a second token for a late notice |
 | `fileInputStream` update | Primarily affects later calls | Changes current and future calls transactionally | Reapply file input when returning from a selected microphone |
 | Per-call RTC configuration | Treated as the call's configuration | Merged over VoiceML's call configuration | Explicitly set fields that must override the defaults |
 | Codec option location | Device/call options | VoiceML transport options, commonly under `sip` | Move configuration and verify negotiated `call.codec` |

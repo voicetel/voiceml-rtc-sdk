@@ -51,12 +51,15 @@ jobs:
         run: npm run test:scripts
       - name: Test the built package
         run: npx vitest run tests/package.test.ts
+      - name: Test malformed example token-server requests
+        run: node --test examples/token-server/server-url.test.mjs
       - name: The package packs only what a consumer needs
         run: |
           npm pack --dry-run --json > pack.json
           node -e "
-            const pack = JSON.parse(require('node:fs').readFileSync('pack.json', 'utf8'))[0];
-            const files = pack.files.map((entry) => entry.path);
+            const pack = JSON.parse(require('node:fs').readFileSync('pack.json', 'utf8'));
+            const result = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
+            const files = result.files.map((file) => file.path);
             const allowed = (path) =>
               path.startsWith('dist/') || path === 'package.json' ||
               path === 'README.md' || path === 'CHANGELOG.md' || path === 'LICENSE';
@@ -139,7 +142,9 @@ jobs:
           scan() {
             docker run --rm --network none -v "$PWD:/src:ro" -v "$rules:/rules:ro" "$IMAGE" \
               semgrep scan --metrics off --disable-version-check \
-              --config /rules/javascript --config /rules/typescript "$@" src scripts demo
+              --config /rules/javascript --config /rules/typescript \
+              --exclude 'examples/**/dist' --exclude '**/node_modules/**' \
+              "$@" src scripts demo examples
           }
           audit=rules.javascript.lang.security.audit
           scan --error --severity WARNING --severity ERROR \
