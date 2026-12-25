@@ -43,8 +43,11 @@ it. When `stop()` ends the test, what a `failed` listener throws comes out of
 it, nobody is there to catch it, and
 it is an uncaught exception. The test settles its own state before it raises
 an event, so a listener that throws does not keep it from ending: by
-`completed` or `failed` its `status` is set and its timers are cleared, and
-`connected` is raised only after the timer that ends the echo test is armed.
+`completed` or `failed` its `status` is set and its timers are cleared. With
+`fakeMicInput`, the twenty-second timer that ends the test is armed as soon as
+the test call is placed, so a call that is never answered still completes;
+without it, a ringing test call ends only with `stop()` or the far end. While
+the call is being placed, the signalling deadline still bounds it.
 The verdict may be raised while the device is going offline, from inside its
 `destroy()`; the device is still destroyed and the fake microphone still
 released whatever a listener throws (`tests/preflight.test.ts`). A
