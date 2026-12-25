@@ -678,6 +678,8 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private muted = false;
   /** The one SDK-owned camera track on this call, while its change settles. */
   private videoTrack: MediaStreamTrack | undefined;
+  /** The camera track that was sending when the hold or handoff blanked it. */
+  private blankedVideo: MediaStreamTrack | undefined;
   private held = false;
   /** Silenced without signalling while a handoff moves the call elsewhere. */
   private isolated = false;
@@ -2225,6 +2227,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
     this.isolated = isolated;
     this.applyMuteToTracks();
+    this.applyCameraState();
     this.applyPlaybackState();
   }
 
@@ -2236,6 +2239,26 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   /** Whether remote playback is suspended: held, or isolated by a handoff. Mute affects the microphone only. */
   private audioIsolated(): boolean {
     return this.held || this.isolated;
+  }
+
+  /**
+   * Blanks the camera of a call that is held or isolated by a handoff: its
+   * direction is still `sendonly`, as the audio's is. What the application had
+   * switched off itself stays off on resume. Mute is the microphone's alone.
+   */
+  private applyCameraState(): void {
+    const { videoTrack } = this;
+    if (this.audioIsolated()) {
+      if (videoTrack?.enabled) {
+        videoTrack.enabled = false;
+        this.blankedVideo = videoTrack;
+      }
+      return;
+    }
+    if (videoTrack && this.blankedVideo === videoTrack) {
+      videoTrack.enabled = true;
+    }
+    this.blankedVideo = undefined;
   }
 
   /** Serializes hold and camera re-INVITEs: one at a time, in the order asked. */
@@ -2260,6 +2283,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         this.held = onHold;
         session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
         this.applyMuteToTracks();
+        this.applyCameraState();
         this.applyPlaybackState();
         return;
       }
@@ -2483,12 +2507,14 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
 
     try {
+      // Before it is attached: a held call sends no first frame either.
+      this.videoTrack = track;
+      this.applyCameraState();
       if (!(await this.reuseVideoTransceiver(sdh, track))) {
         // sip.js updates only the kinds present here. Passing no audio track is
         // deliberate: the established microphone and its processing stay put.
         await sdh.setLocalMediaStream(this.runtime.createStream([track]));
       }
-      this.videoTrack = track;
       await this.offerVideoChange(session);
     } catch (error) {
       if (this.videoTrack === track) {
