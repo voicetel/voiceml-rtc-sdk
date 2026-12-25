@@ -106,6 +106,60 @@ describe('placing a call after the socket dropped', () => {
   });
 });
 
+describe('an attempt to open the socket that several wait for', () => {
+  const PAIR = [ErrorCode.UnknownError, ErrorCode.SignalingConnectionClosed];
+
+  it('is reported once for a register() and a connect() made together', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig({ reconnectMinMs: 1_000, reconnectMaxMs: 2_000, reconnectJitter: false });
+    registrar.script.connectError = new Error('network unreachable');
+    const registering = device.register();
+    const connecting = device.connect();
+    await flush();
+    expect(errors.map(({ code }) => code)).toEqual(PAIR);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(errors.map(({ code }) => code)).toEqual([...PAIR, ...PAIR]);
+
+    registrar.script.connectError = undefined;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await registering;
+    const call = await connecting;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(call.status()).toBe('open');
+    expect(errors).toHaveLength(4);
+  });
+
+  it('is reported once for a register() that joins a reconnect in flight', async () => {
+    vi.useFakeTimers();
+    const { device, registrar, errors } = makeRig({ reconnectMinMs: 1_000, reconnectMaxMs: 2_000, reconnectJitter: false });
+    await device.register();
+    registrar.dropConnection();
+    await flush();
+    errors.length = 0;
+
+    // The open of the reconnect takes its time, and then fails.
+    let fail!: (error: Error) => void;
+    registrar.script.connectGate = new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(registrar.connectCount).toBe(2);
+    const registering = device.register();
+    await flush();
+    registrar.script.connectGate = undefined;
+    fail(new Error('network unreachable'));
+    await flush();
+    expect(errors.map(({ code }) => code)).toEqual(PAIR);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await registering;
+    expect(registrar.connectCount).toBe(3);
+    expect(device.state).toBe('registered');
+    expect(errors).toHaveLength(2);
+  });
+});
+
 describe('register() after the socket dropped', () => {
   it('reconnects at once, without waiting for the automatic retry', async () => {
     vi.useFakeTimers();
