@@ -561,7 +561,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       options.disableAudioContextSounds === true,
       () => this.audio?.digits() ?? true,
     );
-    this.audio = this.createAudio();
+    this.audio = this.createAudio(Boolean(options.fileInputStream));
     this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
     this.transport.on('connected', () => this.onConnected());
@@ -1498,7 +1498,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
   }
 
-  private createAudio(): AudioHelper | null {
+  private createAudio(fileInput: boolean): AudioHelper | null {
     const devices = this.mediaRuntime.devices;
     const { transport } = this;
     if (
@@ -1508,7 +1508,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
       return null;
     }
 
-    const helper = new AudioHelper(devices, this.audioSink(transport), (message) => this.log.warn(message));
+    const helper = new AudioHelper(devices, this.audioSink(transport, fileInput), (message) => this.log.warn(message));
     // The calls learn the helper's remote processing through the transport.
     if (transport instanceof SipTransport) {
       transport.remoteStreamProcessor = (stream) => helper.processRemoteStream(stream);
@@ -1518,8 +1518,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
   }
 
   /** What the audio helper asks of the transport, in the Device's wiring. */
-  private audioSink(transport: Transport): AudioSink {
+  private audioSink(transport: Transport, fileInput: boolean): AudioSink {
     return {
+      // A transport that cannot hold a stream was not given it.
+      fileInput: fileInput && transport.useInputStream !== undefined,
       useInput: (constraints) => transport.useInput!(constraints),
       useOutput: async (deviceIds) => {
         await playOn(transport, deviceIds);

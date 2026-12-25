@@ -64,6 +64,8 @@ export interface AudioSink {
   useInputStream?: ((acquisition: Promise<MediaStream>, constraints: MediaTrackConstraints) => Promise<void>) | undefined;
   /** Forgets the held stream: later calls capture afresh, with these constraints. */
   clearInput?: ((constraints: MediaTrackConstraints) => Promise<void>) | undefined;
+  /** The calls start out sending a fileInputStream, handed over before the helper was made. */
+  fileInput?: boolean | undefined;
   /** Whether a call is in progress, one that is still connecting included. */
   busy?: (() => boolean) | undefined;
   /**
@@ -187,6 +189,11 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * processor even after it was removed or replaced.
    */
   private processedLocal: ProcessedStream | null = null;
+  /**
+   * The calls send the Device's fileInputStream, and no microphone: nothing
+   * but a selection opens one for them.
+   */
+  private fileInput: boolean;
 
   /**
    * The generation of the local processor: every add, remove and destroy
@@ -236,10 +243,13 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     super();
     this.media = media;
     this.sink = sink;
+    this.fileInput = sink.fileInput === true;
     this.warn = warn ?? ((): void => undefined);
     // Its failure is the caller's to map, as it comes.
     turns.set(this, (change) => {
-      const turn = this.last.then(change);
+      const turn = this.last.then(change).then(() => {
+        this.fileInput = true;
+      });
       this.last = turn.catch(() => undefined);
       return turn;
     });
@@ -548,7 +558,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    */
   async setInputDevice(deviceId: string): Promise<void> {
     this.assertNotDestroyed();
-    return this.inTurn(() => this.select(deviceId, false));
+    return this.inTurn(() => this.select(deviceId, this.fileInput));
   }
 
   /**
@@ -576,6 +586,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       this.input = null;
       this.selectedStream = null;
+      this.fileInput = false;
       this.maybeStopPollingVolume();
       if (previous) {
         stop(previous);
@@ -587,11 +598,14 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /**
    * Sets constraints on the capture, such as `echoCancellation`. A device ID
-   * in them is replaced by that of the microphone chosen, if one is. A
-   * chosen microphone is reacquired with them.
+   * in them is ignored: setInputDevice() chooses the microphone. A chosen
+   * microphone is reacquired with them. While the calls send the Device's
+   * `fileInputStream`, they are kept for a microphone opened later.
    */
   setAudioConstraints(constraints: MediaTrackConstraints): Promise<void> {
-    return this.inTurn(() => this.constrain({ ...constraints }));
+    const given = { ...constraints };
+    delete given.deviceId;
+    return this.inTurn(() => this.constrain(given));
   }
 
   /** Takes the constraints off, reacquiring a chosen microphone without them. */
@@ -601,6 +615,10 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   private async constrain(constraints: MediaTrackConstraints | null): Promise<void> {
     this.assertNotDestroyed();
+    if (this.fileInput) {
+      this.constraints = constraints;
+      return;
+    }
     if (this.input && this.selectedStream) {
       const previous = this.constraints;
       this.constraints = constraints;
@@ -714,9 +732,22 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
    * one, or — while a call captures with nothing chosen — the default
    * device, which then becomes the selection. With nothing chosen and no
    * call, nothing is acquired: the next call opens the default microphone
-   * through the processor ({@link AudioHelper.openCallInput}).
+   * through the processor ({@link AudioHelper.openCallInput}). While the
+   * calls send a file, nothing is acquired either.
    */
   private async restartInputStreams(): Promise<void> {
+    if (this.fileInput) {
+      this.awaitingProcessorInput = false;
+      // Nothing sends what a processor taken off had made.
+      if (!this.localProcessor) {
+        this.destroyLocalProcessedStream();
+      }
+      return;
+    }
+    return this.reacquireInput();
+  }
+
+  private async reacquireInput(): Promise<void> {
     if (this.input && this.selectedStream) {
       return this.select(this.input.deviceId, true);
     }
@@ -751,7 +782,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
 
   /** Whether a call captures the default microphone while nothing is chosen. */
   private defaultInUse(): boolean {
-    return this.callInput !== null || this.sink.busy?.() === true;
+    return !this.fileInput && (this.callInput !== null || this.sink.busy?.() === true);
   }
 
   /** The microphone a capture with nothing chosen takes: the default one, or the first there is. */
@@ -912,6 +943,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         const previous = this.selectedStream;
         this.selectedStream = stream;
         this.input = device;
+        this.fileInput = false;
         // A selection takes over from the microphone the calls opened.
         const opened = this.callInput;
         this.callInput = null;
@@ -1088,6 +1120,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       this.destroyLocalProcessedStream();
       this.maybeStopPollingVolume();
       stop(opened);
+      if (this.fileInput) {
+        return;
+      }
       const constraints = this.constraintsFor(null, this.constraints);
       if (this.sink.clearInput) {
         await this.sink.clearInput(constraints);
@@ -1258,8 +1293,9 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     await this.inTurn(async () => {
       // A selection queued before the loss commits first and names a device
       // that is there: the lost one is already replaced, and clearing would
-      // discard the choice the application just made successfully.
-      if (this.input !== null) {
+      // discard the choice the application just made successfully. The calls
+      // that send a file lost nothing.
+      if (this.input !== null || this.fileInput) {
         return;
       }
       const constraints = this.constraintsFor(null, this.constraints);
@@ -1273,7 +1309,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
     // The same question again once the turn is through: a selection that
     // committed while it ran stays in force, and a fallback decided against
     // the state from before it would silently override it.
-    if (this.input !== null) {
+    if (this.input !== null || this.fileInput) {
       return;
     }
     const fallback = this.inputFallback();
@@ -1312,7 +1348,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
         return;
       }
       void this.inTurn(async () => {
-        if (this.destroyed) {
+        if (this.destroyed || this.fileInput) {
           return;
         }
         if (onDefault) {
