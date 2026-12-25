@@ -836,6 +836,34 @@ describe('device handoff', () => {
     expect(sourceAudio.paused).toBe(false);
   });
 
+  it('rejects with the refusal of the microphone, which the target call raises after its disconnect', async () => {
+    installAudio();
+    const { registrar, source } = makeHandoffRig();
+    const original = await openCall(source);
+    await settle();
+    const refusal = new DOMException('Permission denied', 'NotAllowedError');
+    vi.stubGlobal('navigator', { userAgent: '', mediaDevices: { getUserMedia: () => Promise.reject(refusal) } });
+    vi.stubGlobal('MediaStream', class {
+      getTracks = (): [] => [];
+      getAudioTracks = (): [] => [];
+    });
+    vi.stubGlobal('RTCPeerConnection', class extends EventTarget {
+      close(): void {}
+      getReceivers = (): [] => [];
+      getSenders = (): [] => [];
+    });
+    // The SDK's own media handler, which opens the microphone.
+    const target = makeRig({ sessionDescriptionHandlerFactory: undefined }, {}, TOKEN, { registrar }).device;
+
+    await expect(source.handoffCall(original, target)).rejects.toMatchObject({
+      code: ErrorCode.MicrophonePermissionDenied,
+      originalError: refusal,
+    });
+    expect(target.calls).toEqual([]);
+    expect(original.status()).toBe('open');
+    expect(trackOf(original).enabled).toBe(true);
+  });
+
   it('rejects unusable target devices, calls and missing credentials, and reports an unsupported target', async () => {
     installAudio();
     const { source, target } = makeHandoffRig();
