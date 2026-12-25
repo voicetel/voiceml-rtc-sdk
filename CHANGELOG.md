@@ -80,6 +80,18 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A `userAgentString` with a control character is refused.** A line break in it added a header to every SIP request. `SipTransport` now throws `InvalidArgumentError` at construction.
 
+- **A call that sends a file stays off the microphone.** On a device with a `fileInputStream`, `setAudioConstraints()`, `unsetAudioConstraints()`, a local audio processor or a headset plugged in opened the microphone and switched the live call to it. Constraints and a processor are now kept for a microphone opened later, and only `setInputDevice()` replaces the file. A `deviceId` given to `setAudioConstraints()` is ignored in every case.
+
+- **A preflight test with `fakeMicInput` ends when its call is not answered.** Its twenty seconds began with the answer, so a test call that only rang went on for ever. They now begin when the call is placed.
+
+- **`device.connect()` ends its call when a handler empties the device meanwhile.** Where the call it replaces has a `disconnect` handler that accepts another call or calls `device.disconnectAll()`, the outgoing call was left up. It now ends too, as in `@twilio/voice-sdk`.
+
+- **A quality warning comes before the sample it was computed from.** `warning` and `warning-cleared` followed the `sample` of the same second; the order is now that of `@twilio/voice-sdk`.
+
+- **Nothing of a device outlives `destroy()`.** An `error` of a custom transport that came afterwards was reported as an uncaught exception, a listener that threw kept the device's logger attached, and a push registration under way kept its timer for ten seconds. A `Device` whose transport refuses its token at construction leaves nothing behind either.
+
+- **The `Logger` takes any value, and writes one line for each message.** A value that was not a string threw a `TypeError`, and a line break in a message began a line that looked like another message.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
