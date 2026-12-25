@@ -10,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { parseEnv, saveEnv, loadEnv, requireSettings } from './env.mjs';
 import { CALL_FLOW, NAME, ensureApplication, ensureKey, publishCallFlow, restClient, setup, sipDomain } from './setup.mjs';
-import { scenarios, token } from './run.mjs';
+import { main, scenarios, selectedScenarios, token } from './run.mjs';
 
 const settings = {
   VOICEML_ACCOUNT_SID: 'AC' + '1'.repeat(32), VOICEML_KEY_SID: 'SK' + '2'.repeat(32), VOICEML_KEY_SECRET: crypto.randomBytes(16).toString('hex'),
@@ -127,6 +127,51 @@ test('a later setup failure does not orphan a newly created signing key', async 
   assert.equal(calls.some((call) => call.method === 'POST' && call.url.endsWith('Keys.json')), false);
 });
 
-test('the suite covers the reported problems', () => {
-  assert.deepEqual(Object.keys(scenarios), ['call', 'hold', 'forked-ring', 'decline', 'caller-cancels']);
+test('the suite refuses unknown and inherited scenario names', async () => {
+  assert.throws(() => selectedScenarios(['toString']), /Unknown scenario toString/);
+  assert.throws(() => selectedScenarios(['constructor']), /Unknown scenario constructor/);
+  assert.deepEqual(selectedScenarios(['decline']), ['decline']);
+  await assert.rejects(main(['toString']), /Unknown scenario toString/);
+});
+
+test('the decline scenario declines the incoming call and waits for the caller to close', async () => {
+  const steps = [];
+  const phone = (name) => ({
+    name,
+    async run(method, ...args) {
+      steps.push(`${name}.run ${method}${args.length > 0 ? ` ${args.join(' ')}` : ''}`);
+    },
+    async waitFor(event) {
+      steps.push(`${name}.waitFor ${event}`);
+    },
+    async waitStatus(status) {
+      steps.push(`${name}.waitStatus ${status}`);
+    },
+    async events() {
+      return [];
+    },
+    async saw() {
+      return false;
+    },
+    async hearsAudio() {
+      return true;
+    },
+    async destroy() {},
+    async close() {},
+  });
+  await scenarios.decline({
+    run: 'abc',
+    open: async (label, identity) => {
+      steps.push(`open ${label} ${identity}`);
+      return phone(label);
+    },
+  });
+  assert.deepEqual(steps, [
+    'open A live_a_abc',
+    'open B live_b_abc',
+    'A.run connect live_b_abc',
+    'B.waitFor incoming',
+    'B.run reject',
+    'A.waitStatus closed',
+  ]);
 });
