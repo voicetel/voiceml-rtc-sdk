@@ -28,6 +28,14 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Starting the camera again no longer grows the call.** Each `startVideo()` after a `stopVideo()` added another video section to every later offer, and the old ones stayed for the rest of the call. The camera is now sent in the section the last one left.
 
+- **A hold whose answer the browser cannot apply is a failure.** sip.js hangs up over such an answer and still reports the re-INVITE as accepted: `hold()` resolved, and the call ended as if the far side had hung up. `hold()` now rejects, and the call ends with `disconnect`, then `error` (53405), after an ICE restart or a recovery offer as well.
+
+- **A `Referred-By` from a transfer is sent on as one plain address.** The value of the far end's `REFER` was copied into the `INVITE` to the transfer target as it was, line breaks included, so a folded value could add headers of the far end's choosing. Only its SIP address is now sent, without display name or parameters, and nothing when there is none.
+
+- **A held call gets no camera picture.** `call.hold()` and `device.handoffMedia()` silenced the microphone and left the camera sending, `sendonly` as a hold is. The camera track the SDK added is now disabled while the call is held or isolated, and enabled again on resume unless the application had disabled it. A camera started on a held call sends nothing until then.
+
+- **The camera can be started again after a far-end transfer.** The transfer stops the camera with the old connection, but `device.meeting.startVideo(call)` still took it for active: it answered `supported` and sent no video, until `stopVideo()` was called first.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
