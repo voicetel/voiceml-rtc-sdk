@@ -96,8 +96,10 @@ export async function setup(saved = loadEnv(), fetchImpl = fetch) {
   const rest = restClient(saved, fetchImpl);
   const voiceUrl = await publishCallFlow(fetchImpl);
   const application = await ensureApplication(rest, voiceUrl);
-  const key = await ensureKey(rest, saved);
+  // Resolve everything that can fail before creating the key, whose secret
+  // is shown once and cannot be recovered if this run never saves it.
   const domain = await sipDomain(rest, saved);
+  const key = await ensureKey(rest, saved);
   return {
     ...saved,
     VOICEML_APPLICATION_SID: application,

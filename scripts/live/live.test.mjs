@@ -113,6 +113,20 @@ test('setup says what the platform or voiceml.org refused', async () => {
   await assert.rejects(setup({}, invalid.fetchImpl), /Missing VOICEML_ACCOUNT_SID, VOICEML_AUTH_TOKEN, VOICEML_API_BASE/);
 });
 
+test('a later setup failure does not orphan a newly created signing key', async () => {
+  const { calls, fetchImpl } = platform({
+    ...published,
+    [`GET Applications.json?FriendlyName=${NAME}`]: { status: 200, body: { applications: [] } },
+    'POST Applications.json': { status: 201, body: { sid: 'AP9' } },
+    'POST Keys.json': { status: 201, body: { sid: 'SK9', secret: 'new-secret' } },
+    'GET SIP/Domains.json': { status: 200, body: { domains: [] } },
+  });
+  const { VOICEML_KEY_SID, VOICEML_KEY_SECRET, ...fresh } = base;
+  assert.ok(VOICEML_KEY_SID && VOICEML_KEY_SECRET);
+  await assert.rejects(setup(fresh, fetchImpl), /no \*\.vml\.voice\.tel SIP domain/);
+  assert.equal(calls.some((call) => call.method === 'POST' && call.url.endsWith('Keys.json')), false);
+});
+
 test('the suite covers the reported problems', () => {
   assert.deepEqual(Object.keys(scenarios), ['call', 'hold', 'forked-ring', 'decline', 'caller-cancels']);
 });
