@@ -2,11 +2,13 @@
 
 A minimal Capacitor shell for Android and iOS: register, place and answer a call, mute, hang up. The web layer ([`src/main.ts`](src/main.ts)) runs in the system WebView and uses the SDK as a browser page would.
 
-This is a starting point, not a phone app. For push wake-ups (`Device.handlePushNotification`), the native side of incoming calls and the Android/iOS projects, see the fuller harness in [`scripts/capacitor-smoke`](../../scripts/capacitor-smoke) and [docs/push.md](../../docs/push.md).
+This is a starting point, not a phone app. It has no native push adapter: for push wake-ups (`Device.handlePushNotification`), see [docs/push.md](../../docs/push.md).
 
 ## Run it
 
-1. Start the [token server](../token-server) where the phone can reach it, with `ALLOWED_ORIGIN` set to the app's origin: `https://localhost` on Android, `capacitor://localhost` on iOS.
+1. Start the [token server](../token-server) where the phone can reach it. In its `.env`, set:
+   - `HOST` to your computer's address on the network the phone is on, such as `192.168.1.10`. By default the server listens on `127.0.0.1`, which a phone cannot reach. It gives **anyone** on that network a token for any identity, so do this only on a network you trust, and stop the server when you are done.
+   - `ALLOWED_ORIGIN` to the app's origin: `https://localhost` on Android, `capacitor://localhost` on iOS.
 2. Configure and build:
 
    ```bash
