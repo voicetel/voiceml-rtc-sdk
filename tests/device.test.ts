@@ -4,6 +4,7 @@ import { Call } from '../src/call';
 import { Device } from '../src/device';
 import type { DeviceEvents, DeviceOptions } from '../src/device';
 import { InvalidArgumentError, InvalidStateError, VoiceMLError, voiceMLError } from '../src/errors';
+import { Logger } from '../src/logger';
 import { VERSION } from '../src/version';
 import { FakeTransport, recorder, tokenExpiringAt } from './helpers/fake-transport';
 
@@ -115,6 +116,22 @@ describe('a device as it is created', () => {
     expect(transport.registered).toBe(false);
     expect(transport.calls).toEqual([]);
     expect(events).toEqual([]);
+  });
+
+  it('destroys the transport and opens no audio when a transport refuses the token during construction', () => {
+    const transport = new FakeTransport();
+    transport.tokenUpdateError = new Error('unreadable token');
+    const mediaDevices = {
+      enumerateDevices: vi.fn(async () => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('navigator', { mediaDevices });
+
+    expect(() => new Device(TOKEN, { transport })).toThrow('unreadable token');
+
+    expect(transport.destroyed).toBe(true);
+    expect(mediaDevices.addEventListener).not.toHaveBeenCalled();
   });
 
   it('holds its token, and gives it to the transport at once', () => {
@@ -776,6 +793,7 @@ describe('destroy()', () => {
 
   it('removes every listener, and raises nothing afterwards', async () => {
     const { device, transport, events } = await registered();
+    const reported = vi.spyOn(globalThis, 'reportError');
 
     device.destroy();
     events.length = 0;
@@ -786,6 +804,24 @@ describe('destroy()', () => {
     expect(device.eventNames()).toEqual([]);
     expect(device.listenerCount('error')).toBe(0);
     expect(events).toEqual([]);
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('detaches its logger even when a listener throws from destroy()', async () => {
+    Logger.setLevel('error');
+    const made = await registered();
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+    made.device.on('destroyed', () => {
+      throw new Error('listener failed');
+    });
+    try {
+      expect(() => made.device.destroy()).toThrow('listener failed');
+      Logger.setLevel('debug');
+      (made.device as unknown as { log: Logger }).log.debug('after detach');
+      expect(debug).not.toHaveBeenCalled();
+    } finally {
+      Logger.setLevel('error');
+    }
   });
 
   it('is over for good: nothing more can be asked of the device', async () => {

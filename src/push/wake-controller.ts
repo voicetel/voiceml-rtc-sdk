@@ -173,30 +173,6 @@ function sameAnonymousWake(one: PushIncomingCallNotification, two: PushIncomingC
   return true;
 }
 
-// A registration read that never settles would hang every register() and
-// connect() behind it: after the deadline the device goes on without push,
-// and the timer is let go when the read settles first. A read that settles
-// later, as behind a permission prompt, is given to `late`.
-function withDeadline(
-  promise: Promise<PushRegistration | null>,
-  late: (read: Promise<PushRegistration | null>) => void,
-): Promise<PushRegistration | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<PushRegistration | null>((resolve) => {
-    timer = setTimeout(() => {
-      timer = undefined;
-      resolve(null);
-      late(promise);
-    }, GET_REGISTRATION_TIMEOUT_MS);
-  });
-
-  return Promise.race([promise, deadline]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  });
-}
-
 export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly adapter: PushAdapter;
   private readonly onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
@@ -212,6 +188,11 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private started = false;
   private destroyed = false;
   private startPromise: Promise<PushRegistration | null> | undefined;
+  private registrationDeadline: { timer: ReturnType<typeof setTimeout>; finish: () => void } | undefined;
+  private signalDestroyed!: () => void;
+  private readonly destroyedSignal = new Promise<void>((resolve) => {
+    this.signalDestroyed = () => resolve();
+  });
   private unsubscribers: PushUnsubscribe[] = [];
   private readonly pendingByCallId = new Map<string, PendingWakeEntry>();
   private readonly anonymousWakes = new Set<PendingWakeEntry>();
@@ -269,9 +250,8 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       // Keep subscriptions synchronous so callers can forward adapter events
       // immediately after start(), but turn host throws into promise rejections.
       this.subscribeAdapter();
-      initialRegistration = withDeadline(
+      initialRegistration = this.withRegistrationDeadline(
         Promise.resolve().then(() => this.adapter.getRegistration()),
-        (read) => void this.takeLateRegistration(read),
       );
     } catch (error) {
       initialRegistration = Promise.reject(error);
@@ -295,6 +275,33 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       });
 
     return this.startPromise;
+  }
+
+  // A registration read that never settles would hang every register() and
+  // connect() behind it: after the deadline the device goes on without push,
+  // and the timer is let go when the read settles first. A read that settles
+  // later, as behind a permission prompt, is given to takeLateRegistration().
+  private withRegistrationDeadline(read: Promise<PushRegistration | null>): Promise<PushRegistration | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let finish!: () => void;
+    const deadline = new Promise<PushRegistration | null>((resolve) => {
+      finish = () => resolve(null);
+      timer = setTimeout(() => {
+        this.registrationDeadline = undefined;
+        resolve(null);
+        void this.takeLateRegistration(read);
+      }, GET_REGISTRATION_TIMEOUT_MS);
+      this.registrationDeadline = { timer, finish };
+    });
+
+    return Promise.race([read, deadline]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      if (this.registrationDeadline?.timer === timer) {
+        this.registrationDeadline = undefined;
+      }
+    });
   }
 
   /**
@@ -401,6 +408,13 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       return;
     }
     this.destroyed = true;
+    this.signalDestroyed();
+    const deadline = this.registrationDeadline;
+    this.registrationDeadline = undefined;
+    if (deadline) {
+      clearTimeout(deadline.timer);
+      deadline.finish();
+    }
 
     for (const unsubscribe of this.unsubscribers) {
       try {
@@ -463,7 +477,10 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   // change of the registration, unless it has announced a newer one.
   private async takeLateRegistration(read: Promise<PushRegistration | null>): Promise<void> {
     try {
-      const registration = await read;
+      const registration = await Promise.race([read, this.destroyedSignal]);
+      if (this.destroyed) {
+        return;
+      }
       if (registration && !this.registrationUpdateReceived) {
         this.handleTokenChange(registration);
       }
