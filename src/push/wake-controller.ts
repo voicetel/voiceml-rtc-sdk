@@ -173,8 +173,6 @@ function sameAnonymousWake(one: PushIncomingCallNotification, two: PushIncomingC
   return true;
 }
 
-const DESTROYED = Symbol('destroyed');
-
 export class PushWakeController extends Emitter<PushWakeEvents> {
   private readonly adapter: PushAdapter;
   private readonly onWake: (notification: PushIncomingCallNotification) => void | Promise<void>;
@@ -192,8 +190,8 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private startPromise: Promise<PushRegistration | null> | undefined;
   private registrationDeadline: { timer: ReturnType<typeof setTimeout>; finish: () => void } | undefined;
   private signalDestroyed!: () => void;
-  private readonly destroyedSignal = new Promise<typeof DESTROYED>((resolve) => {
-    this.signalDestroyed = () => resolve(DESTROYED);
+  private readonly destroyedSignal = new Promise<void>((resolve) => {
+    this.signalDestroyed = () => resolve();
   });
   private unsubscribers: PushUnsubscribe[] = [];
   private readonly pendingByCallId = new Map<string, PendingWakeEntry>();
@@ -480,7 +478,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   private async takeLateRegistration(read: Promise<PushRegistration | null>): Promise<void> {
     try {
       const registration = await Promise.race([read, this.destroyedSignal]);
-      if (registration === DESTROYED || this.destroyed) {
+      if (this.destroyed) {
         return;
       }
       if (registration && !this.registrationUpdateReceived) {
