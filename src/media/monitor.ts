@@ -293,6 +293,7 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
     const packetsLost = since('packetsLost');
     const packetsReceived = since('packetsReceived');
     const packetsLostFraction = percentLost(packetsLost, packetsReceived);
+    const totalPacketsLost = Math.max(0, stats.packetsLost);
     const rtt = stats.rtt ?? last?.rtt;
 
     const inputLevels = this.inputLevels.splice(0);
@@ -323,8 +324,8 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
       totals: {
         bytesReceived: stats.bytesReceived,
         bytesSent: stats.bytesSent,
-        packetsLost: stats.packetsLost,
-        packetsLostFraction: totalPercentLost(stats.packetsLost, stats.packetsReceived),
+        packetsLost: totalPacketsLost,
+        packetsLostFraction: totalPercentLost(totalPacketsLost, stats.packetsReceived),
         packetsReceived: stats.packetsReceived,
         packetsSent: stats.packetsSent,
       },
