@@ -331,10 +331,16 @@ function brokeOff(error: Error): boolean {
   return code === undefined || code === '1006' || code === '1015';
 }
 
+/**
+ * The longest a registrar is left alone for. A timer takes no more than 2^31-1
+ * milliseconds, and one given more fires at once.
+ */
+const MAX_RETRY_AFTER_MS = 3_600_000;
+
 /** The wait a refusal asks for, in milliseconds, if it does. */
 function retryAfter(header: string | undefined): number | undefined {
   const seconds = Number.parseInt(header ?? '', 10);
-  return seconds > 0 ? seconds * 1000 : undefined;
+  return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : undefined;
 }
 
 function secureServer(server: string | undefined): string {
@@ -1225,6 +1231,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.currentCredentials = this.resolveCredentials(this.token, this.defaultDomain);
     const wasRetrying = this.reconnectTimer !== undefined;
     this.clearReconnectTimer();
+    // Asked for by the application, it does not wait for a time the registrar named.
+    this.registerNotBefore = 0;
     this.wantRegistered = true;
 
     // Until its REGISTER is answered, the reconnect sends none of its own.
@@ -1766,16 +1774,22 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   /**
-   * Exposed for tests and observability: triggers an immediate reconnect check
-   * (same path as browser `online` or wake from sleep).
+   * Exposed for tests and observability: triggers an immediate reconnect check,
+   * whatever `Retry-After` the registrar last gave.
    */
   reconnectNow(): void {
+    this.registerNotBefore = 0;
+    this.retryNow();
+  }
+
+  // Ends the backoff. A wait the registrar asked for stays in force: the
+  // socket is opened if need be, and the REGISTER follows when that is over.
+  private retryNow(): void {
     if (!this.needsSocket() || this.registerPromise) {
       return;
     }
 
     this.clearReconnectTimer();
-    this.registerNotBefore = 0;
     this.reconnectDelayMs = this.reconnectMinMs;
     void this.attemptReconnect();
   }
@@ -2742,7 +2756,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       this.clearReconnectTimer();
     }
 
-    const held = this.registerNotBefore - Date.now();
+    // The clock can have been set back since.
+    const held = Math.min(this.registerNotBefore - Date.now(), MAX_RETRY_AFTER_MS);
     this.waitsToRegister = !urgent && held > 0;
     const delay = this.waitsToRegister ? held : this.nextDelay();
     this.log.debug(`Reconnecting in ${delay} ms`);
@@ -2802,11 +2817,12 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   // The browser is online, or the page is shown, again. A socket that says it
-  // is open may not be.
+  // is open may not be. This is no request of the application's: a page can be
+  // shown many times over while a registrar asks to be left alone.
   private wake(): void {
     this.liveness.check();
     if (!this.userAgent?.isConnected() || !this.registered) {
-      this.reconnectNow();
+      this.retryNow();
     }
   }
 
