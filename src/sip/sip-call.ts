@@ -728,8 +728,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private remotePlayback: MediaStream | undefined;
   /** Bumped by every reroute: a route that began earlier must not commit after a newer one. */
   private remoteRoute = 0;
-  /** Digits and messages that arrived while the call rang, sent once it opens. */
+  /** Digits and messages that arrived while no dialog could carry them, sent once one can. */
   private readonly pending: Array<{ run: () => Promise<void>; reject: (error: VoiceMLError) => void }> = [];
+  private flushing = false;
   /** The latest input volume, for the samples being batched. */
   private latestInputVolume = 0;
   /** The latest output volume, for the samples being batched. */
@@ -1162,6 +1163,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.onIceStateChange?.();
     this.onPeerStateChange?.();
     this.emit('reconnected');
+    void this.flushPending();
   }
 
   private failReferral(error: unknown): void {
@@ -1185,6 +1187,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
       this.emit('error', failure);
       this.emit('reconnected');
+      void this.flushPending();
       return;
     }
     this.fail(failure);
@@ -3169,12 +3172,17 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     }
   }
 
-  /** Sends what arrived while the call rang, in order, once the dialog is established. */
+  /**
+   * Sends what arrived while the call rang, or while a far-end transfer had
+   * no dialog to send it in, in order, once the dialog is established. A
+   * transfer that begins mid-drain stops it, and its outcome drains the rest.
+   */
   private async flushPending(): Promise<void> {
-    if (!this.session || String(this.session.state) !== SIP_STATE.Established) {
+    if (this.flushing) {
       return;
     }
-    while (this.pending.length > 0 && !this.hasEnded()) {
+    this.flushing = true;
+    while (this.pending.length > 0 && !this.hasEnded() && String(this.session?.state) === SIP_STATE.Established) {
       const [entry] = this.pending;
       // Each queued send resolves or rejects its own waiter and never
       // throws: a failure of one must not lose the ones behind it. An entry
@@ -3184,6 +3192,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       await entry.run().catch(() => undefined);
       this.pending.shift();
     }
+    this.flushing = false;
   }
 
   /** Fails every waiter of what was queued while the call rang. */
