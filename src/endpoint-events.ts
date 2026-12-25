@@ -38,6 +38,7 @@ type Outcome = {
   kind: 'accepted' | 'retry' | 'drop';
   retryAfterMs?: number | undefined;
   detail?: string | undefined;
+  status?: number | undefined;
 };
 
 function validEndpoint(value: string, hosted: boolean): string | undefined {
@@ -197,9 +198,10 @@ export class EndpointEvents {
   private generation = 0;
   private destroyed = false;
   // A platform that refuses the quality samples (one without EndpointMetrics
-  // answers 404) is not asked again for them until the endpoint changes.
+  // answers 404) is not asked again for them until the endpoint or token changes.
   private metricsRefused = false;
   private metricsRefusalLogged = false;
+  private metricsToken: string | undefined;
   private readonly publisherMetadata: Record<string, string> = {};
   private dscpOf: () => boolean = () => false;
 
@@ -308,7 +310,9 @@ export class EndpointEvents {
     call: FeedbackCall,
     metadata: Readonly<Record<string, string>> = this.publisherMetadata,
   ): Promise<void> {
-    if (this.destroyed || samples.length === 0 || this.metricsRefused) return Promise.resolve();
+    if (this.destroyed || samples.length === 0) return Promise.resolve();
+    this.refreshMetricsToken();
+    if (this.metricsRefused) return Promise.resolve();
     // Non-error events without either call identifier are dropped, as
     // the publisher contract has it.
     if (!call.parameters.CallSid && !call.outboundConnectionId) return Promise.resolve();
@@ -319,6 +323,15 @@ export class EndpointEvents {
     this.enforceBounds();
     if (!this.endpoint || this.sending || this.retryTimer) return Promise.resolve();
     return this.sendNext();
+  }
+
+  private refreshMetricsToken(): void {
+    const token = this.token();
+    if (token !== this.metricsToken) {
+      this.metricsToken = token;
+      this.metricsRefused = false;
+      this.metricsRefusalLogged = false;
+    }
   }
 
   /** The call's identity, merged into every sample of a batch. */
@@ -424,7 +437,7 @@ export class EndpointEvents {
       const retryAfterMs = response.status === 429 || response.status === 503
         ? parseRetryAfter(response.headers.get('Retry-After'), this.now())
         : undefined;
-      return { kind: retry ? 'retry' : 'drop', retryAfterMs, detail: `HTTP ${response.status}` };
+      return { kind: retry ? 'retry' : 'drop', retryAfterMs, detail: `HTTP ${response.status}`, status: response.status };
     } catch {
       return { kind: 'retry', detail: 'network error or timeout' };
     }
@@ -443,7 +456,14 @@ export class EndpointEvents {
     if (this.destroyed) return;
     if (outcome.kind === 'drop') {
       if (isMetrics(entry.event)) {
-        this.refuseMetrics(outcome);
+        // Authentication failures and one rejected batch are not a permanent
+        // refusal of EndpointMetrics. Keep the existing opt-out for responses
+        // that say this route or payload is not accepted.
+        if ([400, 404, 405, 410].includes(outcome.status ?? 0)) {
+          this.refuseMetrics(outcome);
+        } else {
+          this.logFailure(outcome);
+        }
         return;
       }
       this.logFailure(outcome);
