@@ -96,13 +96,13 @@ On a claim branch, open a pull request that:
 - sets the release version in `package.json` and `package-lock.json` (both
   its `version` and `packages[""].version`;
   `npm version <version> --no-git-tag-version` sets the three), and in `src/version.ts`,
-- updates the version badge and CDN script-tag URL in `README.md`, and both
-  CDN URLs in `docs/browser-bundle.md` (`tests/browser-bundle.test.ts` enforces all of them),
-- updates the pinned CDN package version in `examples/cdn-script-tag/index.html`
-  (the Examples workflow enforces that it matches `package.json`),
 - renames the `[Unreleased]` entry of `CHANGELOG.md` to the version and date
   (its body becomes the release notes),
 - changes nothing else.
+
+Leave the version badge and the CDN URLs in the README, docs and examples as
+they are: the new version is not on npm yet, so they would lead to a `404`.
+They move in step 4. CI refuses a version there that npm does not have.
 
 Regular CI (lint, typecheck, unit tests with coverage, the script tests,
 and package checks) has to pass on the branch and
@@ -147,6 +147,21 @@ If a step failed for a reason outside the code (a missing or expired
 `NPM_TOKEN`, a registry outage), fix that and rerun the failed job:
 `gh run rerun <run-id> --failed`. What is already published is skipped.
 
+## 4. Move the pinned version
+
+Once the new version is npm's `latest` (a pre-release is not), open a second
+pull request that sets it in the version badge and the CDN URL of `README.md`,
+both CDN URLs of `docs/browser-bundle.md`, and `README.md` and `index.html` in
+`examples/cdn-script-tag`. Then:
+
+```sh
+npm run release:pins
+```
+
+It asks npm, and names every pin that is not published or that differs from
+the others. CI runs it too. The README inside the npm package therefore names
+the release before it.
+
 ## Publishing by hand
 
 The workflow is the way to publish: a publish from a workstation carries no
@@ -164,7 +179,7 @@ the local gate (`release:local`): lint, typecheck, unit tests, the script
 tests, the build, and the
 export checks. A publish of a commit that fails either gate is refused.
 
-## 4. Record the evidence
+## 5. Record the evidence
 
 Record the tag and its commit SHA, the Publish run ID and its summary, and
 the npm and GitHub Packages versions. Only then is the release complete.

@@ -3,7 +3,7 @@
 The [browser quickstart](../browser-quickstart) with no install and no build step. One `<script>` tag loads the SDK from jsDelivr, sip.js included, and defines the global `VoiceML`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.4.2/dist/browser/voiceml-rtc.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@voicetel.com/voiceml-rtc@0.8.0/dist/browser/voiceml-rtc.min.js"></script>
 <script>
   const device = new VoiceML.Device(token);
   device.on('error', (error) => console.error(error.code, error.message));
@@ -35,4 +35,4 @@ Browsers only allow the microphone on `https://` pages and on `localhost`.
 
 ## In CI
 
-[`check.mjs`](check.mjs) opens this page in headless Chromium, with the jsDelivr URL answered by the locally built bundle. It checks that the page defines `VoiceML`, at the package's version, and that it creates a Device. Every other request is refused, WebSockets included.
+[`check.mjs`](check.mjs) opens this page in headless Chromium, with the jsDelivr URL answered by the locally built bundle. It checks that the page defines `VoiceML`, at this checkout's version (the page itself pins the newest published one), and that it creates a Device. Every other request is refused, WebSockets included.
