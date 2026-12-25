@@ -42,7 +42,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A token for another identity is used at once when the connection drops during a registration.** The device registered the old identity again with the old token, and only then changed over. The next `REGISTER` is now for the new identity, with one `registering` and one `registered`.
 
-- **A failed attempt to open the socket is reported once.** Each caller that waited for the attempt raised the same `error` again.
+- **A failed attempt to open the connection is reported once.** When `register()` and `connect()` waited for the same attempt, or a `register()` joined a reconnect under way, `error` was raised as 31000, 31005, 31005. It is now one 31000 and one 31005 for each attempt, however many wait for it.
 
 - **A tab restored from the page cache does not share its address with another tab.** Where another tab had taken over the kept address meanwhile, the restored one registered under it as well. It now takes an address of its own.
 
@@ -69,6 +69,16 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **The documented CDN URLs load again.** The README and the browser-bundle guide pinned 0.8.1, which was not on npm, so their jsDelivr and unpkg URLs answered `404`. They name the newest version on npm.
 
 - **A new token starts the quality samples again.** After the platform had refused a batch they stayed off for the life of the device; a new token or endpoint now gives them another try.
+
+- **A page that enters the back/forward cache lets go of what it was waiting for.** An `unregister()` under way stayed pending, and rejected with an `error` (31003) half a minute after the page was back; it now resolves as the connection closes. A token for another identity that waited for a `REGISTER` had the old identity registered once more first; the page now registers the new one alone. A page whose old connection was slow to close no longer waits for the `REGISTER` that went down with it.
+
+- **`callEndedPush` is no longer raised on the device that answered.** The platform's push that a call was answered could arrive between `accept()` and the call's opening, and was then reported for the device's own call. A call counts as answered here from the moment it is accepted.
+
+- **`updateToken()` refuses an unreadable token before the first connection too.** It replaced the token without a word, and the next `register()` failed. It now raises `error` (20101) and keeps the token there was, as it does on a connected device.
+
+- **A new push token no longer repeats the error of an expired access token.** While registration was paused for the expired token, each push token change raised `registering`, `unregistered` and `error` (20104) again. Nothing is raised now until `updateToken()`, which registers the newest push token.
+
+- **A `userAgentString` with a control character is refused.** A line break in it added a header to every SIP request. `SipTransport` now throws `InvalidArgumentError` at construction.
 
 ### Added
 
