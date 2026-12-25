@@ -470,6 +470,24 @@ it('stops sending quality samples once the platform refuses them, and keeps feed
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
 });
 
+it.each([401, 403])('drops an HTTP %d metrics batch and resumes after the token changes', async status => {
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => Promise.resolve(new Response(null, { status })))
+    .mockImplementation(() => Promise.resolve(new Response(null, { status: 202 })));
+  vi.stubGlobal('fetch', fetch);
+  const { events, setToken } = make();
+  events.setEndpoint(ENDPOINT);
+
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  expect(fetch).toHaveBeenCalledOnce();
+
+  setToken('token-two');
+  await events.postMetrics([SAMPLE], 'OUTGOING', CALL);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const options = (fetch.mock.calls[1] as unknown as [string, RequestInit])[1];
+  expect(options.headers).toMatchObject({ 'X-Twilio-Token': 'token-two' });
+});
+
 it('drops the samples queued behind a refused one, and delivers what follows', async () => {
   const first = deferred<Response>();
   const fetch = vi.fn()
