@@ -21,6 +21,7 @@ import { parse } from 'acorn';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from './entry-point.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -372,7 +373,7 @@ export function matrixRows(minimums = MINIMUMS) {
   ];
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMainModule(import.meta.url)) {
   const scan = scanTrees(shippedTrees());
   for (const [name, entry] of [...scan.features].sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`${name.padEnd(34)} chromium ${String(entry.chromium).padEnd(4)} firefox ${String(entry.firefox).padEnd(4)} safari ${String(entry.safari).padEnd(5)} ${entry.file}`);

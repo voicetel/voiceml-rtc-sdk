@@ -14,7 +14,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from './entry-point.mjs';
 
 /** The commit a tag points at on the remote, from `git ls-remote` output: the peeled one of an annotated tag. */
 export function remoteTagCommit(output, tag) {
@@ -69,7 +69,7 @@ export function readReleaseState({ cwd = process.cwd(), environment = process.en
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   let problems;
   try {
     problems = releaseProblems(readReleaseState());
