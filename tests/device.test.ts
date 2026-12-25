@@ -467,6 +467,58 @@ describe('connect()', () => {
     expect(device.isBusy).toBe(true);
   });
 
+  it('ends the outgoing call when replacing the active call accepts another one', async () => {
+    const made = await registered({ allowIncomingWhileBusy: true });
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const connect = made.transport.connect.bind(made.transport);
+    vi.spyOn(made.transport, 'connect').mockImplementationOnce(async (params) => {
+      await gate;
+      return connect(params);
+    });
+    const placing = made.device.connect();
+    const first = arrive(made);
+    const second = arrive(made);
+    first.call.on('disconnect', () => second.call.accept());
+    first.call.accept();
+
+    release();
+    const outgoing = await placing;
+
+    expect(outgoing.status()).toBe('closed');
+    expect(second.call.status()).toBe('connecting');
+    expect(made.device.calls).toEqual([second.call]);
+    expect(made.transport.calls.at(-1)!.disconnected).toBe(1);
+  });
+
+  it('lets a replaced call\'s disconnectAll handler end the outgoing call being placed', async () => {
+    const made = await registered({ allowIncomingWhileBusy: true });
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const connect = made.transport.connect.bind(made.transport);
+    vi.spyOn(made.transport, 'connect').mockImplementationOnce(async (params) => {
+      await gate;
+      return connect(params);
+    });
+    const placing = made.device.connect();
+    const first = arrive(made);
+    const pending = arrive(made);
+    first.call.on('disconnect', () => made.device.disconnectAll());
+    first.call.accept();
+
+    release();
+    const outgoing = await placing;
+
+    expect(outgoing.status()).toBe('closed');
+    expect(pending.call.status()).toBe('closed');
+    expect(made.device.calls).toEqual([]);
+    expect(made.transport.calls.at(-1)!.disconnected).toBe(1);
+  });
+
   it('cleans up a custom transport call that finishes after destroy()', async () => {
     const { device, transport } = await registered();
     let release = (): void => undefined;
