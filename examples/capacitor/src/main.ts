@@ -8,9 +8,9 @@ import { Device, isVoiceMLError, type Call } from '@voicetel.com/voiceml-rtc';
 // the app's origin: https://localhost on Android, capacitor://localhost on iOS.
 const TOKEN_URL = import.meta.env.VITE_TOKEN_URL ?? '/api/token';
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const button = (id: string) => $<HTMLButtonElement>(id);
-const setState = (text: string) => ($('state').textContent = text);
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const button = (id: string) => byId<HTMLButtonElement>(id);
+const setState = (text: string) => (byId('state').textContent = text);
 
 let device: Device | undefined;
 let activeCall: Call | undefined;
@@ -41,7 +41,7 @@ function track(call: Call) {
 }
 
 async function register() {
-  const identity = $<HTMLInputElement>('identity').value.trim();
+  const identity = byId<HTMLInputElement>('identity').value.trim();
   const created = new Device(await fetchToken(identity), { logLevel: 'warn' });
   device = created;
 
@@ -67,15 +67,15 @@ async function register() {
 
 async function placeCall() {
   if (!device) return;
-  track(await device.connect({ params: { To: $<HTMLInputElement>('to').value.trim() } }));
+  track(await device.connect({ params: { To: byId<HTMLInputElement>('to').value.trim() } }));
 }
 
 const guarded = (action: () => Promise<void>) => () => {
   action().catch((error: unknown) => setState(isVoiceMLError(error) ? `error ${error.code}` : String(error)));
 };
 
-$('register').addEventListener('click', guarded(register));
-$('call').addEventListener('click', guarded(placeCall));
-$('answer').addEventListener('click', () => activeCall?.accept());
-$('mute').addEventListener('click', () => activeCall?.mute(!activeCall.isMuted()));
-$('hangup').addEventListener('click', () => activeCall?.disconnect());
+byId('register').addEventListener('click', guarded(register));
+byId('call').addEventListener('click', guarded(placeCall));
+byId('answer').addEventListener('click', () => activeCall?.accept());
+byId('mute').addEventListener('click', () => activeCall?.mute(!activeCall.isMuted()));
+byId('hangup').addEventListener('click', () => activeCall?.disconnect());

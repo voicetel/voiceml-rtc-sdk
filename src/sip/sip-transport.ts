@@ -253,7 +253,7 @@ export interface SipTransportOptions {
    */
   endpointEventsUrl?: string | undefined;
 
-  /** SIP User-Agent header value. */
+  /** SIP User-Agent header value. It is refused when it holds a control character, such as a line break. */
   userAgentString?: string | undefined;
 
   /**
@@ -293,6 +293,14 @@ function hostName(domain: unknown): string {
     throw new InvalidArgumentError(`SipTransport requires a \`domain\` that is a host name, such as example.vml.voice.tel: ${JSON.stringify(domain)}`);
   }
   return name;
+}
+
+// It goes into every request as it is: a line break would add a header.
+function userAgentHeader(value = `VoiceML-RTC-SDK/${VERSION}`): string {
+  if (/\p{Cc}/u.test(value)) {
+    throw new InvalidArgumentError('SipTransport requires a `userAgentString` without control characters.');
+  }
+  return value;
 }
 
 type DurationOption =
@@ -702,7 +710,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.maxCallSignalingTimeoutMs = durationOrZero(options, 'maxCallSignalingTimeoutMs', 0);
     this.dtmfPauseMs = duration(options, 'dtmfPauseMs', DEFAULT_DTMF_PAUSE_MS);
     this.iceGatheringTimeoutMs = duration(options, 'iceGatheringTimeoutMs', DEFAULT_ICE_GATHERING_TIMEOUT_MS);
-    this.userAgentString = options.userAgentString ?? `VoiceML-RTC-SDK/${VERSION}`;
+    this.userAgentString = userAgentHeader(options.userAgentString);
     this.transportConstructor = options.transportConstructor;
     this.extraTransportOptions = options.transportOptions;
     this.sessionDescriptionHandlerFactory = options.sessionDescriptionHandlerFactory;
@@ -964,10 +972,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const current = this.currentCredentials;
     if (!this.userAgent || !current) {
-      // No user agent yet: adopt the token and clear the stale credentials so
-      // the next user agent resolves the new identity, not the old one.
-      this.retainBridgeClaims(token);
-      this.adoptToken(token);
+      this.adoptEarlyToken(token);
       return;
     }
 
@@ -986,6 +991,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     } else {
       this.changeIdentity(this.userAgent, current, token, next);
     }
+  }
+
+  // No user agent yet: adopt the token and clear the stale credentials so the
+  // next user agent resolves the new identity, not the old one. The token
+  // given first is read when it is used; one that replaces it and cannot be
+  // read is thrown back.
+  private adoptEarlyToken(token: string): void {
+    if (this.token) {
+      this.resolveCredentials(token, this.defaultDomain);
+    }
+    this.retainBridgeClaims(token);
+    this.adoptToken(token);
   }
 
   /** A claim may be used only by the account and identity that received it. */
@@ -1075,7 +1092,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     // termination or the registration all need the socket.
     if (this.wantRegistered || this.connectionWaiters.length > 0 || this.calls.size > 0 || this.retiringTerminations.size > 0) {
       void this.ensureConnected()
-        .then(() => (this.wantRegistered ? this.restoreRegistration() : undefined))
+        // A register() that waited for this sends its own.
+        .then(() => (this.wantRegistered && this.patientRegisters === 0 ? this.restoreRegistration() : undefined))
         .catch((error: unknown) => this.onRegisterFailed(asVoiceMLError(error, ErrorCode.SignalingConnectionError)));
     }
   }
@@ -1183,6 +1201,11 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   private registerWithNewToken(): void {
+    // A token the platform would not take is not tried again, and nothing is
+    // said of it: updateToken() is what ends that.
+    if (!this.canRegister()) {
+      return;
+    }
     void this.restoreRegistration().catch((error: unknown) => {
       this.onRegisterFailed(asVoiceMLError(error, ErrorCode.Authorization));
     });
@@ -1875,6 +1898,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       }
       this.closeBeforeResume = undefined;
       if (!closed) {
+        // The late event is ignored, and what waited for it ends here.
+        this.endCachedConnection();
         this.log.warn('The cached page\'s old connection did not close in time; replacing it');
         return;
       }
@@ -2644,17 +2669,26 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     return isVoiceMLError(error) ? error : voiceMLError(ErrorCode.SignalingConnectionClosed, undefined, error);
   }
 
+  // Lets go of what waited for an answer on the connection of a cached page. A
+  // token for another identity may have waited for its REGISTER: the page
+  // registers that identity when it is back, and not the old one again.
+  private endCachedConnection(): void {
+    this.socketFault = undefined;
+    this.liveness.stop();
+    this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
+    this.registered = false;
+    this.restoring = false;
+    this.abandonUnregister();
+    this.useWaitingToken();
+  }
+
   private onTransportDisconnect(error: Error | undefined, broken: boolean): void {
     if (this.closeBeforeResume) {
       // The intentional close can finish after pageshow has set suspended back
       // to false. It still belongs to the cached page, not the registration
       // being restored, so close out its old state without a public event.
-      this.socketFault = undefined;
-      this.liveness.stop();
-      this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
-      this.registered = false;
-      this.restoring = false;
       this.closeBeforeResume = undefined;
+      this.endCachedConnection();
       return;
     }
 
@@ -2705,7 +2739,13 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     const call = SipTransportCall.fromInvitation(invitation, this.mediaConfig());
     this.trackCall(call);
-    call.on('open', () => this.pushController?.noteAnswered(invitation.request.callId));
+    // Answered here from the moment the application accepts: the platform can
+    // say so by push while the media of the call is still being set up.
+    const accept = call.accept.bind(call);
+    call.accept = (options) => {
+      this.pushController?.noteAnswered(invitation.request.callId);
+      return accept(options);
+    };
     logCall(this.log, call, invitation, 'incoming');
     this.emit('incoming', call);
   }

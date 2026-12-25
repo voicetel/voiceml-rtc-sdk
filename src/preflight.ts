@@ -450,7 +450,6 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     if (device === undefined) {
       return;
     }
-    clearTimeout(this.signalingTimer);
     this.placed = true;
     try {
       this.call = await device.connect();
@@ -460,8 +459,14 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
       detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       return;
     }
-    if (this.call === undefined) {
+    clearTimeout(this.signalingTimer);
+    if (this.call === undefined || this.deviceError !== undefined) {
       return;
+    }
+    // With a faked microphone the test ends itself twenty seconds after the
+    // call is placed, whether or not the far side answers.
+    if (this.options.fakeMicInput) {
+      this.echoTimer = setTimeout(() => device.disconnectAll(), ECHO_TEST_DURATION_MS);
     }
     this.signalingTiming = { start: Date.now() };
     this.watchPeerConnection(this.call.getPeerConnection());
@@ -517,10 +522,6 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
       // A context the browser kept suspended for want of a gesture is asked
       // again to run once the call is up.
       void this.tone?.context.resume().catch(() => undefined);
-      const { device } = this;
-      if (device !== undefined) {
-        this.echoTimer = setTimeout(() => device.disconnectAll(), ECHO_TEST_DURATION_MS);
-      }
     }
     this.emit('connected');
   }

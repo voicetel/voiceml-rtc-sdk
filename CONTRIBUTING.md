@@ -47,7 +47,7 @@ npm run build
 npm run check:exports
 ```
 
-`npm test` runs without a build; once `dist/` exists, `tests/package.test.ts` also checks the packed package. CI runs the same checks on Node 20.19, 22 and 24, the Capacitor smoke harness under `scripts/capacitor-smoke`, an offline parity comparison in Chromium (`npm run test:rtc`; install the browser first with `npx playwright-core install chromium`), a dependency audit, a secret scan and static analysis. A pull request is merged only when they pass.
+`npm test` runs without a build; once `dist/` exists, `tests/package.test.ts` also checks the packed package. CI runs the same checks on Node 20.19, 22 and 24, with coverage thresholds (`npm run test:coverage`), builds and tests the [examples](examples), and runs a dependency audit, a secret scan and static analysis. A pull request is merged only when they pass.
 
 - Keep cyclomatic complexity at **10 or less per function**. `npm run lint` enforces it for `src/`; check changed scripts and tests with `npx eslint <files> --rule 'complexity: [error, 10]'`.
 - Don't add duplicated blocks or unused exports. Remove dead code, but keep documented package exports.

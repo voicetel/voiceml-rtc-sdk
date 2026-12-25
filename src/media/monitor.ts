@@ -267,12 +267,12 @@ export class MediaMonitor extends Emitter<MediaMonitorEvents> {
 
     const sample = this.sampleOf(stats);
     this.samples = [...this.samples, sample].slice(-SAMPLES_KEPT);
-    this.emit('sample', sample);
 
     if (source === this.source && Date.now() - this.constructedAt > WARNINGS_AFTER_MS) {
       RULES.forEach((rule) => this.apply(rule));
       this.checkConstantLevels();
     }
+    this.emit('sample', sample);
   }
 
   // What changed since the last sample. The totals are the browser's. A

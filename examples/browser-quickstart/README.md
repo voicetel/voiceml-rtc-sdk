@@ -23,7 +23,7 @@ One HTML page and one ES module ([`main.js`](main.js)) that use the SDK to:
    ```
 
 3. Open http://localhost:5173 and click **Register**. The dev server forwards `/api` to the token server.
-4. To try an incoming call, open a second tab, register it as `bob`, and call `client:alice` from it. A call to a phone number needs `VOICEML_TWIML_APP_SID` on the token server.
+4. To try an incoming call, open a second tab, register it as `bob`, and call `client:alice` from it. Placing any call, to a `client:` or to a phone number, needs `VOICEML_TWIML_APP_SID` on the token server: the application it names decides what the call does.
 
 Browsers only allow the microphone on `https://` pages and on `localhost`.
 

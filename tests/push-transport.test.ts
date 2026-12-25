@@ -298,6 +298,71 @@ describe('SipTransport push registration', () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
+  it('registers nothing for a new push token while an expired access token keeps the device from it', async () => {
+    const mock = makeAdapter({ provider: 'fcm', token: 'one' });
+    const { registrar, device } = makeRig(mock.adapter);
+    await device.register();
+    const events: string[] = [];
+    device.on('registering', () => events.push('registering'));
+    device.on('registered', () => events.push('registered'));
+    device.on('unregistered', () => events.push('unregistered'));
+    device.on('error', ({ code }) => events.push(`error ${code}`));
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden', errorCode: 20104 };
+    mock.emitToken({ provider: 'fcm', token: 'two' });
+    await flush();
+    expect(events).toEqual(['unregistered', 'error 20104']);
+    events.length = 0;
+    registrar.script.registerReject = undefined;
+    const asked = registrar.received.length;
+
+    mock.emitToken({ provider: 'fcm', token: 'three' });
+    await flush();
+    expect(events).toEqual([]);
+    expect(registrar.received).toHaveLength(asked);
+
+    // A fresh access token ends the pause, and registers the newest push token.
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 7200, 'alice'));
+    await flush();
+    expect(events).toEqual(['registering', 'registered']);
+    const last = registrar.received.filter(({ method }) => method === 'REGISTER').map((message) => headerOf(message, 'contact')!);
+    expect(last.some((contact) => contact.includes('three'))).toBe(true);
+  });
+
+  it('does not report a call accepted here as ended while its media is being set up', async () => {
+    const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    await device.register();
+    const ended = vi.fn();
+    device.on('callEndedPush', ended);
+    let call: Call | undefined;
+    device.on('incoming', (arrived) => (call = arrived));
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await flush();
+    const callId = headerOf(registrar.received.find(({ statusCode }) => statusCode === 180 || statusCode === 100)!, 'call-id')!;
+
+    call!.accept();
+    expect(call!.status()).toBe('connecting');
+    mock.emitNotification({ type: 'call_ended', callId, reason: 'answered' });
+    await flush();
+
+    expect(ended).not.toHaveBeenCalled();
+    expect(call!.status()).toBe('open');
+  });
+
+  it('reports a call that rings here and was answered elsewhere', async () => {
+    const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
+    const { registrar, device } = makeRig(mock.adapter);
+    await device.register();
+    const ended = vi.fn();
+    device.on('callEndedPush', ended);
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await flush();
+    const callId = headerOf(registrar.received.find(({ statusCode }) => statusCode === 180 || statusCode === 100)!, 'call-id')!;
+
+    mock.emitNotification({ type: 'call_ended', callId, reason: 'answered' });
+    expect(ended).toHaveBeenCalledOnce();
+  });
+
   it.each(['call_ended', 'decline'])('rejects a pre-INVITE %s notification', async (action) => {
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const mock = makeAdapter({ provider: 'fcm', token: 'wake-token' });
