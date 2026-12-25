@@ -34,6 +34,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **A held call gets no camera picture.** `call.hold()` and `device.handoffMedia()` silenced the microphone and left the camera sending, `sendonly` as a hold is. The camera track the SDK added is now disabled while the call is held or isolated, and enabled again on resume unless the application had disabled it. A camera started on a held call sends nothing until then.
 
+- **The camera can be started again after a far-end transfer.** The transfer stops the camera with the old connection, but `device.meeting.startVideo(call)` still took it for active: it answered `supported` and sent no video, until `stopVideo()` was called first.
+
 ### Added
 
 - **Incoming SIP display names are exposed as `call.parameters.DisplayName`.** The SIP `From` display name is sanitized (controls, quotes and backslashes removed, whitespace collapsed, 2–64 code points) and exposed separately without changing `parameters.From`, caller identity or routing; blank, one-character and anonymous callers get no `DisplayName`. This is an additive field awaiting interface-contract approval before the dashboard uses it.
