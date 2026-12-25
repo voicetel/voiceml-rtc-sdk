@@ -155,6 +155,24 @@ describe('a text that arrives', () => {
     expect(receipts()).toEqual([]);
   });
 
+  it('delivers a text that only starts like an IMDN report', async () => {
+    const { device, registrar, answersTo } = makeRig();
+    const got: TextMessage[] = [];
+    const receipts: TextReceipt[] = [];
+    device.messages.setHandler((message) => {
+      got.push(message);
+    });
+    device.messages.on('receipt', (receipt) => receipts.push(receipt));
+    await device.register();
+
+    const body = '<imdn xmlns="urn:ietf:params:xml:ns:imdn">not a report</imdn>';
+    registrar.sendText({ from: BOB, callId: 'c1', contentType: 'text/plain;charset=utf-8', body });
+    await vi.waitFor(() => expect(answersTo('c1')).toEqual([200]));
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ text: body, wantsReadReceipt: false });
+    expect(receipts).toEqual([]);
+  });
+
   it('has the sender the platform vouches for, whatever its envelope says', async () => {
     const { device, registrar, answersTo } = makeRig();
     const handler = vi.fn();
