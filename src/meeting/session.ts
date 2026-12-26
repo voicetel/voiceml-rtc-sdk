@@ -27,6 +27,7 @@ import {
   type MeetingConnectOptions,
   type MeetingErrorCode,
   type MeetingFeatureCapability,
+  type MeetingIceServer,
   type MeetingHand,
   type MeetingLayer,
   type MeetingLocalPatch,
@@ -90,6 +91,15 @@ function captureCapabilities(capabilities: MeetingSessionCapabilities): {
 
 function freezeEncoding(encoding: MeetingPolicy['screen']): MeetingPolicy['screen'] {
   return Object.freeze({ ...encoding });
+}
+
+function cloneIceServers(servers: readonly MeetingIceServer[]): readonly MeetingIceServer[] {
+  return Object.freeze(servers.map((server) => {
+    const copy: MeetingIceServer = { urls: Array.isArray(server.urls) ? [...server.urls] : server.urls };
+    if (server.username !== undefined) copy.username = server.username;
+    if (server.credential !== undefined) copy.credential = server.credential;
+    return Object.freeze(copy);
+  }));
 }
 
 function clonePolicy(policy: MeetingPolicy): MeetingPolicy {
@@ -187,6 +197,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private stateValue: MeetingState = MeetingState.Idle;
   private participantId = '';
   private policyValue: MeetingPolicy;
+  private iceServersValue: readonly MeetingIceServer[] = [];
   private eventsUrl = '';
   private heartbeatSeconds = 0;
   private lastSeq = -1;
@@ -378,6 +389,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private applySessionResponse(response: MeetingSessionResponse, initial: boolean): void {
     this.participantId = response.participantId;
     this.policyValue = clonePolicy(response.policy);
+    this.iceServersValue = cloneIceServers(response.iceServers);
     this.heartbeatSeconds = response.heartbeatSeconds;
     this.eventsUrl = resolveMeetingEventsUrl(this.options.url, response.eventsUrl);
     this.model = new MeetingModel(response.participantId, response.role);
@@ -391,6 +403,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
           state: (request) => this.signaling.state(request),
         },
         policy: this.policyValue,
+        iceServers: this.iceServersValue,
         audio: this.options.audio,
         video: this.options.video,
         participantId: response.participantId,
@@ -409,6 +422,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
           state: (request) => this.signaling.state(request),
         },
         policy: this.policyValue,
+        iceServers: this.iceServersValue,
         participantId: response.participantId,
         isClosed: () => this.stateValue === MeetingState.Closed,
         getLocal: () => this.model.localView(),
