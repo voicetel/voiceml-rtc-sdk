@@ -165,6 +165,11 @@ It asks npm, and names every pin that is not published or that differs from
 the others. CI runs it too. The README inside the npm package therefore names
 the release before it.
 
+## 5. Record the evidence
+
+Record the tag and its commit SHA, the Publish run ID and its summary, and
+the npm and GitHub Packages versions. Only then is the release complete.
+
 ## Publishing by hand
 
 The workflow is the way to publish: a publish from a workstation carries no
@@ -181,8 +186,3 @@ npm publish --access public
 the local gate (`release:local`): lint, typecheck, unit tests, the script
 tests, the build, and the
 export checks. A publish of a commit that fails either gate is refused.
-
-## 5. Record the evidence
-
-Record the tag and its commit SHA, the Publish run ID and its summary, and
-the npm and GitHub Packages versions. Only then is the release complete.

@@ -144,4 +144,4 @@ A WKWebView host that wants camera access must also allow media capture in its o
 | `getVideoTracks(call)` | method | The local call stream's camera video tracks |
 | `getScreenShareTracks(call)` | method | Empty while screen sharing is unsupported |
 | `handoff(call)` | method | Meeting handoff; reports unsupported |
-| `deviceChange` | event | The camera list changed, with a selected camera that was taken out |
+| `deviceChange` | event | The camera list changed; the argument carries any selected camera that was taken out |

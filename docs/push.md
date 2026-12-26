@@ -1,10 +1,13 @@
 # Push wake and incoming calls
 
-Pass a native push adapter as `sip.push` when constructing `Device`. If
-the adapter has no `onNotification` subscription, forward the native
-payload to `device.handlePushNotification(payload)`. It returns the
-normalized notification, or `null` when unsupported or unrecognized.
-Use one delivery path per notification.
+Pass a native push adapter as `sip.push` when constructing `Device`. An adapter
+implements `getRegistration()` (current `PushRegistration` or `null`) and may
+implement `onTokenChange(listener)` and `onNotification(listener)`; see the
+[push types](api-reference.md#push-wake-types). If the adapter has no
+`onNotification` subscription, forward the native payload to
+`device.handlePushNotification(payload)`. It returns the normalized
+notification, or `null` when unsupported or unrecognized. Use one delivery path
+per notification.
 
 ## Client Call Notification bridge tokens
 
