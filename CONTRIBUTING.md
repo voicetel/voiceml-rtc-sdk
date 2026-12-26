@@ -63,7 +63,7 @@ npm run check:exports
 
 ## Tests
 
-Unit and transport tests never use the network. Use the fake registrar, in-memory WebSocket and fake media handlers in `tests/helpers/`. The live checks against a deployed platform, the telephone network or devices are separate workflows that maintainers run; a pull request does not need them.
+Unit and transport tests never use the network. Use the fake registrar, in-memory WebSocket and fake media handlers in `tests/helpers/`. The live checks against a deployed platform, the telephone network or devices are opt-in and never run in CI; [docs/live-testing.md](docs/live-testing.md) covers the live suite, and Safari/device checks are manual. A pull request does not need them.
 
 - Coverage stays at or above **90% lines and 85% branches** (`npm run test:coverage`).
 - All tests pass. Do not merge flaky tests or use `skip` to hide a failure.

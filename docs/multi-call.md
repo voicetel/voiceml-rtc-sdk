@@ -8,7 +8,7 @@ The SDK controls browser calls and media only. Parking, pickup, presence, permis
 
 ## Capabilities
 
-`device.capabilities` is a frozen map from control name to `{ supported, reason? }`. A control that is not supported names the reason in `reason`.
+`device.capabilities` is a frozen map from control name to `{ supported, reason? }`. A control that is not supported names the reason in `reason`. Camera video is a transport capability rather than a device control: `TransportCapabilities.video` enables `device.meeting.startVideo()`; see [meeting-media.md](meeting-media.md).
 
 | Capability | Built-in SIP transport | What it covers |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ The SDK controls browser calls and media only. Parking, pickup, presence, permis
 | `deviceHandoff` | supported | `device.handoffCall()` to another `Device` with the call's reconnect token |
 | `mediaHandoff` | supported | `device.handoffMedia()`: move the device's audio from one call to another |
 
-A custom `Transport` declares what it can carry in its optional `capabilities` (`hold`, `multiCall`, `mediaHandoff`, `deviceHandoff`). A transport that declares nothing keeps the existing single-call behaviour and reports the new controls unsupported. `SipTransport` declares all four supported, and `completeTransfer` and `threeWay` are unsupported on every transport.
+A custom `Transport` declares what it can carry in its optional `capabilities` (`video`, `hold`, `multiCall`, `mediaHandoff`, `deviceHandoff`). `hold` is supported by default unless `capabilities.hold === false`. `multiCall`, `mediaHandoff`, `deviceHandoff` and `video` require an explicit `true`; when capabilities are omitted, the existing single-call behaviour remains and multi-call/consult/swap/cancelConsult/mediaHandoff/deviceHandoff report unsupported. `SipTransport` declares all five supported, and `completeTransfer` and `threeWay` are unsupported on every transport.
 
 ## Results
 

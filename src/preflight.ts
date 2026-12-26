@@ -93,7 +93,7 @@ function makeFakeMic(): FakeMic {
  * test gives a fake.
  */
 export interface PreflightTestOptions {
-  /** The preferred audio codecs, most wanted first. The default is Opus first, as the SDK's is. */
+  /** The preferred audio codecs, most wanted first. The default is PCMU first, then Opus, as the SDK's is. */
   codecPreferences?: readonly string[];
   /**
    * The edge names have no VoiceML meaning - the platform's DNS answers
@@ -109,7 +109,7 @@ export interface PreflightTestOptions {
   fakeMicInput?: boolean;
   /** The ICE servers the call may use. Nothing is added: there is no default relay. */
   iceServers?: RTCIceServer[];
-  /** How loudly the test logs: one of the SDK's levels. Default 'warn'. */
+  /** How loudly the test logs: one of the SDK's levels. Defaults to the Device default, 'error'. */
   logLevel?: LogLevel;
   /**
    * How long the test waits for its registration to take, in milliseconds.

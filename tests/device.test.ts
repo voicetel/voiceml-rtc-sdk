@@ -1502,6 +1502,9 @@ describe('the statics', () => {
     expect(Device.EventName).toEqual({
       Error: 'error',
       Incoming: 'incoming',
+      IncomingPush: 'incomingPush',
+      CallEndedPush: 'callEndedPush',
+      WakeTimeout: 'wakeTimeout',
       Destroyed: 'destroyed',
       Unregistered: 'unregistered',
       Registering: 'registering',
