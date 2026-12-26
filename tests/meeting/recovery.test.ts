@@ -1,0 +1,481 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+// @ts-expect-error: ws has no bundled type declarations in this package.
+import WebSocket from 'ws';
+import {
+  createRecovery,
+  RECOVERY_BASE_DELAY_MS,
+  RECOVERY_MAX_DELAY_MS,
+  type MeetingRecovery,
+  type MeetingRecoveryContext,
+} from '../../src/meeting/recovery.js';
+import type { MeetingPublisher } from '../../src/meeting/publish.js';
+import { Meeting, type MeetingSession } from '../../src/meeting/session.js';
+import type { MeetingSubscriber } from '../../src/meeting/subscribe.js';
+import {
+  MeetingError,
+  MeetingState,
+  type MeetingErrorCode,
+  type MeetingLocalSnapshot,
+  type MeetingParticipantsView,
+  type MeetingPolicy,
+  type MeetingState as MeetingStateValue,
+} from '../../src/meeting/types.js';
+import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
+import { FakeMediaDevices, FakeMediaStream, FakeMediaTrack, FakeRTCPeerConnection } from '../helpers/fake-meeting-media.js';
+
+const wsCtor = WebSocket as unknown as typeof globalThis.WebSocket;
+
+function policy(): MeetingPolicy {
+  return {
+    camera: {
+      high: { rid: 'h', width: 640, height: 360, frameRate: 24, maxBitrate: 400_000 },
+      low: { rid: 'l', width: 320, height: 180, frameRate: 15, maxBitrate: 120_000 },
+    },
+    screen: { rid: 'h', width: 1280, height: 720, frameRate: 5, maxBitrate: 500_000 },
+    microphone: { codec: 'opus', maxBitrate: 32_000, dtx: true },
+    maxHighLayers: { camera: 1, screen: 1 },
+    budgetMode: 'normal',
+  };
+}
+
+function view(): MeetingParticipantsView {
+  return {
+    byId: {}, byTrack: {}, bySource: {}, activeSpeakerId: null,
+    recording: false, budgetMode: 'normal', locked: false, chatDisabled: false,
+  };
+}
+
+function local(overrides: Partial<MeetingLocalSnapshot> = {}): MeetingLocalSnapshot {
+  return {
+    participantId: 'p1', role: 'member', displayName: 'Alice',
+    micMuted: false, cameraOff: false, hand: false, sharingScreen: true,
+    ...overrides,
+  };
+}
+
+interface Tools {
+  recovery: MeetingRecovery;
+  context: MeetingRecoveryContext;
+  reconnect: ReturnType<typeof vi.fn>;
+  end: ReturnType<typeof vi.fn>;
+  reset: ReturnType<typeof vi.fn>;
+  restore: ReturnType<typeof vi.fn>;
+  setMicrophoneEnabled: ReturnType<typeof vi.fn>;
+  stopVideo: ReturnType<typeof vi.fn>;
+  stopScreenShare: ReturnType<typeof vi.fn>;
+  setLocal(local: MeetingLocalSnapshot): void;
+}
+
+function makeTools(options: { local?: MeetingLocalSnapshot } = {}): Tools {
+  let currentLocal = options.local ?? local();
+  const reconnect = vi.fn(async () => undefined);
+  const end = vi.fn();
+  const reset = vi.fn();
+  const restore = vi.fn(async () => ({ status: 'ok' as const }));
+  const setMicrophoneEnabled = vi.fn(async () => ({ status: 'ok' as const }));
+  const stopVideo = vi.fn(async () => ({ status: 'ok' as const }));
+  const stopScreenShare = vi.fn(async () => ({ status: 'ok' as const }));
+  const publisher = {
+    setMicrophoneEnabled,
+    startVideo: vi.fn(async () => ({ status: 'ok' as const })),
+    stopVideo,
+    startScreenShare: vi.fn(async () => ({ status: 'ok' as const })),
+    stopScreenShare,
+    selectCamera: vi.fn(async () => ({ status: 'ok' as const })),
+    selectMicrophone: vi.fn(async () => ({ status: 'ok' as const })),
+    getLocalAudioTrack: vi.fn(() => undefined),
+    restore,
+    onPolicy: vi.fn(),
+    onMode: vi.fn(),
+    onMuted: vi.fn(),
+    onTerminal: vi.fn(),
+    destroy: vi.fn(),
+  } as unknown as MeetingPublisher;
+  const subscriber = {
+    setLayer: vi.fn(async () => ({ status: 'ok' as const })),
+    setOutputDevice: vi.fn(async () => ({ status: 'ok' as const })),
+    reset,
+    onLocalAudioTrack: vi.fn(),
+    onPolicy: vi.fn(),
+    onMode: vi.fn(),
+    onTrackPublished: vi.fn(),
+    onTrackUnpublished: vi.fn(),
+    onSnapshot: vi.fn(),
+    onTerminal: vi.fn(),
+    destroy: vi.fn(),
+    getReceivedTracks: vi.fn(() => []),
+    getReceivedTrack: vi.fn(() => undefined),
+  } as unknown as MeetingSubscriber;
+  const context: MeetingRecoveryContext = {
+    reconnect,
+    end,
+    publisher,
+    subscriber,
+    getState: () => MeetingState.Connected,
+    getLocal: () => currentLocal,
+    getPolicy: () => policy(),
+    getView: () => view(),
+  };
+  const recovery = createRecovery(context);
+  return {
+    recovery, context, reconnect, end, reset, restore, setMicrophoneEnabled, stopVideo, stopScreenShare,
+    setLocal: (next) => { currentLocal = next; },
+  };
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 12; index++) {
+    await Promise.resolve();
+  }
+}
+
+const servers: FakeMeetingServer[] = [];
+const sessions: MeetingSession[] = [];
+
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for recovery condition');
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+}
+
+function mediaTrack(): FakeMediaTrack {
+  const track = new FakeMediaTrack('audio', 'mic');
+  return track;
+}
+
+afterEach(async () => {
+  for (const session of sessions.splice(0)) {
+    try { session.destroy(); } catch { /* already closed */ }
+  }
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  FakeRTCPeerConnection.reset();
+  for (const server of servers.splice(0)) {
+    await server.stop();
+  }
+});
+
+describe('recovery controller', () => {
+  it('resets, reconnects, restores and applies forced local state in order', async () => {
+    const tools = makeTools({ local: local({ micMuted: true, cameraOff: true, sharingScreen: false }) });
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(tools.reset).toHaveBeenCalledTimes(1);
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.restore).toHaveBeenCalledTimes(1);
+    expect(tools.setMicrophoneEnabled).toHaveBeenCalledWith(false);
+    expect(tools.stopVideo).toHaveBeenCalledTimes(1);
+    expect(tools.stopScreenShare).toHaveBeenCalledTimes(1);
+    expect(tools.end).not.toHaveBeenCalled();
+    expect(tools.reset.mock.invocationCallOrder[0]).toBeLessThan(tools.reconnect.mock.invocationCallOrder[0]!);
+    expect(tools.reconnect.mock.invocationCallOrder[0]).toBeLessThan(tools.restore.mock.invocationCallOrder[0]!);
+
+    const relaxed = makeTools({ local: local({ micMuted: false, cameraOff: false, sharingScreen: true }) });
+    relaxed.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(relaxed.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(relaxed.stopVideo).not.toHaveBeenCalled();
+    expect(relaxed.stopScreenShare).not.toHaveBeenCalled();
+    tools.recovery.onConnected();
+    tools.recovery.destroy();
+  });
+
+  it('retries retryable failures with exponential backoff and caps the delay', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.reconnect.mockRejectedValue(new MeetingError('unavailable', 'down'));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.restore).not.toHaveBeenCalled();
+    expect(tools.end).not.toHaveBeenCalled();
+
+    let delay = RECOVERY_BASE_DELAY_MS;
+    for (let attempt = 2; attempt <= 6; attempt++) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      await flush();
+      expect(tools.reconnect).toHaveBeenCalledTimes(attempt - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(tools.reconnect).toHaveBeenCalledTimes(attempt);
+      delay = Math.min(RECOVERY_MAX_DELAY_MS, delay * 2);
+    }
+    expect(delay).toBe(RECOVERY_MAX_DELAY_MS);
+    // The next retry is capped at the maximum delay, then succeeds and resets the counter.
+    tools.reconnect.mockResolvedValue(undefined);
+    await vi.advanceTimersByTimeAsync(RECOVERY_MAX_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(7);
+    expect(tools.restore).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A later failure starts again from the base delay.
+    tools.reconnect.mockRejectedValueOnce(new MeetingError('unavailable', 'down again'));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost again' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(8);
+    await vi.advanceTimersByTimeAsync(RECOVERY_BASE_DELAY_MS - 1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(8);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(9);
+    tools.recovery.destroy();
+    await vi.advanceTimersByTimeAsync(RECOVERY_MAX_DELAY_MS * 4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a failed media restore or non-MeetingError as retryable and keeps trying', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.restore.mockResolvedValueOnce({ status: 'failed', reason: 'publish failed', originalError: new Error('x') });
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.restore).toHaveBeenCalledTimes(1);
+    expect(tools.end).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RECOVERY_BASE_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    expect(tools.restore).toHaveBeenCalledTimes(2);
+    expect(tools.end).not.toHaveBeenCalled();
+
+    tools.reconnect.mockRejectedValueOnce(new Error('socket conflict'));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost second time' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(1);
+    tools.recovery.destroy();
+  });
+
+  it('treats removed, ended, unauthorized, full/locked/blocked and refused answers as terminal', async () => {
+    vi.useFakeTimers();
+    const codes: MeetingErrorCode[] = [
+      'removed', 'ended', 'unauthorized', 'room_full', 'locked', 'budget_blocked', 'not_allowed',
+    ];
+    for (const code of codes) {
+      const tools = makeTools();
+      tools.reconnect.mockRejectedValue(new MeetingError(code, `reason-${code}`, 403));
+      tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+      await flush();
+      expect(tools.end, code).toHaveBeenCalledTimes(1);
+      const error = tools.end.mock.calls[0]?.[0] as MeetingError;
+      expect(error.code, code).toBe(code);
+      expect(error.message, code).toBe(`reason-${code}`);
+      expect(tools.restore, code).not.toHaveBeenCalled();
+      expect(tools.reconnect, code).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount(), code).toBe(0);
+      tools.recovery.onDisconnected({ code: 4000, reason: 'again' });
+      await flush();
+      expect(tools.reconnect, code).toHaveBeenCalledTimes(1);
+      tools.recovery.destroy();
+    }
+  });
+
+  it('keeps retrying rate limits, conflicts and audio-only budget responses', async () => {
+    for (const code of ['rate_limited', 'conflict', 'budget_audio_only', 'unavailable'] as const) {
+      vi.useFakeTimers();
+      const tools = makeTools();
+      tools.reconnect.mockRejectedValueOnce(new MeetingError(code, 'retry'));
+      tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+      await flush();
+      expect(tools.end, code).not.toHaveBeenCalled();
+      expect(vi.getTimerCount(), code).toBe(1);
+      tools.recovery.destroy();
+      await flush();
+    }
+  });
+
+  it('cancels a scheduled retry on destroy and ignores a reconnect that finishes after destroy', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.reconnect.mockRejectedValueOnce(new MeetingError('unavailable', 'down'));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(vi.getTimerCount()).toBe(1);
+    tools.recovery.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RECOVERY_MAX_DELAY_MS * 2);
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.end).not.toHaveBeenCalled();
+
+    let resolveReconnect!: () => void;
+    const pending = makeTools();
+    pending.reconnect.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveReconnect = resolve; }));
+    pending.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(pending.reconnect).toHaveBeenCalledTimes(1);
+    pending.recovery.destroy();
+    resolveReconnect();
+    await flush();
+    expect(pending.restore).not.toHaveBeenCalled();
+    expect(pending.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(pending.end).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('queues a disconnect that arrives while an attempt is in flight', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    let resolveFirst!: () => void;
+    tools.reconnect.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'first' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    tools.recovery.onDisconnected({ code: 4000, reason: 'second' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    resolveFirst();
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    expect(tools.restore).toHaveBeenCalled();
+    tools.recovery.destroy();
+  });
+
+  it('reports an error thrown by the terminal callback instead of leaving an unhandled rejection', async () => {
+    const tools = makeTools();
+    tools.reconnect.mockRejectedValue(new MeetingError('unauthorized', 'no'));
+    const reported: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => { reported.push(error); });
+    tools.end.mockImplementation(() => { throw new Error('listener failed'); });
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(reported).toHaveLength(1);
+    expect((reported[0] as Error).message).toBe('listener failed');
+  });
+});
+
+describe('session recovery and terminal cleanup', () => {
+  async function startServer(): Promise<FakeMeetingServer> {
+    const server = new FakeMeetingServer();
+    await server.start();
+    servers.push(server);
+    return server;
+  }
+
+  async function openAudioSession(server: FakeMeetingServer): Promise<{ session: MeetingSession; track: FakeMediaTrack; media: FakeMediaDevices }> {
+    const media = new FakeMediaDevices();
+    const track = mediaTrack();
+    media.queueAudio(new FakeMediaStream([track]));
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const instancesBefore = FakeRTCPeerConnection.instances.length;
+    const publishesBefore = server.requestsFor('publish').length;
+    const session = await Meeting.connect({
+      url: server.url,
+      token: server.token,
+      audio: true,
+      webSocket: wsCtor,
+    });
+    sessions.push(session);
+    await server.waitForHello();
+    await waitFor(() => server.requestsFor('publish').length === publishesBefore + 1 &&
+      FakeRTCPeerConnection.instances.length === instancesBefore + 1);
+    return { session, track, media };
+  }
+
+  it('reconnects the event socket with a fresh snapshot and restores publications once', async () => {
+    const server = await startServer();
+    const { session, track } = await openAudioSession(server);
+    const errors: MeetingError[] = [];
+    const states: MeetingStateValue[] = [];
+    session.on('error', (error) => errors.push(error));
+    session.on('state', (state) => states.push(state));
+    const firstPc = FakeRTCPeerConnection.instances[0]!;
+    const initialEntries = server.snapshot.participants.length;
+    server.snapshot = {
+      ...server.snapshot,
+      participants: [
+        ...server.snapshot.participants,
+        {
+          id: 'p2', displayName: 'Bob', role: 'member',
+          state: { micMuted: false, cameraOff: false, hand: false, speaking: false },
+        },
+      ],
+    };
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => server.hellos.length === 2 && server.requestsFor('session').length === 2 &&
+      server.requestsFor('publish').length === 2 && session.state === MeetingState.Connected);
+    expect(session.state).toBe(MeetingState.Connected);
+    expect(states).toContain(MeetingState.Reconnecting);
+    expect(states.at(-1)).toBe(MeetingState.Connected);
+    expect(errors[0]?.code).toBe('unavailable');
+    expect(errors[0]?.message).toBe('network lost');
+    expect(session.participants.byId.p2?.displayName).toBe('Bob');
+    expect(server.snapshot.participants).toHaveLength(initialEntries + 1);
+    expect(firstPc.closeCalls).toBe(1);
+    expect(FakeRTCPeerConnection.instances).toHaveLength(2);
+    expect(FakeRTCPeerConnection.instances[1]!.closeCalls).toBe(0);
+    expect(track.stopCount).toBe(0);
+    expect(server.requestsFor('publish')).toHaveLength(2);
+    expect(server.lastRequest('publish')?.body).toMatchObject({ tracks: [{ source: 'mic' }] });
+    session.destroy();
+  });
+
+  it('stops capture and closes connections when removed or ended arrives', async () => {
+    for (const type of ['removed', 'ended'] as const) {
+      const server = await startServer();
+      const { session, track } = await openAudioSession(server);
+      const seen: Array<string | undefined> = [];
+      session.on('error', () => undefined);
+      if (type === 'removed') session.on('removed', (reason) => seen.push(reason));
+      else session.on('ended', (reason) => seen.push(reason));
+      const pc = FakeRTCPeerConnection.instances[0]!;
+      const states: MeetingStateValue[] = [];
+      session.on('state', (state) => states.push(state));
+      server.sendEvent(type, { reason: `${type} by host` });
+      await waitFor(() => session.state === MeetingState.Closed);
+      expect(seen).toEqual([`${type} by host`]);
+      expect(states.at(-1)).toBe(MeetingState.Closed);
+      expect(track.stopCount).toBe(1);
+      expect(pc.closeCalls).toBe(1);
+      expect(server.hellos).toHaveLength(1);
+    }
+  });
+
+  it('ends cleanly and exposes the reason when reconnect is unauthorized or blocked', async () => {
+    for (const [status, code, message] of [
+      [401, 'unauthorized', 'token expired'],
+      [403, 'budget_blocked', 'no funds'],
+      [404, 'ended', 'meeting ended'],
+      [409, 'removed', 'removed from room'],
+    ] as const) {
+      const server = await startServer();
+      const { session, track } = await openAudioSession(server);
+      const errors: MeetingError[] = [];
+      session.on('error', (error) => errors.push(error));
+      const pc = FakeRTCPeerConnection.instances[0]!;
+      server.failNext('session', status, code, message);
+      server.closeSockets(4000, 'network lost');
+      await waitFor(() => session.state === MeetingState.Closed);
+      expect(session.state, code).toBe(MeetingState.Closed);
+      expect(errors.at(-1)?.code, code).toBe(code);
+      expect(errors.at(-1)?.message, code).toBe(message);
+      expect(track.stopCount, code).toBe(1);
+      expect(pc.closeCalls, code).toBe(1);
+      expect(server.hellos).toHaveLength(1);
+      expect(server.requestsFor('session')).toHaveLength(2);
+    }
+  });
+
+  it('closes everything when destroyed during a reconnect backoff', async () => {
+    const server = await startServer();
+    const { session, track } = await openAudioSession(server);
+    session.on('error', () => undefined);
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    server.failNext('session', 503, 'unavailable', 'down');
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => server.requestsFor('session').length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    session.destroy();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(track.stopCount).toBe(1);
+    expect(pc.closeCalls).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(server.requestsFor('session')).toHaveLength(2);
+    expect(server.hellos).toHaveLength(1);
+  });
+});
