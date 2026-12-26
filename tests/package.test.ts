@@ -87,7 +87,10 @@ describe('the built package', () => {
 
     expect(esmKeys).toEqual(cjsKeys);
     expect(esmKeys).toEqual(
-      expect.arrayContaining(['Call', 'Device', 'Emitter', 'ErrorCode', 'SipTransport', 'VERSION', 'VoiceMLError']),
+      expect.arrayContaining([
+        'Call', 'Device', 'Emitter', 'ErrorCode', 'SipTransport', 'VERSION', 'VoiceMLError',
+        'Meeting', 'MeetingError', 'MeetingSession', 'MeetingState',
+      ]),
     );
   });
 
@@ -98,7 +101,12 @@ describe('the built package', () => {
     expect(declarations).toContain('Call');
     expect(declarations).toContain('VoiceMLError');
     expect(declarations).toContain('MeetingMedia');
+    expect(declarations).toContain('MeetingSession');
+    expect(declarations).toContain('MeetingError');
+    expect(declarations).toContain('MeetingState');
     expect(readFileSync(entry('types', 'device.d.ts'), 'utf8')).toContain('meeting: MeetingMedia');
+    expect(readFileSync(entry('types', 'meeting', 'session.d.ts'), 'utf8')).toContain('class MeetingSession');
+    expect(readFileSync(entry('types', 'meeting', 'types.d.ts'), 'utf8')).toContain('interface MeetingRecorder');
     for (const path of [
       entry('types', 'media', 'audio-helper.d.ts'),
       entry('cjs', 'media', 'audio-helper.d.cts'),
@@ -242,7 +250,10 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
       files: ['main.ts'],
     }));
     writeFileSync(join(project, 'main.ts'), `
-      import { Device, ErrorCode, type Call, type SipTransportOptions, type VoiceMLError } from '@voicetel.com/voiceml-rtc';
+      import {
+        Device, ErrorCode, Meeting, MeetingError, MeetingState,
+        type Call, type MeetingConnectOptions, type MeetingSession, type SipTransportOptions, type VoiceMLError,
+      } from '@voicetel.com/voiceml-rtc';
 
       const sip: SipTransportOptions = { domain: 'example.vml.voice.tel' };
       const device = new Device('token', { sip });
@@ -252,6 +263,16 @@ describe.skipIf(!built)('the packed package in a TypeScript project', () => {
       device.on('error', (error: VoiceMLError) => console.error(error.code === ErrorCode.AccessTokenExpired));
       // @ts-expect-error the declarations are found, and are not any
       device.on('notAnEvent', () => undefined);
+
+      const meetingOptions: MeetingConnectOptions = { url: 'https://dash.example', token: 'participant-token' };
+      const meetingConnection: Promise<MeetingSession> = Meeting.connect(meetingOptions);
+      const meetingState: MeetingState = MeetingState.Connected;
+      const meetingError = new MeetingError('unavailable', 'offline', 503);
+      void meetingConnection;
+      void meetingState;
+      void meetingError;
+      // @ts-expect-error a meeting error code is one of the stable contract codes
+      new MeetingError('not-a-code', 'bad');
     `);
 
     const errors = await promisify(execFile)(process.execPath, [tsc, '-p', project]).then(

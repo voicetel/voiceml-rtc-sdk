@@ -57,6 +57,12 @@ describe('the browser bundles', () => {
     const esm = await import(at('dist/esm/index.js'));
     expect(typeof api.Device).toBe('function');
     expect(typeof api.Call).toBe('function');
+    expect(typeof api.Meeting).toBe('function');
+    expect(typeof api.MeetingSession).toBe('function');
+    expect(typeof api.MeetingError).toBe('function');
+    expect(api.MeetingState).toMatchObject({
+      Idle: 'idle', Connecting: 'connecting', Connected: 'connected', Reconnecting: 'reconnecting', Closed: 'closed',
+    });
     expect(api.VERSION).toBe(manifest.version);
     expect((api.Device as { version: string }).version).toBe(manifest.version);
     expect(Object.keys(api).sort()).toEqual(Object.keys(esm).sort());
@@ -66,13 +72,15 @@ describe('the browser bundles', () => {
     const url = pathToFileURL(at(BUNDLES.esm)).href;
     const out = execFileSync(
       process.execPath,
-      ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); console.log(JSON.stringify({ keys: Object.keys(m).sort(), version: m.Device.version, call: typeof m.Call }));`],
+      ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); console.log(JSON.stringify({ keys: Object.keys(m).sort(), version: m.Device.version, call: typeof m.Call, meeting: typeof m.Meeting }));`],
       { cwd: root, encoding: 'utf8' },
     );
-    const { keys, version, call } = JSON.parse(out);
+    const { keys, version, call, meeting } = JSON.parse(out);
     expect(version).toBe(manifest.version);
     expect(call).toBe('function');
+    expect(meeting).toBe('function');
     expect(keys).toContain('Device');
+    expect(keys).toEqual(expect.arrayContaining(['Meeting', 'MeetingError', 'MeetingSession', 'MeetingState']));
     expect(keys).toEqual(Object.keys(loadIife()).sort());
   });
 

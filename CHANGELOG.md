@@ -2,6 +2,18 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-26
+
+### Added
+
+- **Standalone meeting rooms: `Meeting`, `MeetingSession`, `MeetingError` and `MeetingState`.** A new browser client on the vendor-neutral `voiceml-meeting/v1` contract, separate from `Device`, `Call` and `device.meeting`. `Meeting.connect({ url, token, audio, video })` opens the HTTP session and event WebSocket, keeps a frozen room model (`participants`, `local`, `policy`, `capabilities()`), and exposes ordered `state`, `participants`, `track`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended` and `error` events. Methods publish and remove microphone, simulcast camera and screen share (with optional screen audio), switch capture devices, choose video layers, raise hands, send chat and reactions, and leave or destroy the session. HTTP and signaling failures map to stable `MeetingError` codes with optional status and cause; the browser's global `fetch` is invoked with its global receiver. See [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
+
+- **Meeting media publishing, receiving and recovery.** The publisher captures within the server policy, sends microphone audio and simulcast high/low camera encodings, publishes screen video and screen audio at one layer, swaps cameras and microphones on active senders, mutes locally, stops tracks on failure/removal/leave/destroy, and applies forced mute and restricted budget modes (`audio_only`/`blocked`). The subscriber subscribes remote audio in every mode and video only in `normal` mode, selects high/low layers automatically for the active speaker and shared screen or through `setLayer()`, answers subscription offers, reports received bytes and seconds every 10 seconds, and reports local speaking transitions. Socket loss moves the session to `reconnecting`, opens a fresh session and event socket, restores active publications without duplicates, reapplies forced local state, retries with exponential backoff from 500 ms to 10 seconds, and ends on terminal answers.
+
+- **In-browser meeting recorder.** `session.createRecorder()` returns a `MeetingRecorder` that mixes the local microphone and every received audio track through Web Audio, draws the shared screen or active-speaker camera at 640x360, and encodes both with bounded-bitrate `MediaRecorder` parts delivered in order every 2 seconds as `data` Blob events. `start()` and `stop()` are idempotent, `stop()` delivers the final part and cleans up all nodes/tracks/canvas/timers, session close stops an active recorder, and a browser missing `MediaRecorder`, Web Audio, `MediaStream` or canvas gets an `unsupported` recorder with a reason.
+
+- **Meeting documentation and real-browser checks.** Added `docs/meetings.md` with a usage guide, signaling contract summary, API reference and known limits; updated README features, API overview, examples and documentation links. Added headless Chromium and Firefox checks using fake cameras/microphones against the fake meeting server, covering session open, capture publish/unpublish, device selection, state/chat/reactions, room events and leave; Safari and mobile browsers remain unverified. Package, declaration and browser-bundle export checks cover the meeting surface.
+
 ## [0.8.1] - 2026-12-26
 
 ### Added

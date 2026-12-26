@@ -213,6 +213,15 @@ describe('the signaling client operations', () => {
     vi.stubGlobal('fetch', undefined);
     expect(() => new MeetingSignaling({ url: 'https://example.com', token: 't' })).toThrow(InvalidStateError);
   });
+
+  it('calls the browser fetch with the global receiver', async () => {
+    const fakeFetch = function (this: unknown) {
+      return Promise.resolve(response(this === globalThis ? 200 : 500, '{}'));
+    };
+    vi.stubGlobal('fetch', fakeFetch);
+    const signaling = new MeetingSignaling({ url: 'https://example.com', token: 't' });
+    await expect(signaling.chat({ id: 'c', text: 'x' })).resolves.toBeUndefined();
+  });
 });
 
 describe('the event connection', () => {

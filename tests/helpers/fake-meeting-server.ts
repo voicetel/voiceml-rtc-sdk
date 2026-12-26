@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 // @ts-expect-error: ws has no bundled type declarations in this package.
 import { WebSocketServer } from 'ws';
-import type { MeetingErrorCode, MeetingPolicy, MeetingRole, MeetingSnapshot } from '../../src/meeting/types.js';
+import type { MeetingErrorCode, MeetingIceServer, MeetingPolicy, MeetingRole, MeetingSnapshot } from '../../src/meeting/types.js';
 
 interface WsSocket {
   readyState: number;
@@ -50,9 +50,63 @@ export interface FakeMeetingServerOptions {
   participantId?: string;
   role?: MeetingRole;
   policy?: MeetingPolicy;
+  iceServers?: MeetingIceServer[];
   snapshot?: MeetingSnapshot;
   heartbeatSeconds?: number;
   eventsUrl?: string;
+}
+
+
+/** A minimal SDP answer for a browser offer: enough for setRemoteDescription. */
+function answerSdp(offer: string): string {
+  const sections: Array<{ media: string; attributes: string[] }> = [];
+  const sessionAttributes: string[] = [];
+  let current: { media: string; attributes: string[] } | undefined;
+  for (const line of offer.split(/\r?\n/)) {
+    if (line.startsWith('m=')) {
+      current = { media: line, attributes: [] };
+      sections.push(current);
+    } else if (current !== undefined) {
+      current.attributes.push(line);
+    } else if (line.startsWith('a=')) {
+      sessionAttributes.push(line);
+    }
+  }
+  const mids = sections.map((section) =>
+    section.attributes.find((line) => line.startsWith('a=mid:'))?.slice('a=mid:'.length) ?? '');
+  const answer = [
+    'v=0',
+    'o=- 1 1 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    `a=group:BUNDLE ${mids.join(' ')}`,
+    ...(sessionAttributes.includes('a=extmap-allow-mixed') ? ['a=extmap-allow-mixed'] : []),
+    'a=msid-semantic: WMS *',
+  ];
+  for (const section of sections) {
+    const attributes = section.attributes;
+    const pick = (prefix: string): string | undefined =>
+      (attributes.find((line) => line.startsWith(prefix)) ?? sessionAttributes.find((line) => line.startsWith(prefix)))?.slice(prefix.length);
+    const direction = attributes.some((line) => line === 'a=sendonly')
+      ? 'a=recvonly'
+      : attributes.some((line) => line === 'a=recvonly')
+        ? 'a=sendonly'
+        : attributes.some((line) => line === 'a=inactive')
+          ? 'a=inactive'
+          : 'a=sendrecv';
+    answer.push(section.media, 'c=IN IP4 0.0.0.0');
+    if (attributes.some((line) => line.startsWith('a=rtcp:'))) answer.push('a=rtcp:9 IN IP4 0.0.0.0');
+    answer.push(`a=ice-ufrag:${pick('a=ice-ufrag:') ?? 'fakeufrag'}`);
+    answer.push(`a=ice-pwd:${pick('a=ice-pwd:') ?? 'fakeicepassword1234567890'}`);
+    if (pick('a=fingerprint:') !== undefined) answer.push(`a=fingerprint:${pick('a=fingerprint:')!}`);
+    answer.push('a=setup:active');
+    answer.push(`a=mid:${pick('a=mid:') ?? ''}`);
+    answer.push(direction);
+    for (const line of attributes) {
+      if (/^a=(rtpmap:|fmtp:|rtcp-fb:|rtcp-mux|rtcp-rsize|extmap:)/.test(line)) answer.push(line);
+    }
+  }
+  return `${answer.join('\r\n')}\r\n`;
 }
 
 const DEFAULT_POLICY: MeetingPolicy = {
@@ -77,6 +131,7 @@ export class FakeMeetingServer {
   participantId: string;
   role: MeetingRole;
   policy: MeetingPolicy;
+  iceServers: MeetingIceServer[];
   snapshot: MeetingSnapshot;
   heartbeatSeconds: number;
   eventsUrl: string;
@@ -103,6 +158,7 @@ export class FakeMeetingServer {
     this.participantId = options.participantId ?? 'p1';
     this.role = options.role ?? 'member';
     this.policy = options.policy ?? structuredClone(DEFAULT_POLICY);
+    this.iceServers = options.iceServers ?? [{ urls: 'stun:stun.example.invalid:3478' }];
     this.heartbeatSeconds = options.heartbeatSeconds ?? 30;
     this.eventsUrl = options.eventsUrl ?? '/meet/v1/events';
     this.snapshot = options.snapshot ?? {
@@ -297,7 +353,9 @@ export class FakeMeetingServer {
         this.respondJson(response, 200, this.publishResponse(input));
         return;
       case '/meet/v1/unpublish':
-        this.respondJson(response, 200, { sdp: 'unpublish-answer' });
+        this.respondJson(response, 200, {
+          sdp: typeof input.sdp === 'string' && input.sdp.startsWith('v=0') ? answerSdp(input.sdp) : 'unpublish-answer',
+        });
         return;
       case '/meet/v1/subscribe':
         this.respondJson(response, 200, this.subscribeResponse(input));
@@ -323,7 +381,7 @@ export class FakeMeetingServer {
     return {
       participantId: this.participantId,
       role: this.role,
-      iceServers: [{ urls: 'stun:stun.example.invalid:3478' }],
+      iceServers: this.iceServers,
       policy: this.policy,
       snapshot: this.snapshot,
       eventsUrl: this.eventsUrl,
@@ -333,8 +391,9 @@ export class FakeMeetingServer {
 
   private publishResponse(input: Record<string, unknown>): Record<string, unknown> {
     const tracks = Array.isArray(input.tracks) ? input.tracks as Array<{ mid?: unknown }> : [];
+    const offer = typeof input.sdp === 'string' ? input.sdp : '';
     return {
-      sdp: 'published-answer',
+      sdp: offer.startsWith('v=0\r\n') || offer.startsWith('v=0\n') ? answerSdp(offer) : 'published-answer',
       tracks: tracks.map((track) => {
         this.trackCounter += 1;
         return { mid: typeof track.mid === 'string' ? track.mid : '', trackId: `trk-${this.trackCounter}` };

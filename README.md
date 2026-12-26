@@ -1,6 +1,6 @@
 # 📞 [VoiceML RTC SDK](https://github.com/voicetel/voiceml-rtc-sdk)
 
-The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a Twilio Voice SDK–compatible `Device` and `Call` API.
+The official TypeScript / JavaScript WebRTC client SDK for the [VoiceML](https://voiceml.com) platform — SIP over secure WebSocket (WSS) and WebRTC voice calling for web pages, Electron apps, and Capacitor apps, with a Twilio Voice SDK–compatible `Device` and `Call` API, plus a standalone `Meeting` client for multi-party meeting rooms.
 
 ![Version](https://img.shields.io/badge/version-0.8.1-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)
@@ -49,6 +49,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 ### 🎧 Audio, Preflight and Push
 - **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/headsets.md).
 - **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md).
+- **`Meeting` and `MeetingSession`** — standalone multi-party meeting rooms on the vendor-neutral `voiceml-meeting/v1` interface. `Meeting.connect()` opens a session with ordered room events, immutable participant and track snapshots, microphone, simulcast camera and screen-share publishing, automatic or manual layer selection, reconnect and recovery, chat, reactions and hands. `session.createRecorder()` records the meeting in the browser with Web Audio and `MediaRecorder`, delivering encoded parts for the application to upload. See [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
 - **`device.messages`** — text messages at the device's own address: SMS that reach its extension, and messages between extensions, with delivered and read receipts. A text counts as taken only once your handler has finished with it. See [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md).
@@ -238,6 +239,7 @@ Runnable examples and focused guides are in [`examples/`](https://github.com/voi
 | [`browser-quickstart`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/browser-quickstart) | Register, call, answer or reject, mute, DTMF, hang up, and safe token renewal from a plain HTML page |
 | [Camera video and in-call messaging](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/examples/media-and-messaging.md) | Local and remote camera video, plus JSON application messages within a call |
 | [Text messages and receipts](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md) | Receive and send SMS or extension texts with `device.messages`, including delivered and read receipts |
+| [Meetings](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md) | Join a meeting room with `Meeting.connect()`, publish capture, handle room events and record in the browser |
 | [`twilio-migration`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/twilio-migration) | The same call flow on `@twilio/voice-sdk` and on this SDK, side by side |
 | [`cloudflare-turn`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
 | [`cdn-script-tag`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
@@ -299,6 +301,31 @@ For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and
 | `setLocalStream(stream)` | method | Replaces the sent audio stream once the call's media is up |
 | `Call.State`, `Call.CallDirection`, `Call.Codec`, `Call.MediaFailure`, `Call.IceGatheringFailureReason`, `Call.FeedbackIssue`, `Call.FeedbackScore` | static | Status, direction, codec, media-failure and feedback constants |
 | `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
+
+### `Meeting` and `MeetingSession`
+
+`Meeting` is a standalone entry point separate from `Device` and `Call`. It
+connects to a meeting room with a participant token issued by the dashboard's
+join page, using the vendor-neutral `voiceml-meeting/v1` contract.
+
+| Member | Kind | Summary |
+| --- | --- | --- |
+| `Meeting.connect({ url, token, audio, video, fetch, webSocket })` | static method | Opens a `MeetingSession` and its event WebSocket. Invalid options or a failed open reject. `audio`/`video` start capture just after connecting |
+| `Meeting.State` / `MeetingState` | static / enum | `idle`, `connecting`, `connected`, `reconnecting`, `closed` |
+| `session.state`, `session.policy`, `session.local`, `session.participants`, `session.capabilities()` | accessor / method | Session state, frozen policy and local snapshot, frozen room view by participant, track and source, and browser feature capabilities |
+| `setMicrophoneEnabled()`, `startVideo()`, `stopVideo()`, `startScreenShare()`, `stopScreenShare()` | method | Capture and publish microphone, simulcast camera or screen (+ audio); return `MeetingActionResult` with `ok`, `unsupported`, `denied` or `failed` |
+| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose or swap capture devices; output-device selection currently reports `unsupported` because no audio element is attached |
+| `setLayer(trackId, layer)` | method | Request `high` or `low` for a subscribed video track within the server policy |
+| `setHand(raised)`, `sendChat(text, id?)`, `sendReaction(emoji)` | method | Raise or lower the local hand, send chat text, or send an emoji reaction |
+| `createRecorder()` | method | Returns a `MeetingRecorder` with `start()`, `stop()`, `state` and ordered `data` Blob parts, or an `unsupported` state with a reason |
+| `leave()`, `destroy()` | method | Leave through the service and close, or close locally at once |
+| `state`, `participants`, `track`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `error` | event | Typed session events |
+| `MeetingError` | class | Stable `code`, optional HTTP `status` and `cause` for meeting-service and signaling errors |
+
+The session reconnects after an event-socket loss with exponential backoff,
+restores active publications on a fresh session, and treats terminal answers
+as closed. Full capture, recovery, signaling-contract and browser-check
+details are in [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
 
 ### Multi-call controls
 
@@ -655,6 +682,7 @@ npm run demo
 - **Headsets and audio diagnostics:** [docs/headsets.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/headsets.md)
 - **Multi-call controls and media handoff:** [docs/multi-call.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/multi-call.md)
 - **Meeting media, camera selection and supported browsers:** [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md)
+- **Meetings: session, publishing, recording, signaling and browser checks:** [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md)
 - **Text messages and receipts:** [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md)
 - **SIP transport internals:** [docs/sip-transport.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/sip-transport.md)
 - **Browser bundle:** [docs/browser-bundle.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/browser-bundle.md)
