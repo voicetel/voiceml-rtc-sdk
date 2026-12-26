@@ -472,8 +472,9 @@ describe('media seams, leaving and failure paths', () => {
     session.on('state', (state) => states.push(state));
     session.on('error', (error) => errors.push(error));
 
+    server.failNext('session', 503, 'unavailable', 'down');
     server.closeSockets(4000, 'network lost');
-    await waitFor(() => session.state === MeetingState.Reconnecting);
+    await waitFor(() => session.state === MeetingState.Reconnecting && server.requestsFor('session').length === 2);
     expect(states).toEqual([MeetingState.Reconnecting]);
     expect(errors[0]).toBeInstanceOf(MeetingError);
     expect(errors[0].message).toBe('network lost');
