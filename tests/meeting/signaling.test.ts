@@ -345,3 +345,43 @@ describe('the event connection', () => {
     expect(MeetingState.Closed).toBe('closed');
   });
 });
+
+describe('MeetingEventConnection closed before it opened (#436)', () => {
+  it('rejects open() instead of hanging when only a close event follows', async () => {
+    // A socket that never opens and reports only 'close' when closed: the
+    // path that used to leave open() pending forever.
+    class NeverOpens extends EventTarget {
+      readyState = 0;
+      constructor(readonly url: string) {
+        super();
+      }
+      send(): void {}
+      close(code?: number): void {
+        this.readyState = 3;
+        const event = new Event('close') as Event & { code: number; reason: string };
+        event.code = code ?? 1005;
+        event.reason = '';
+        queueMicrotask(() => this.dispatchEvent(event));
+      }
+    }
+    const connection = new MeetingEventConnection({
+      url: 'wss://meet.invalid/meet/v1/events',
+      token: 'tok',
+      heartbeatSeconds: 0,
+      webSocket: NeverOpens as unknown as typeof globalThis.WebSocket,
+      onEvent: () => undefined,
+      onProtocolError: () => undefined,
+      onClose: () => {
+        throw new Error('onClose must not be reported for a connection that never opened');
+      },
+    });
+    const opened = connection.open();
+    connection.close();
+    const outcome = await Promise.race([
+      opened.then(() => 'resolved', (error: unknown) => error),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 300)),
+    ]);
+    expect(outcome).toBeInstanceOf(MeetingError);
+    expect(outcome).toMatchObject({ code: 'unavailable', message: 'The meeting event connection was closed before it opened.' });
+  });
+});

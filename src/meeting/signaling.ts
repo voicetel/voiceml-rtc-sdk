@@ -384,9 +384,11 @@ export class MeetingEventConnection {
     this.closed = true;
     this.stopHeartbeat();
     if (!settled) {
-      if (!this.closedByUs) {
-        fail(new MeetingError('unavailable', reason === '' ? 'The meeting event connection closed.' : reason));
-      }
+      // Closed from this side before it opened (a leave or destroy during a
+      // reconnect): reject, so the awaiting open() never hangs.
+      fail(this.closedByUs
+        ? new MeetingError('unavailable', 'The meeting event connection was closed before it opened.')
+        : new MeetingError('unavailable', reason === '' ? 'The meeting event connection closed.' : reason));
       return;
     }
     if (!this.closedByUs) {
