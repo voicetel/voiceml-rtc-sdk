@@ -59,6 +59,7 @@ export interface ReceivedMeetingTrack {
 export interface MeetingSubscriber {
   setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult>;
   setOutputDevice(deviceId: string): Promise<MeetingActionResult>;
+  reset(): void;
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
   onPolicy(policy: MeetingPolicy): void;
   onMode(mode: MeetingBudgetMode): void;
@@ -189,6 +190,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private overrideSeq = 0;
   private pc: RTCPeerConnection | undefined;
   private destroyed = false;
+  private generation = 0;
   private chain: Promise<void> = Promise.resolve();
   private speakingTrack: MediaStreamTrack | undefined;
   private speaking: SpeakingDetector | undefined;
@@ -278,8 +280,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (this.mode !== 'normal') return ok();
     const changes = this.pendingLayerChanges(this.desiredLayers());
     if (changes.length === 0) return ok();
+    const generation = this.generation;
     try {
       await this.context.signaling.layers({ tracks: changes });
+      if (generation !== this.generation) return failed('The meeting session changed while changing layers.');
       this.commitLayerChanges(changes);
       return ok();
     } catch (error) {
@@ -390,6 +394,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     const pc = this.ensurePeerConnection();
     if (pc === undefined) return failed('This browser does not provide WebRTC peer connections.');
     if (this.isUnavailable()) return failed('The meeting session is closed.');
+    const generation = this.generation;
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp });
       const answer = await pc.createAnswer();
@@ -397,6 +402,9 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       await waitForIceGathering(pc);
       const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
       if (answerSdp === '') return failed('The meeting answer has no session description.');
+      if (generation !== this.generation || this.isUnavailable()) {
+        return failed('The meeting session changed while answering.');
+      }
       await this.context.signaling.answer({ sdp: answerSdp });
       return ok();
     } catch (error) {
@@ -442,6 +450,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   private async subscribeTracks(tracks: MeetingTrack[]): Promise<MeetingActionResult> {
     const request = this.buildSubscribeRequest(tracks);
+    const generation = this.generation;
     let response: MeetingSubscribeResponse;
     try {
       response = await this.context.signaling.subscribe(request);
@@ -449,6 +458,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       return failed('The meeting tracks could not be subscribed.', error);
     }
     if (this.isUnavailable()) return failed('The meeting session is closed.');
+    if (generation !== this.generation) return failed('The meeting session changed while subscribing.');
     const pending = this.stageSubscriptions(tracks, request, response);
     if (pending === undefined) {
       return failed('The meeting service did not return a media identifier for a subscribed track.');
@@ -491,12 +501,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     const presentMids = mids.filter((mid) => mid !== '');
     if (presentMids.length === 0) return ok();
+    const generation = this.generation;
     let response: MeetingUnsubscribeResponse;
     try {
       response = await this.context.signaling.unsubscribe({ mids: presentMids });
     } catch (error) {
       return failed('The meeting tracks could not be unsubscribed.', error);
     }
+    if (generation !== this.generation) return failed('The meeting session changed while unsubscribing.');
     if (typeof response.sdp === 'string' && response.sdp !== '') {
       return this.answerServerOffer(response.sdp);
     }
@@ -505,18 +517,21 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   private async reconcile(): Promise<MeetingActionResult> {
     if (this.isUnavailable()) return ok();
+    const generation = this.generation;
     const removals = [...this.subscribed.values()].filter((subscribed) =>
       !this.announced.has(subscribed.track.id) || !this.eligible(subscribed.track));
     if (removals.length > 0) {
       const removed = await this.unsubscribeSubscribed(removals);
       if (removed.status !== 'ok') return removed;
     }
+    if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     const additions = [...this.announced.values()].filter((track) =>
       this.eligible(track) && !this.subscribed.has(track.id));
     if (additions.length > 0) {
       const subscribed = await this.subscribeTracks(additions);
       if (subscribed.status !== 'ok') return subscribed;
     }
+    if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     return this.applyDesiredLayers();
   }
 
@@ -524,6 +539,31 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     return Promise.resolve(deviceId.trim() === ''
       ? failed('A device id is required.')
       : { status: 'unsupported', reason: 'No audio output element is attached to the meeting session.' });
+  }
+
+  reset(): void {
+    if (this.destroyed) return;
+    this.generation += 1;
+    this.usage?.stop();
+    this.usage = undefined;
+    for (const received of this.received.values()) {
+      try {
+        received.track.stop();
+      } catch {
+        // A remote track that already ended is fine.
+      }
+    }
+    this.received.clear();
+    this.subscribed.clear();
+    this.mids.clear();
+    this.announced.clear();
+    this.layers.clear();
+    try {
+      this.pc?.close();
+    } catch {
+      // A closed connection is fine.
+    }
+    this.pc = undefined;
   }
 
   onTerminal(): void {
@@ -536,6 +576,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   private shutdown(): void {
     this.destroyed = true;
+    this.generation += 1;
     this.stopSpeaking();
     this.usage?.stop();
     this.usage = undefined;

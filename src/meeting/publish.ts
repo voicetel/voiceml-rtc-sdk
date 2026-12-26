@@ -59,6 +59,7 @@ export interface MeetingPublisher {
   selectCamera(deviceId: string): Promise<MeetingActionResult>;
   selectMicrophone(deviceId: string): Promise<MeetingActionResult>;
   getLocalAudioTrack(): MediaStreamTrack | undefined;
+  restore(): Promise<MeetingActionResult>;
   onPolicy(policy: MeetingPolicy): void;
   onMode(mode: MeetingBudgetMode): void;
   onMuted(event: MeetingMutedEvent): void;
@@ -778,6 +779,60 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   getLocalAudioTrack(): MediaStreamTrack | undefined {
     return this.managed.get('mic')?.track;
+  }
+
+  restore(): Promise<MeetingActionResult> {
+    return this.run(async () => {
+      if (this.isClosed()) return closedFailure();
+      const active = [...this.managed.values()].map((managed) => ({
+        source: managed.source, track: managed.track, stream: managed.stream,
+      }));
+      for (const managed of this.managed.values()) {
+        this.detachEnded(managed);
+        this.stopTransceiver(managed);
+      }
+      this.managed.clear();
+      const oldPc = this.pc;
+      this.pc = undefined;
+      try {
+        oldPc?.close();
+      } catch {
+        // A closed connection is fine.
+      }
+      if (active.length === 0) return ok();
+      const pc = this.ensurePeerConnection();
+      if (pc === undefined) {
+        this.keepTracksOnly(active);
+        return unsupportedCaptureResult(active[0]!.source);
+      }
+      const entries: TrackEntry[] = active.map((item) => ({
+        source: item.source, track: item.track, stream: item.stream,
+        init: transceiverInit(this.policy, item.source, item.stream),
+      }));
+      const staged = entries.every((entry) => this.stageTrack(pc, entry) !== undefined);
+      if (!staged) {
+        this.clearManagedTracks();
+        this.keepTracksOnly(active);
+        return failed('The active tracks could not be added to the new publish connection.');
+      }
+      return this.negotiatePublish();
+    });
+  }
+
+  private keepTracksOnly(active: Array<{ source: MeetingSource; track: MediaStreamTrack; stream: MediaStream }>): void {
+    for (const item of active) {
+      this.managed.set(item.source, {
+        source: item.source, track: item.track, stream: item.stream, mid: '',
+      });
+    }
+  }
+
+  private clearManagedTracks(): void {
+    for (const managed of this.managed.values()) {
+      this.detachEnded(managed);
+      this.stopTransceiver(managed);
+    }
+    this.managed.clear();
   }
 
   onPolicy(policy: MeetingPolicy): void {
