@@ -125,3 +125,39 @@ export type {
 export { CallDirection, CallStatus, DeviceState } from './types.js';
 export type { AcceptOptions, CallerInfo, CallMessage, CallSample, Codec, FeedbackIssue, FeedbackScore, RejectOptions, RejectStatusCode, WarningData } from './types.js';
 export { VERSION } from './version.js';
+
+export { Meeting, MeetingSession } from './meeting/session.js';
+export { MeetingError, MeetingState } from './meeting/types.js';
+export type {
+  MeetingActionResult,
+  MeetingBudgetMode,
+  MeetingChatMessage,
+  MeetingChatRequest,
+  MeetingClientCapabilities,
+  MeetingClientInfo,
+  MeetingConnectOptions,
+  MeetingErrorCode,
+  MeetingFeatureCapability,
+  MeetingHand,
+  MeetingLayer,
+  MeetingLocalPatch,
+  MeetingLocalSnapshot,
+  MeetingMutedEvent,
+  MeetingParticipantsView,
+  MeetingParticipant,
+  MeetingParticipantState,
+  MeetingPolicy,
+  MeetingReaction,
+  MeetingRecorder,
+  MeetingRecorderEvents,
+  MeetingRecorderState,
+  MeetingRecordingState,
+  MeetingRole,
+  MeetingSessionCapabilities,
+  MeetingSessionEvents,
+  MeetingSource,
+  MeetingSnapshot,
+  MeetingTrack,
+  MeetingTrackEvent,
+  MeetingVideoEncoding,
+} from './meeting/types.js';

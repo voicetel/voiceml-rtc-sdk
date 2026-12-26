@@ -1,0 +1,498 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+// @ts-expect-error: ws has no bundled type declarations in this package.
+import WebSocket from 'ws';
+import { VERSION } from '../../src/index.js';
+import { InvalidArgumentError, InvalidStateError } from '../../src/errors.js';
+import { detectMeetingCapabilities, Meeting, MeetingSession } from '../../src/meeting/session.js';
+import { MeetingError, MeetingState } from '../../src/meeting/types.js';
+import type {
+  MeetingActionResult,
+  MeetingBudgetMode,
+  MeetingChatMessage,
+  MeetingHand,
+  MeetingMutedEvent,
+  MeetingParticipantsView,
+  MeetingReaction,
+  MeetingRecordingState,
+  MeetingTrackEvent,
+} from '../../src/meeting/types.js';
+import { FakeMeetingServer, type FakeMeetingServerOptions } from '../helpers/fake-meeting-server.js';
+
+const wsCtor = WebSocket as unknown as typeof globalThis.WebSocket;
+const servers: FakeMeetingServer[] = [];
+const sessions: MeetingSession[] = [];
+
+async function startServer(options?: FakeMeetingServerOptions): Promise<FakeMeetingServer> {
+  const server = new FakeMeetingServer(options);
+  await server.start();
+  servers.push(server);
+  return server;
+}
+
+async function openSession(server: FakeMeetingServer, extra: { audio?: boolean; video?: boolean } = {}): Promise<MeetingSession> {
+  const session = await Meeting.connect({
+    url: server.url,
+    token: server.token,
+    webSocket: wsCtor,
+    ...extra,
+  });
+  sessions.push(session);
+  await server.waitForHello();
+  return session;
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error('timed out waiting for condition');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+}
+
+afterEach(async () => {
+  for (const session of sessions.splice(0)) {
+    try {
+      session.destroy();
+    } catch {
+      // An already closed session is fine.
+    }
+  }
+  for (const server of servers.splice(0)) {
+    await server.stop();
+  }
+  vi.unstubAllGlobals();
+});
+
+describe('Meeting.connect and the room model', () => {
+  it('opens /meet/v1/session, sends the token only in auth and hello, and exposes frozen snapshots', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+
+    expect(session.state).toBe(MeetingState.Connected);
+    expect(session.local).toMatchObject({
+      participantId: 'p1',
+      role: 'member',
+      displayName: 'Alice',
+      micMuted: false,
+      cameraOff: false,
+      hand: false,
+      sharingScreen: false,
+    });
+
+    const request = server.requestsFor('session')[0];
+    expect(request.method).toBe('POST');
+    expect(request.query).toBe('');
+    expect(request.authorization).toBe(`Bearer ${server.token}`);
+    expect(request.body).toEqual({
+      protocol: 'voiceml-meeting/v1',
+      client: { name: '@voicetel.com/voiceml-rtc', version: VERSION },
+      capabilities: { audio: false, video: false, screenShare: false, recorder: false },
+    });
+    expect(server.upgradeUrls).toEqual(['/meet/v1/events']);
+    expect(server.upgradeUrls[0]).not.toContain(server.token);
+    expect(server.receivedMessages[0]).toEqual({ type: 'hello', token: server.token });
+
+    const policy = session.policy;
+    expect(policy.camera.high).toMatchObject({ rid: 'h', width: 640, height: 360 });
+    expect(Object.isFrozen(policy)).toBe(true);
+    expect(Object.isFrozen(policy.camera.high)).toBe(true);
+
+    const view = session.participants;
+    expect(view.byId.p1?.displayName).toBe('Alice');
+    expect(view.byId.p1?.state).toEqual({ micMuted: false, cameraOff: false, hand: false, speaking: false });
+    expect(view.byTrack).toEqual({});
+    expect(view.bySource.p1).toEqual({});
+    expect(view.activeSpeakerId).toBeNull();
+    expect(view.recording).toBe(false);
+    expect(view.budgetMode).toBe('normal');
+    expect(view.locked).toBe(false);
+    expect(view.chatDisabled).toBe(false);
+    expect(Object.isFrozen(view)).toBe(true);
+    expect(Object.isFrozen(view.byId.p1)).toBe(true);
+    expect(Object.isFrozen(view.byId.p1!.state)).toBe(true);
+    expect(Object.isFrozen(view.bySource.p1)).toBe(true);
+
+    const caps = session.capabilities();
+    expect(caps.audio.supported).toBe(false);
+    expect(caps.audio.reason).toContain('microphone');
+    expect(caps.video.reason).toContain('camera');
+    expect(caps.screenShare.reason).toContain('screen');
+    expect(caps.recorder.reason).toContain('MediaRecorder');
+    caps.audio.supported = true;
+    expect(session.capabilities().audio.supported).toBe(false);
+  });
+
+  it('reports browser capabilities from the environment', () => {
+    const missing = detectMeetingCapabilities();
+    expect(missing.video.supported).toBe(false);
+    expect(missing.screenShare.supported).toBe(false);
+    expect(missing.recorder.supported).toBe(false);
+
+    const mediaDevices = { getUserMedia: () => Promise.resolve(), getDisplayMedia: () => Promise.resolve() };
+    vi.stubGlobal('navigator', { mediaDevices });
+    vi.stubGlobal('RTCPeerConnection', class {});
+    vi.stubGlobal('MediaRecorder', class {});
+    const full = detectMeetingCapabilities();
+    expect(full.audio).toEqual({ supported: true });
+    expect(full.video).toEqual({ supported: true });
+    expect(full.screenShare).toEqual({ supported: true });
+    expect(full.recorder).toEqual({ supported: true });
+
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => Promise.resolve() } });
+    vi.stubGlobal('MediaRecorder', undefined);
+    const partial = detectMeetingCapabilities();
+    expect(partial.audio.supported).toBe(true);
+    expect(partial.video.supported).toBe(true);
+    expect(partial.screenShare.supported).toBe(false);
+    expect(partial.recorder.supported).toBe(false);
+  });
+
+  it('rejects invalid options and failed session responses', async () => {
+    await expect(Meeting.connect({ url: '', token: 't' })).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(Meeting.connect({ url: 'http://127.0.0.1:1', token: '  ' })).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(Meeting.connect({ url: 'ftp://example.com', token: 't' })).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(Meeting.connect({ url: 'https://user:pass@example.com', token: 't' })).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(Meeting.connect({ url: 'https://example.com/?a=1', token: 't' })).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(Meeting.connect(null as unknown as Parameters<typeof Meeting.connect>[0])).rejects.toBeInstanceOf(InvalidArgumentError);
+
+    const server = await startServer();
+    server.failNext('session', 401, 'unauthorized', 'Token is not valid.');
+    await expect(Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor }))
+      .rejects.toMatchObject({ name: 'MeetingError', code: 'unauthorized', status: 401, message: 'Token is not valid.' });
+    expect(server.hellos).toEqual([]);
+
+    const valid = {
+      participantId: 'p1',
+      role: 'member',
+      iceServers: [],
+      policy: server.policy,
+      snapshot: server.snapshot,
+      eventsUrl: '/meet/v1/events',
+      heartbeatSeconds: 30,
+    };
+    const malformed: unknown[] = [
+      {},
+      { ...valid, role: 'boss' },
+      { ...valid, policy: {} },
+      { ...valid, snapshot: { participants: 'bad', tracks: [] } },
+      { ...valid, iceServers: 'bad' },
+      { ...valid, eventsUrl: 'javascript:alert(1)' },
+    ];
+    for (const body of malformed) {
+      server.enqueue('session', { status: 200, body });
+      await expect(Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor }))
+        .rejects.toMatchObject({ name: 'MeetingError', code: 'unavailable' });
+    }
+  });
+});
+
+describe('events and the room model', () => {
+  it('applies participant, track, speaker, interaction and status events in order', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const errors: MeetingError[] = [];
+    const participantsEvents: MeetingParticipantsView[] = [];
+    const trackEvents: MeetingTrackEvent[] = [];
+    const speakers: Array<string | null> = [];
+    const chats: MeetingChatMessage[] = [];
+    const reactions: MeetingReaction[] = [];
+    const hands: MeetingHand[] = [];
+    const recordings: MeetingRecordingState[] = [];
+    const modes: MeetingBudgetMode[] = [];
+    const muted: MeetingMutedEvent[] = [];
+    session.on('error', (error) => errors.push(error));
+    session.on('participants', (view) => participantsEvents.push(view));
+    session.on('track', (event) => trackEvents.push(event));
+    session.on('speaker', (participantId) => speakers.push(participantId));
+    session.on('chat', (message) => chats.push(message));
+    session.on('reaction', (reaction) => reactions.push(reaction));
+    session.on('hand', (hand) => hands.push(hand));
+    session.on('recording', (recording) => recordings.push(recording));
+    session.on('mode', (mode) => modes.push(mode));
+    session.on('muted', (event) => muted.push(event));
+
+    server.sendEvent('participant.joined', {
+      id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: true },
+    });
+    server.sendEvent('participant.updated', { id: 'p2', displayName: 'Bobby', state: { hand: true } });
+    server.sendEvent('track.published', {
+      id: 't1', participantId: 'p2', source: 'camera', mid: 'm1', layer: 'high', muted: false,
+    });
+    await waitFor(() => session.participants.byTrack.t1 !== undefined);
+    expect(session.participants.byId.p2).toMatchObject({
+      displayName: 'Bobby',
+      role: 'member',
+      state: { micMuted: true, cameraOff: false, hand: true, speaking: false },
+    });
+    expect(session.participants.bySource.p2?.camera).toEqual({
+      id: 't1', participantId: 'p2', source: 'camera', mid: 'm1', layer: 'high', muted: false,
+    });
+    expect(trackEvents[0]).toMatchObject({ action: 'published', track: { id: 't1' } });
+
+    server.sendEvent('speaker', { participantId: 'p2' });
+    server.sendEvent('chat', { id: 'c1', participantId: 'p2', text: 'hello' });
+    server.sendEvent('reaction', { participantId: 'p2', emoji: '👍' });
+    server.sendEvent('hand', { participantId: 'p2', raised: false });
+    server.sendEvent('recording', { active: true, recordingId: 'rec-1', participantId: 'p1' });
+    server.sendEvent('mode', { mode: 'audio_only' });
+    server.sendEvent('muted', { participantId: 'p1', mic: true, camera: true, screen: false });
+    await waitFor(() => session.participants.recording && session.policy.budgetMode === 'audio_only');
+    expect(session.participants.activeSpeakerId).toBe('p2');
+    expect(speakers).toEqual(['p2']);
+    expect(chats).toEqual([{ id: 'c1', participantId: 'p2', text: 'hello' }]);
+    expect(reactions).toEqual([{ participantId: 'p2', emoji: '👍' }]);
+    expect(hands).toEqual([{ participantId: 'p2', raised: false }]);
+    expect(recordings).toEqual([{ active: true, recordingId: 'rec-1', participantId: 'p1' }]);
+    expect(modes).toEqual(['audio_only']);
+    expect(muted).toEqual([{ participantId: 'p1', mic: true, camera: true, screen: false }]);
+    expect(session.local).toMatchObject({ micMuted: true, cameraOff: true });
+    expect(session.participants.byId.p2?.state.hand).toBe(false);
+    expect(session.participants.budgetMode).toBe('audio_only');
+
+    server.sendEvent('track.unpublished', {
+      id: 't1', participantId: 'p2', source: 'camera', mid: 'm1', layer: 'high', muted: false,
+    });
+    await waitFor(() => session.participants.byTrack.t1 === undefined);
+    expect(trackEvents[1]).toMatchObject({ action: 'unpublished', track: { id: 't1' } });
+
+    server.sendEvent('participant.left', { id: 'p2' });
+    await waitFor(() => session.participants.byId.p2 === undefined);
+    expect(session.participants.activeSpeakerId).toBeNull();
+
+    // A fresh snapshot replaces the model and updates the policy mode.
+    server.sendEvent('snapshot', {
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'host', state: { micMuted: false, cameraOff: false, hand: false, speaking: true } },
+        { id: 'p3', displayName: 'Carol', role: 'guest', state: { micMuted: false, cameraOff: true, hand: true, speaking: false } },
+      ],
+      tracks: [{ id: 't3', participantId: 'p3', source: 'mic' }],
+      activeSpeakerId: 'p1',
+      recording: false,
+      budgetMode: 'normal',
+      locked: true,
+      chatDisabled: true,
+    });
+    await waitFor(() => session.participants.byId.p3 !== undefined);
+    expect(session.participants.byId.p2).toBeUndefined();
+    expect(session.participants.byTrack.t3?.source).toBe('mic');
+    expect(session.participants.locked).toBe(true);
+    expect(session.participants.chatDisabled).toBe(true);
+    expect(session.policy.budgetMode).toBe('normal');
+    expect(session.local.role).toBe('host');
+
+    // Duplicate and stale sequence numbers are ignored; the next one is applied.
+    const before = chats.length;
+    server.sendEvent('chat', { id: 'c2', participantId: 'p1', text: 'newer' }, 100);
+    await waitFor(() => chats.length === before + 1);
+    server.sendEvent('chat', { id: 'c3', participantId: 'p1', text: 'stale' }, 99);
+    server.sendEvent('chat', { id: 'c4', participantId: 'p1', text: 'duplicate' }, 100);
+    server.sendEvent('chat', { id: 'c5', participantId: 'p1', text: 'newest' }, 101);
+    await waitFor(() => chats.length === before + 2);
+    expect(chats.slice(before).map((message) => message.text)).toEqual(['newer', 'newest']);
+
+    // Malformed and unknown event frames are reported and do not stop later events.
+    server.sendRaw('not-json');
+    server.sendRaw(JSON.stringify({ seq: 1, type: 'unknown', data: {} }));
+    server.sendRaw(JSON.stringify({ seq: 1, type: 'chat', data: null }));
+    await waitFor(() => errors.length >= 3);
+    expect(errors.every((error) => error instanceof MeetingError && error.code === 'unavailable')).toBe(true);
+    server.sendEvent('chat', { id: 'c6', participantId: 'p1', text: 'still works' }, 102);
+    await waitFor(() => chats.some((message) => message.id === 'c6'));
+  });
+
+  it('updates local hand state once and ignores its echoed event', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const hands: MeetingHand[] = [];
+    session.on('hand', (hand) => hands.push(hand));
+
+    await session.setHand(true);
+    expect(server.lastRequest('state')?.body).toEqual({ hand: true });
+    expect(session.local.hand).toBe(true);
+    expect(hands).toEqual([{ participantId: 'p1', raised: true }]);
+
+    server.sendEvent('hand', { participantId: 'p1', raised: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(hands).toHaveLength(1);
+
+    server.sendEvent('hand', { participantId: 'p1', raised: false });
+    await waitFor(() => hands.length === 2);
+    expect(session.local.hand).toBe(false);
+    expect(hands[1]).toEqual({ participantId: 'p1', raised: false });
+
+    await expect(session.setHand('yes' as unknown as boolean)).rejects.toBeInstanceOf(InvalidArgumentError);
+  });
+
+  it('sends chat and reactions, validates input and maps service errors', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+
+    await session.sendChat(' Hello there ');
+    expect(server.lastRequest('chat')?.body).toMatchObject({ text: ' Hello there ' });
+    expect((server.lastRequest('chat')?.body as { id: string }).id).not.toBe('');
+
+    await session.sendChat('again', 'my-id');
+    expect(server.lastRequest('chat')?.body).toEqual({ id: 'my-id', text: 'again' });
+
+    await session.sendReaction('🎉');
+    expect(server.lastRequest('reaction')?.body).toEqual({ emoji: '🎉' });
+
+    await expect(session.sendChat('')).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(session.sendChat('x'.repeat(2001))).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(session.sendChat('ok', '')).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(session.sendReaction('  ')).rejects.toBeInstanceOf(InvalidArgumentError);
+
+    server.failNext('chat', 429, 'rate_limited', 'Slow down.');
+    await expect(session.sendChat('limited')).rejects.toMatchObject({
+      name: 'MeetingError', code: 'rate_limited', status: 429, message: 'Slow down.',
+    });
+  });
+
+  it('reports forced mute, removes and ended as terminal events', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const removals: Array<string | undefined> = [];
+    const endings: Array<string | undefined> = [];
+    const states: MeetingState[] = [];
+    session.on('removed', (reason) => removals.push(reason));
+    session.on('ended', (reason) => endings.push(reason));
+    session.on('state', (state) => states.push(state));
+    session.on('error', () => undefined);
+
+    server.sendEvent('removed', { reason: 'Host removed you.' });
+    await waitFor(() => session.state === MeetingState.Closed);
+    expect(removals).toEqual(['Host removed you.']);
+    expect(states.at(-1)).toBe(MeetingState.Closed);
+    expect(server.lastRequest('leave')).toBeUndefined();
+
+    const server2 = await startServer();
+    const session2 = await openSession(server2);
+    const endings2: Array<string | undefined> = [];
+    const states2: MeetingState[] = [];
+    session2.on('ended', (reason) => endings2.push(reason));
+    session2.on('state', (state) => states2.push(state));
+    session2.on('error', () => undefined);
+    server2.sendEvent('ended', {});
+    await waitFor(() => session2.state === MeetingState.Closed);
+    expect(endings2).toEqual([undefined]);
+    expect(states2.at(-1)).toBe(MeetingState.Closed);
+  });
+});
+
+describe('media seams, leaving and failure paths', () => {
+  it('exposes the media control seams with explicit unsupported results', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const unsupported: Array<Promise<MeetingActionResult>> = [
+      session.setMicrophoneEnabled(false),
+      session.startVideo(),
+      session.stopVideo(),
+      session.startScreenShare(),
+      session.stopScreenShare(),
+      session.selectCamera('cam-2'),
+      session.selectMicrophone('mic-2'),
+      session.setOutputDevice('speaker-2'),
+      session.setLayer('t1', 'high'),
+    ];
+    for (const result of await Promise.all(unsupported)) {
+      expect(result.status).toBe('unsupported');
+      expect(result.reason).toEqual(expect.any(String));
+    }
+    await expect(session.setLayer('t1', 'medium' as unknown as 'high')).rejects.toBeInstanceOf(InvalidArgumentError);
+
+    const recorder = session.createRecorder();
+    expect(recorder.state).toBe('unsupported');
+    expect(recorder.unsupportedReason).toContain('recording');
+    await recorder.start();
+    await recorder.stop();
+    expect(recorder.state).toBe('unsupported');
+  });
+
+  it('leaves through the contract, closes everything and refuses later calls', async () => {
+    const server = await startServer({ heartbeatSeconds: 0.02 });
+    const session = await openSession(server);
+    const states: MeetingState[] = [];
+    session.on('state', (state) => states.push(state));
+
+    await session.leave();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(states).toEqual([MeetingState.Closed]);
+    expect(server.lastRequest('leave')?.body).toEqual({});
+    const pingsBefore = server.pings.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(server.pings.length).toBeLessThanOrEqual(pingsBefore + 1);
+
+    await session.leave();
+    expect(server.requestsFor('leave')).toHaveLength(1);
+    await expect(session.sendChat('x')).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(session.sendReaction('x')).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(session.setHand(true)).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(session.setMicrophoneEnabled(true)).rejects.toBeInstanceOf(InvalidStateError);
+    expect(() => session.createRecorder()).toThrow(InvalidStateError);
+  });
+
+  it('closes the session even when the leave request fails', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    server.failNext('leave', 503, 'unavailable', 'Try later.');
+    await expect(session.leave()).rejects.toMatchObject({ code: 'unavailable', status: 503 });
+    expect(session.state).toBe(MeetingState.Closed);
+  });
+
+  it('destroy closes locally without a leave request and is idempotent', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    const states: MeetingState[] = [];
+    session.on('state', (state) => states.push(state));
+    session.destroy();
+    session.destroy();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(states).toEqual([MeetingState.Closed]);
+    expect(server.requestsFor('leave')).toEqual([]);
+    await expect(session.sendChat('x')).rejects.toBeInstanceOf(InvalidStateError);
+
+    const fresh = await startServer();
+    const other = await openSession(fresh);
+    const pings = fresh.pings.length;
+    await other.leave();
+    expect(fresh.pings.length).toBeGreaterThanOrEqual(pings);
+  });
+
+  it('reconnects state on an unexpected event socket close until destroyed', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const states: MeetingState[] = [];
+    const errors: MeetingError[] = [];
+    session.on('state', (state) => states.push(state));
+    session.on('error', (error) => errors.push(error));
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting);
+    expect(states).toEqual([MeetingState.Reconnecting]);
+    expect(errors[0]).toBeInstanceOf(MeetingError);
+    expect(errors[0].message).toBe('network lost');
+    await expect(session.sendChat('x')).rejects.toBeInstanceOf(InvalidStateError);
+
+    session.destroy();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(states.at(-1)).toBe(MeetingState.Closed);
+  });
+
+  it('reports a closed socket without a reason and heartbeat pings', async () => {
+    const server = await startServer({ heartbeatSeconds: 0.02 });
+    const session = await openSession(server);
+    const errors: MeetingError[] = [];
+    session.on('error', (error) => errors.push(error));
+    await server.waitForPings(1);
+    expect(server.pings.length).toBeGreaterThanOrEqual(1);
+
+    server.closeSockets(1000, '');
+    await waitFor(() => errors.length === 1);
+    expect(errors[0].message).toBe('The meeting event connection closed.');
+    session.destroy();
+  });
+});
