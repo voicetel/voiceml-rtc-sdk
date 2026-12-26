@@ -5,6 +5,7 @@
 import type {
   MeetingActionResult,
   MeetingBudgetMode,
+  MeetingIceServer,
   MeetingLocalPatch,
   MeetingLocalSnapshot,
   MeetingParticipantsView,
@@ -27,6 +28,7 @@ export interface MeetingPublishSignaling {
 export interface MeetingPublishContext {
   signaling: MeetingPublishSignaling;
   policy: MeetingPolicy;
+  readonly iceServers: readonly MeetingIceServer[];
   audio: boolean;
   video: boolean;
   participantId: string;
