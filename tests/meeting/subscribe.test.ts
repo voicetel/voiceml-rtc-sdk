@@ -1,0 +1,618 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+// @ts-expect-error: ws has no bundled type declarations in this package.
+import WebSocket from 'ws';
+import { Meeting } from '../../src/meeting/session.js';
+import { createSubscriber } from '../../src/meeting/subscribe.js';
+import type { MeetingSubscriber, MeetingSubscribeContext } from '../../src/meeting/subscribe.js';
+import type {
+  MeetingAnswerRequest,
+  MeetingBudgetMode,
+  MeetingIceServer,
+  MeetingLayersRequest,
+  MeetingParticipantsView,
+  MeetingPolicy,
+  MeetingStateRequest,
+  MeetingSubscribeRequest,
+  MeetingSubscribeResponse,
+  MeetingTrack,
+  MeetingUnsubscribeRequest,
+  MeetingUnsubscribeResponse,
+  MeetingUsageRequest,
+} from '../../src/meeting/types.js';
+import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
+import { FakeMediaStream, FakeMediaTrack } from '../helpers/fake-meeting-media.js';
+import { FakeReceivePeerConnection } from '../helpers/fake-meeting-receive.js';
+
+const wsCtor = WebSocket as unknown as typeof globalThis.WebSocket;
+
+function asTrack(track: FakeMediaTrack): MediaStreamTrack {
+  return track as unknown as MediaStreamTrack;
+}
+
+function policy(overrides: Partial<MeetingPolicy> = {}): MeetingPolicy {
+  return {
+    camera: {
+      high: { rid: 'h', width: 640, height: 360, frameRate: 24, maxBitrate: 400_000 },
+      low: { rid: 'l', width: 320, height: 180, frameRate: 15, maxBitrate: 120_000 },
+    },
+    screen: { rid: 'h', width: 1280, height: 720, frameRate: 5, maxBitrate: 500_000 },
+    microphone: { codec: 'opus', maxBitrate: 32_000, dtx: true },
+    maxHighLayers: { camera: 1, screen: 1 },
+    budgetMode: 'normal',
+    ...overrides,
+  };
+}
+
+const ICE: MeetingIceServer[] = [
+  { urls: 'stun:stun.example.invalid:3478' },
+  { urls: ['turn:turn.example.invalid:3478'], username: 'u', credential: 'p' },
+];
+
+function track(id: string, participantId: string, source: MeetingTrack['source']): MeetingTrack {
+  return { id, participantId, source, mid: `pub-${id}` };
+}
+
+function view(tracks: MeetingTrack[], options: { activeSpeakerId?: string | null; budgetMode?: MeetingBudgetMode } = {}): MeetingParticipantsView {
+  const byTrack: Record<string, MeetingTrack> = {};
+  const bySource: Record<string, Partial<Record<MeetingTrack['source'], MeetingTrack>>> = {};
+  for (const item of tracks) {
+    byTrack[item.id] = item;
+    const sources = bySource[item.participantId] ?? {};
+    sources[item.source] = item;
+    bySource[item.participantId] = sources;
+  }
+  return {
+    byId: {},
+    byTrack,
+    bySource,
+    activeSpeakerId: options.activeSpeakerId ?? null,
+    recording: false,
+    budgetMode: options.budgetMode ?? 'normal',
+    locked: false,
+    chatDisabled: false,
+  };
+}
+
+interface Harness {
+  subscriber: MeetingSubscriber;
+  signaling: {
+    subscribe: ReturnType<typeof vi.fn>;
+    answer: ReturnType<typeof vi.fn>;
+    layers: ReturnType<typeof vi.fn>;
+    unsubscribe: ReturnType<typeof vi.fn>;
+    usage: ReturnType<typeof vi.fn>;
+    state: ReturnType<typeof vi.fn>;
+  };
+  subscribeRequests: MeetingSubscribeRequest[];
+  answerRequests: MeetingAnswerRequest[];
+  layerRequests: MeetingLayersRequest[];
+  unsubscribeRequests: MeetingUnsubscribeRequest[];
+  usageRequests: MeetingUsageRequest[];
+  stateRequests: MeetingStateRequest[];
+  setView(view: MeetingParticipantsView): void;
+  setClosed(closed: boolean): void;
+  setPolicy(policy: MeetingPolicy): void;
+  setMode(mode: MeetingBudgetMode): void;
+}
+
+function makeSubscriber(options: {
+  policy?: MeetingPolicy;
+  withRtc?: boolean;
+  subscribe?: (request: MeetingSubscribeRequest) => Promise<MeetingSubscribeResponse>;
+  unsubscribe?: (request: MeetingUnsubscribeRequest) => Promise<MeetingUnsubscribeResponse>;
+} = {}): Harness {
+  vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : FakeReceivePeerConnection);
+  const currentPolicy = options.policy ?? policy();
+  let currentView = view([], { budgetMode: currentPolicy.budgetMode });
+  let closed = false;
+  let mode: MeetingBudgetMode = currentPolicy.budgetMode;
+  let midCounter = 0;
+  const subscribeRequests: MeetingSubscribeRequest[] = [];
+  const answerRequests: MeetingAnswerRequest[] = [];
+  const layerRequests: MeetingLayersRequest[] = [];
+  const unsubscribeRequests: MeetingUnsubscribeRequest[] = [];
+  const usageRequests: MeetingUsageRequest[] = [];
+  const stateRequests: MeetingStateRequest[] = [];
+  const signaling = {
+    subscribe: vi.fn(async (request: MeetingSubscribeRequest) => {
+      subscribeRequests.push(request);
+      if (options.subscribe !== undefined) return options.subscribe(request);
+      return {
+        sdp: `server-offer:${request.tracks.map((item) => item.trackId).join(',')}`,
+        tracks: request.tracks.map((item) => {
+          midCounter += 1;
+          return { trackId: item.trackId, mid: `rmid-${midCounter}` };
+        }),
+      };
+    }),
+    answer: vi.fn(async (request: MeetingAnswerRequest) => { answerRequests.push(request); }),
+    layers: vi.fn(async (request: MeetingLayersRequest) => { layerRequests.push(request); }),
+    unsubscribe: vi.fn(async (request: MeetingUnsubscribeRequest) => {
+      unsubscribeRequests.push(request);
+      return options.unsubscribe !== undefined ? options.unsubscribe(request) : {};
+    }),
+    usage: vi.fn(async (request: MeetingUsageRequest) => { usageRequests.push(request); }),
+    state: vi.fn(async (request: MeetingStateRequest) => { stateRequests.push(request); }),
+  };
+  const context: MeetingSubscribeContext = {
+    signaling,
+    policy: currentPolicy,
+    iceServers: ICE,
+    participantId: 'p1',
+    isClosed: () => closed,
+    getLocal: () => ({
+      participantId: 'p1', role: 'member', displayName: 'Alice',
+      micMuted: false, cameraOff: false, hand: false, sharingScreen: false,
+    }),
+    getView: () => currentView,
+    getLocalAudioTrack: () => undefined,
+  };
+  const subscriber = createSubscriber(context);
+  return {
+    subscriber,
+    signaling,
+    subscribeRequests,
+    answerRequests,
+    layerRequests,
+    unsubscribeRequests,
+    usageRequests,
+    stateRequests,
+    setView: (next) => { currentView = next; },
+    setClosed: (next) => { closed = next; },
+    setPolicy: (next) => { context.policy = next; },
+    setMode: (next) => { mode = next; context.policy = { ...context.policy, budgetMode: mode }; },
+  };
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 1500): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for subscriber condition');
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  FakeReceivePeerConnection.reset();
+});
+
+describe('subscribing and receiving tracks', () => {
+  it('subscribes snapshot tracks with automatic layers, answers offers and maps received tracks', async () => {
+    const h = makeSubscriber();
+    const tracks = [
+      track('c1', 'p2', 'camera'),
+      track('c2', 'p3', 'camera'),
+      track('m1', 'p4', 'mic'),
+    ];
+    h.setView(view(tracks, { activeSpeakerId: 'p2' }));
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await waitFor(() => h.answerRequests.length === 1);
+
+    expect(h.subscribeRequests).toHaveLength(1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'high' },
+      { trackId: 'c2', layer: 'low' },
+      { trackId: 'm1' },
+    ]);
+    expect(h.answerRequests).toEqual([{ sdp: 'answer:server-offer:c1,c2,m1' }]);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    expect(pc.config?.iceServers).toEqual([
+      { urls: 'stun:stun.example.invalid:3478' },
+      { urls: ['turn:turn.example.invalid:3478'], username: 'u', credential: 'p' },
+    ]);
+    expect(pc.remoteDescription).toEqual({ type: 'offer', sdp: 'server-offer:c1,c2,m1' });
+    expect(pc.localDescription).toEqual({ type: 'answer', sdp: 'answer:server-offer:c1,c2,m1' });
+
+    const remoteCamera = new FakeMediaTrack('video', 'remote-camera');
+    const stream = new FakeMediaStream([remoteCamera]);
+    pc.emitTrack('rmid-1', remoteCamera, stream);
+    expect(h.subscriber.getReceivedTracks()).toHaveLength(1);
+    expect(h.subscriber.getReceivedTrack('c1')).toEqual({
+      trackId: 'c1', mid: 'rmid-1', participantId: 'p2', source: 'camera',
+      track: remoteCamera, stream, layer: 'high',
+    });
+    expect(h.subscriber.getReceivedTrack('missing')).toBeUndefined();
+    expect(Object.isFrozen(h.subscriber.getReceivedTrack('c1'))).toBe(true);
+
+    const remoteMic = new FakeMediaTrack('audio', 'remote-mic');
+    pc.emitTrack('rmid-3', remoteMic);
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({
+      participantId: 'p4', source: 'mic', track: remoteMic,
+    });
+    expect(h.subscriber.getReceivedTrack('m1')).not.toHaveProperty('layer');
+    pc.emitTrack('unknown-mid', new FakeMediaTrack('audio', 'ignored'));
+    pc.emitTrack('rmid-99', remoteMic);
+    remoteMic.end();
+    expect(h.subscriber.getReceivedTrack('m1')).toBeUndefined();
+  });
+
+  it('prefers a shared screen at high and keeps all cameras low', async () => {
+    const h = makeSubscriber();
+    const tracks = [
+      track('s1', 'p2', 'screen'),
+      track('c1', 'p2', 'camera'),
+      track('a1', 'p3', 'screenAudio'),
+    ];
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 's1', layer: 'high' },
+      { trackId: 'c1', layer: 'low' },
+      { trackId: 'a1' },
+    ]);
+
+    // New camera arrives: it is subscribed low while the screen stays high.
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    h.subscriber.onTrackPublished(track('c2', 'p4', 'camera'));
+    await waitFor(() => h.subscribeRequests.length === 2);
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'c2', layer: 'low' }]);
+    expect(pc).toBe(FakeReceivePeerConnection.instances[0]);
+  });
+
+  it('handles published and unpublished tracks, duplicates, local tracks and unsubscribe offers', async () => {
+    const h = makeSubscriber({
+      unsubscribe: async (request) => (request.mids.includes('rmid-1') ? { sdp: 'unsubscribe-offer' } : {}),
+    });
+    h.subscriber.onSnapshot(view([]));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.subscribeRequests).toEqual([]);
+
+    h.subscriber.onTrackPublished(track('local', 'p1', 'camera'));
+    h.subscriber.onTrackPublished(track('c1', 'p2', 'camera'));
+    h.subscriber.onTrackPublished(track('c1', 'p2', 'camera'));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests).toHaveLength(1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([{ trackId: 'c1', layer: 'high' }]);
+
+    h.subscriber.onTrackPublished(track('m1', 'p3', 'mic'));
+    await waitFor(() => h.answerRequests.length === 2);
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'm1' }]);
+
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    const remote = new FakeMediaTrack('video', 'remote-c1');
+    pc.emitTrack('rmid-1', remote);
+    h.subscriber.onTrackUnpublished(track('c1', 'p2', 'camera'));
+    await waitFor(() => h.unsubscribeRequests.length === 1 && h.answerRequests.length === 3);
+    expect(h.unsubscribeRequests[0]).toEqual({ mids: ['rmid-1'] });
+    expect(h.answerRequests.at(-1)).toEqual({ sdp: 'answer:unsubscribe-offer' });
+    expect(remote.stopCount).toBe(1);
+    expect(h.subscriber.getReceivedTrack('c1')).toBeUndefined();
+    await expect(h.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+
+    h.subscriber.onTrackUnpublished(track('m1', 'p3', 'mic'));
+    await waitFor(() => h.unsubscribeRequests.length === 2);
+    expect(h.unsubscribeRequests[1]).toEqual({ mids: ['rmid-2'] });
+    expect(h.answerRequests).toHaveLength(3);
+
+    h.subscriber.onTrackUnpublished(track('missing', 'p3', 'mic'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.unsubscribeRequests).toHaveLength(2);
+
+    h.subscriber.onTrackPublished(track('c3', 'p4', 'camera'));
+    await waitFor(() => h.answerRequests.length === 4);
+    h.subscriber.onSnapshot(view([]));
+    await waitFor(() => h.unsubscribeRequests.length === 3);
+    expect(h.unsubscribeRequests[2]).toEqual({ mids: ['rmid-3'] });
+  });
+
+  it('reports unsupported and failed subscribe negotiation paths without keeping subscriptions', async () => {
+    const noRtc = makeSubscriber({ withRtc: false });
+    noRtc.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => noRtc.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(noRtc.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    const missingMid = makeSubscriber({
+      subscribe: async () => ({ sdp: 'offer', tracks: [] }),
+    });
+    missingMid.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => missingMid.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(missingMid.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+
+    const answerFails = makeSubscriber();
+    const remoteSpy = vi.spyOn(FakeReceivePeerConnection.prototype, 'setRemoteDescription')
+      .mockRejectedValueOnce(new Error('remote refused'));
+    answerFails.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => answerFails.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(answerFails.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    remoteSpy.mockRestore();
+  });
+
+  it('rejects malformed subscribe responses and subscribe errors gracefully', async () => {
+    const failedSubscribe = makeSubscriber({
+      subscribe: async () => { throw new Error('network down'); },
+    });
+    failedSubscribe.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => failedSubscribe.subscribeRequests.length === 1);
+    await expect(failedSubscribe.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    const missingTracks = makeSubscriber({
+      subscribe: async () => ({ sdp: 'offer', tracks: [{ trackId: 'c1', mid: '' }] }),
+    });
+    missingTracks.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => missingTracks.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(missingTracks.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    const wrongTrack = makeSubscriber({
+      subscribe: async () => ({ sdp: 'offer', tracks: [{ trackId: 'other', mid: 'rmid-1' }] }),
+    });
+    wrongTrack.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => wrongTrack.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(wrongTrack.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+  });
+});
+
+describe('modes, layers and policy', () => {
+  it('drops video subscriptions in audio-only mode, keeps audio and resubscribes on normal', async () => {
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([
+      track('c1', 'p2', 'camera'),
+      track('m1', 'p3', 'mic'),
+    ]));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'high' },
+      { trackId: 'm1' },
+    ]);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    const remoteCamera = new FakeMediaTrack('video', 'remote-camera');
+    pc.emitTrack('rmid-1', remoteCamera);
+
+    h.subscriber.onMode('audio_only');
+    await waitFor(() => h.unsubscribeRequests.length === 1);
+    expect(h.unsubscribeRequests[0]).toEqual({ mids: ['rmid-1'] });
+    expect(remoteCamera.stopCount).toBe(1);
+    expect(h.subscriber.getReceivedTrack('c1')).toBeUndefined();
+
+    h.subscriber.onTrackPublished(track('c2', 'p4', 'camera'));
+    h.subscriber.onTrackPublished(track('m2', 'p4', 'mic'));
+    await waitFor(() => h.answerRequests.length === 2);
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'm2' }]);
+
+    h.subscriber.onMode('normal');
+    await waitFor(() => h.answerRequests.length === 3);
+    expect(h.subscribeRequests[2]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'high' },
+      { trackId: 'c2', layer: 'low' },
+    ]);
+  });
+
+  it('applies policy budget changes on reconnect policy updates', async () => {
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await waitFor(() => h.answerRequests.length === 1);
+    const nextPolicy = policy({ budgetMode: 'blocked' });
+    h.setPolicy(nextPolicy);
+    h.subscriber.onPolicy(nextPolicy);
+    await waitFor(() => h.unsubscribeRequests.length === 1);
+    expect(h.unsubscribeRequests[0]).toEqual({ mids: ['rmid-1'] });
+    h.setMode('normal');
+    const normal = policy();
+    h.setPolicy(normal);
+    h.subscriber.onPolicy(normal);
+    await waitFor(() => h.answerRequests.length === 2);
+  });
+
+  it('changes layers within policy and overrides the automatic defaults', async () => {
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([
+      track('c1', 'p2', 'camera'),
+      track('c2', 'p3', 'camera'),
+    ], { activeSpeakerId: 'p2' }));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'high' },
+      { trackId: 'c2', layer: 'low' },
+    ]);
+
+    expect(await h.subscriber.setLayer('c2', 'high')).toEqual({ status: 'ok' });
+    expect(h.layerRequests).toHaveLength(1);
+    expect(h.layerRequests[0]?.tracks).toEqual(expect.arrayContaining([
+      { mid: 'rmid-1', layer: 'low' },
+      { mid: 'rmid-2', layer: 'high' },
+    ]));
+    expect(h.layerRequests[0]?.tracks).toHaveLength(2);
+
+    expect(await h.subscriber.setLayer('c2', 'high')).toEqual({ status: 'ok' });
+    expect(h.layerRequests).toHaveLength(1);
+    expect(await h.subscriber.setLayer('c1', 'high')).toEqual({ status: 'ok' });
+    expect(h.layerRequests).toHaveLength(2);
+    expect(h.layerRequests[1]?.tracks).toEqual(expect.arrayContaining([
+      { mid: 'rmid-1', layer: 'high' },
+      { mid: 'rmid-2', layer: 'low' },
+    ]));
+
+    h.signaling.layers.mockRejectedValueOnce(new Error('layers refused'));
+    const failed = await h.subscriber.setLayer('c2', 'high');
+    expect(failed).toMatchObject({ status: 'failed', reason: 'The meeting layers could not be changed.' });
+    expect(failed.originalError).toBeInstanceOf(Error);
+  });
+
+  it('refuses invalid layers, audio layers, screen low layers and policy limits', async () => {
+    const h = makeSubscriber({ policy: policy({ maxHighLayers: { camera: 0, screen: 1 } }) });
+    h.subscriber.onSnapshot(view([
+      track('c1', 'p2', 'camera'),
+      track('s1', 'p3', 'screen'),
+      track('m1', 'p4', 'mic'),
+    ]));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'low' },
+      { trackId: 's1', layer: 'high' },
+      { trackId: 'm1' },
+    ]);
+    await expect(h.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toEqual({ status: 'ok' });
+    await expect(h.subscriber.setLayer('c1', 'medium' as unknown as 'high')).resolves.toMatchObject({ status: 'failed' });
+    await expect(h.subscriber.setLayer('s1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    await expect(h.subscriber.setLayer('s1', 'high')).resolves.toEqual({ status: 'ok' });
+    await expect(h.subscriber.setLayer('m1', 'high')).resolves.toMatchObject({ status: 'failed' });
+    await expect(h.subscriber.setLayer('missing', 'high')).resolves.toMatchObject({ status: 'failed' });
+    expect(h.layerRequests).toEqual([]);
+  });
+
+  it('handles screen with zero high screen slots and active speaker fallback', async () => {
+    const h = makeSubscriber({ policy: policy({ maxHighLayers: { camera: 0, screen: 0 } }) });
+    h.subscriber.onSnapshot(view([track('s1', 'p2', 'screen')], { activeSpeakerId: 'nobody' }));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([{ trackId: 's1', layer: 'low' }]);
+    // A policy with zero screen slots gives no high screen layer and refuses setLayer high.
+    await expect(h.subscriber.setLayer('s1', 'high')).resolves.toMatchObject({ status: 'failed' });
+  });
+});
+
+describe('local speaking, usage, output devices and cleanup', () => {
+  it('reports local speaking transitions from the local microphone track', async () => {
+    vi.useFakeTimers();
+    class Analyser {
+      fftSize = 256;
+      level = 0;
+      getByteTimeDomainData(data: Uint8Array): void {
+        const amplitude = Math.round(Math.min(1, Math.max(0, this.level)) * 127);
+        data.fill(128 + amplitude);
+      }
+    }
+    class AudioContextFake {
+      static instances: AudioContextFake[] = [];
+      readonly analyser = new Analyser();
+      constructor() { AudioContextFake.instances.push(this); }
+      createMediaStreamSource(): { connect: () => void; disconnect: () => void } {
+        return { connect: () => undefined, disconnect: () => undefined };
+      }
+      createAnalyser(): Analyser { return this.analyser; }
+      async close(): Promise<void> { return undefined; }
+    }
+    vi.stubGlobal('AudioContext', AudioContextFake);
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const h = makeSubscriber();
+    const localTrack = asTrack(new FakeMediaTrack('audio', 'local-mic'));
+    h.subscriber.onLocalAudioTrack(localTrack);
+    h.subscriber.onLocalAudioTrack(localTrack);
+    AudioContextFake.instances[0]!.analyser.level = 0.8;
+    vi.advanceTimersByTime(200);
+    expect(h.stateRequests).toEqual([{ speaking: true }]);
+    AudioContextFake.instances[0]!.analyser.level = 0;
+    vi.advanceTimersByTime(200);
+    expect(h.stateRequests).toEqual([{ speaking: true }, { speaking: false }]);
+    AudioContextFake.instances[0]!.analyser.level = 0.8;
+    vi.advanceTimersByTime(200);
+    expect(h.stateRequests.at(-1)).toEqual({ speaking: true });
+
+    const replacement = asTrack(new FakeMediaTrack('audio', 'replacement'));
+    h.subscriber.onLocalAudioTrack(replacement);
+    expect(h.stateRequests.at(-1)).toEqual({ speaking: false });
+    h.subscriber.onLocalAudioTrack(undefined);
+    h.subscriber.onLocalAudioTrack(replacement);
+    AudioContextFake.instances.at(-1)!.analyser.level = 0.8;
+    vi.advanceTimersByTime(200);
+    expect(h.stateRequests.at(-1)).toEqual({ speaking: true });
+    const beforeDestroy = h.stateRequests.length;
+    h.subscriber.destroy();
+    expect(h.stateRequests).toHaveLength(beforeDestroy);
+    vi.advanceTimersByTime(500);
+    expect(h.stateRequests).toHaveLength(beforeDestroy);
+  });
+
+  it('reports received bytes periodically and stops on terminal or destroy', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.subscribeRequests).toHaveLength(1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    expect(pc.statsCalls).toBe(0);
+    pc.statsBytes = 1000;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.usageRequests).toEqual([{ bytesReceived: 1000, seconds: 10 }]);
+    pc.statsBytes = 1750;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.usageRequests.at(-1)).toEqual({ bytesReceived: 750, seconds: 10 });
+    h.subscriber.onTerminal();
+    const calls = h.usageRequests.length;
+    expect(pc.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.usageRequests).toHaveLength(calls);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('validates output devices and cleans up pending and failed asynchronous work', async () => {
+    const h = makeSubscriber();
+    await expect(h.subscriber.setOutputDevice('')).resolves.toMatchObject({ status: 'failed' });
+    await expect(h.subscriber.setOutputDevice('speaker-1')).resolves.toMatchObject({ status: 'unsupported' });
+
+    // Destroy before an in-flight subscribe settles: late results are discarded and the PC is closed.
+    let resolveSubscribe!: (value: MeetingSubscribeResponse) => void;
+    const pending = makeSubscriber({
+      subscribe: () => new Promise<MeetingSubscribeResponse>((resolve) => { resolveSubscribe = resolve; }),
+    });
+    pending.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => pending.subscribeRequests.length === 1);
+    pending.subscriber.destroy();
+    pending.subscriber.destroy();
+    pending.subscriber.onTrackPublished(track('m1', 'p2', 'mic'));
+    pending.subscriber.onTrackUnpublished(track('c1', 'p2', 'camera'));
+    pending.subscriber.onSnapshot(view([track('m2', 'p2', 'mic')]));
+    pending.subscriber.onPolicy(policy());
+    pending.subscriber.onMode('normal');
+    pending.subscriber.onLocalAudioTrack(asTrack(new FakeMediaTrack('audio', 'local')));
+    resolveSubscribe({ sdp: 'offer', tracks: [{ trackId: 'c1', mid: 'rmid-1' }] });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(pending.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+
+    // Unsubscribe failure still frees the local subscription.
+    const unsubFail = makeSubscriber({
+      unsubscribe: async () => { throw new Error('unsubscribe failed'); },
+    });
+    unsubFail.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => unsubFail.answerRequests.length === 1);
+    unsubFail.subscriber.onTrackUnpublished(track('c1', 'p2', 'camera'));
+    await waitFor(() => unsubFail.unsubscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(unsubFail.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    // Constructor failure is reported as unsupported/unavailable, and closed session refuses setLayer.
+    FakeReceivePeerConnection.createdFailure = new Error('pc unavailable');
+    const pcFail = makeSubscriber();
+    pcFail.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => pcFail.subscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(pcFail.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    FakeReceivePeerConnection.createdFailure = undefined;
+    pcFail.setClosed(true);
+    await expect(pcFail.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({
+      status: 'failed', reason: 'The meeting session is closed.',
+    });
+  });
+
+  it('works through a session and the fake meeting server', async () => {
+    const server = new FakeMeetingServer({
+      snapshot: {
+        roomId: 'room-1',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [
+          { id: 'r1', participantId: 'p2', source: 'mic' },
+        ],
+      },
+    });
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    await server.start();
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor });
+    await waitFor(() => server.requestsFor('subscribe').length === 1 && server.requestsFor('answer').length === 1);
+    expect(server.lastRequest('subscribe')?.body).toEqual({ tracks: [{ trackId: 'r1' }] });
+    expect(server.lastRequest('answer')?.body).toEqual({ sdp: 'answer:subscribe-offer' });
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    expect(pc.closed).toBe(false);
+    session.destroy();
+    expect(pc.closed).toBe(true);
+    await server.stop();
+  });
+});
