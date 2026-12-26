@@ -115,6 +115,9 @@ first to confirm the state.
 device labels and mute state. It does not prompt or play anything unless you
 ask it to run a self-test.
 
+`runDiagnostics()` also accepts `deviceId` (microphone self-test), `outputDeviceId`
+(speaker self-test) and `soundUrl` (a custom output test tone).
+
 ```ts
 const report = await device.audio!.runDiagnostics({
   testInput: true,   // measures the microphone for one second; may prompt
@@ -140,7 +143,7 @@ if (report.outputTest?.status === 'unsupported') {
 | `devices` | Microphones, speakers, selected input and selected speakers with labels only |
 | `muted` | Whether the active call is muted |
 | `inputTest` | Present when `testInput: true`: levels, `detected`, permission and recovery |
-| `outputTest` | Present when `testOutput: true`: target (`default` or `selected`) and status |
+| `outputTest` | Present when `testOutput: true`: `device` (`default` or `selected`), status and diagnostics |
 
 ### Microphone test
 
@@ -245,8 +248,11 @@ const registration = audio.hardwareControls.setHandlers({
 });
 
 registration.status; // 'supported' | 'unsupported'
+registration.mediaSession; // 'supported' | 'unsupported'
 registration.actions; // registered actions, e.g. ['togglemicrophone', 'hangup']
 registration.unsupported; // actions the browser refused; nothing is faked for them
+audio.hardwareControls.isMuted; // last reported call mute state
+audio.hardwareControls.setMuted(true); // syncs the system microphone indicator
 ```
 
 Registering is opt-in, so the SDK does not overwrite handlers your application

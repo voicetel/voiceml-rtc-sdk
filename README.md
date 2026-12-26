@@ -47,11 +47,11 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - **Pluggable `Transport` seam** — swap in a mock transport for tests or provide a custom transport implementation.
 
 ### 🎧 Audio, Preflight and Push
-- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](docs/headsets.md).
-- **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](docs/meeting-media.md).
-- **`device.messages`** — text messages at the device's own address: SMS that reach its extension, and messages between extensions, with delivered and read receipts. A text counts as taken only once your handler has finished with it. See [docs/messaging.md](docs/messaging.md).
+- **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/headsets.md).
+- **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md).
+- **`device.messages`** — text messages at the device's own address: SMS that reach its extension, and messages between extensions, with delivered and read receipts. A text counts as taken only once your handler has finished with it. See [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
-- **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](docs/push.md).
+- **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md).
 
 ### 🧪 Tested Offline
 - Full unit and integration test suite running against an in-memory fake SIP registrar, fake WebSocket, and headless WebRTC session description handler — zero network sockets and zero browser binaries required.
@@ -90,7 +90,7 @@ Without a bundler, load the browser build, which includes `sip.js`, and use the 
 </script>
 ```
 
-Pin the version, as above, so the page cannot change under you. See [docs/browser-bundle.md](docs/browser-bundle.md).
+Pin the version, as above, so the page cannot change under you. See [docs/browser-bundle.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/browser-bundle.md).
 
 ### GitHub Packages
 
@@ -105,10 +105,10 @@ GitHub Packages needs a GitHub token with `read:packages` even for public packag
 
 ### Requirements
 
-- **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`), on one of the [minimum runtime versions](docs/runtime-support.md) below or newer. The package is ES2022 with no polyfills. Live browser checks cover Chromium, Firefox and Safari on macOS; [what is not checked in Safari](docs/sip-transport.md#safari-validation), and Safari on iOS, is listed apart. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
+- **Runtime:** a secure context with WebRTC (`RTCPeerConnection` and `navigator.mediaDevices.getUserMedia`), on one of the [minimum runtime versions](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/runtime-support.md) below or newer. The package is ES2022 with no polyfills. Automated and manual live checks, and what is not checked in Safari on macOS or Safari on iOS, are described in [docs/live-testing.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/live-testing.md) and [Safari validation](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/sip-transport.md#safari-validation); none runs in CI. Test playback, microphone permissions and wake behavior in the target browser, Electron or Capacitor runtime before deployment.
 - **Network:** WSS for signalling, and outbound UDP from the client to the platform's media servers for the audio. See [Network and TURN](#network-and-turn).
 - **Tooling / Node:** Node.js `>=20.19` for building and running tests.
-- **TypeScript** (optional): 5.3 or later, with `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
+- **TypeScript** (optional): the declarations are built and tested with TypeScript 6. Use `node16`, `nodenext`, `bundler` or `node10` module resolution. ESM and CommonJS projects both work.
 - **Peer dependency:** `sip.js` `0.21.2`, exactly: the SDK relies on internals of this version.
 - **Server credential:** a VoiceML access token minted on your backend.
 
@@ -122,7 +122,7 @@ GitHub Packages needs a GitHub token with `read:packages` even for public packag
 | Android System WebView | 103 |
 | Electron | 20 |
 
-On iOS, every browser and WKWebView (Capacitor included) runs the system WebKit, so the minimum there is the iOS version. On Android it is the System WebView version. CI checks the built package against these versions ([how](docs/runtime-support.md#the-gate)).
+On iOS, every browser and WKWebView (Capacitor included) runs the system WebKit, so the minimum there is the iOS version. On Android it is the System WebView version. CI checks the built package against these versions ([how](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/runtime-support.md#the-gate)).
 
 ### Network and TURN
 
@@ -149,15 +149,15 @@ const session = (await fetch('/api/token').then((r) => r.json())) as {
 const device = new Device(session.token, { sip: { iceServers: session.iceServers } });
 ```
 
-The TURN key never reaches the browser. [examples/cloudflare-turn](examples/cloudflare-turn) sets this up, with [examples/token-server](examples/token-server) issuing both the token and the TURN credentials. TURN through Cloudflare to the VoiceML media servers has not been validated live yet, so test calls from your users' networks before relying on it.
+The TURN key never reaches the browser. [examples/cloudflare-turn](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cloudflare-turn) sets this up, with [examples/token-server](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/token-server) issuing both the token and the TURN credentials. TURN through Cloudflare to the VoiceML media servers has not been validated live yet, so test calls from your users' networks before relying on it.
 
 ## 🏁 Quickstart
 
 ### 1. Mint an access token on your server
 
-The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. Use the dependency-free [token server](examples/token-server) or your own endpoint; the examples read the token from the endpoint's JSON response.
+The browser never sees your API key. Your backend signs a short-lived VoiceML access token for the signed-in user: an HS256 JWT in the platform's access-token format, signed with an API key's secret. Use the dependency-free [token server](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/token-server) or your own endpoint; the examples read the token from the endpoint's JSON response.
 
-`outgoing.application_sid` selects the TwiML application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](examples/token-server).
+`outgoing.application_sid` selects the TwiML application that `connect()` runs; leave `outgoing` out for a device that only takes calls. The platform refuses a token that lives longer than 24 hours. A complete server is in [examples/token-server](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/token-server).
 
 ### 2. Register and call from the browser
 
@@ -226,30 +226,30 @@ const call = await device.connect({
 });
 ```
 
-The token must grant it with `grants.voice.outgoing.direct: true`; the call is refused otherwise. No application runs: there is no TwiML, recording or callback to the application, and `call.parameters.CallSid` is absent. The callee is expanded at the account domain and the caller keeps its provisioned extension as the SIP user. `CallingName` is optional on a direct call: its sanitized value becomes the SIP From display name, while blank falls back to the extension. Camera video is described in [docs/meeting-media.md](docs/meeting-media.md).
+The token must grant it with `grants.voice.outgoing.direct: true`; the call is refused otherwise. No application runs: there is no TwiML, recording or callback to the application, and `call.parameters.CallSid` is absent. The callee is expanded at the account domain and the caller keeps its provisioned extension as the SIP user. `CallingName` is optional on a direct call: its sanitized value becomes the SIP From display name, while blank falls back to the extension. Camera video is described in [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md).
 
 ## 🧪 Examples
 
-Runnable examples and focused guides are in [`examples/`](examples). CI builds the runnable examples against the current source.
+Runnable examples and focused guides are in [`examples/`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples). CI builds the runnable examples against the current source.
 
 | Example | What it shows |
 | --- | --- |
-| [`token-server`](examples/token-server) | Minting short-lived access tokens in Node, with no dependencies |
-| [`browser-quickstart`](examples/browser-quickstart) | Register, call, answer or reject, mute, DTMF, hang up, and safe token renewal from a plain HTML page |
-| [Camera video and in-call messaging](examples/media-and-messaging.md) | Local and remote camera video, plus JSON application messages within a call |
-| [Text messages and receipts](docs/messaging.md) | Receive and send SMS or extension texts with `device.messages`, including delivered and read receipts |
-| [`twilio-migration`](examples/twilio-migration) | The same call flow on `@twilio/voice-sdk` and on this SDK, side by side |
-| [`cloudflare-turn`](examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
-| [`cdn-script-tag`](examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
-| [`react`](examples/react) | A `useDevice` hook and a dialer component |
-| [`electron`](examples/electron) and [`capacitor`](examples/capacitor) | Minimal desktop and mobile shells |
+| [`token-server`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/token-server) | Minting short-lived access tokens in Node, with no dependencies |
+| [`browser-quickstart`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/browser-quickstart) | Register, call, answer or reject, mute, DTMF, hang up, and safe token renewal from a plain HTML page |
+| [Camera video and in-call messaging](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/examples/media-and-messaging.md) | Local and remote camera video, plus JSON application messages within a call |
+| [Text messages and receipts](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md) | Receive and send SMS or extension texts with `device.messages`, including delivered and read receipts |
+| [`twilio-migration`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/twilio-migration) | The same call flow on `@twilio/voice-sdk` and on this SDK, side by side |
+| [`cloudflare-turn`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
+| [`cdn-script-tag`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
+| [`react`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/react) | A `useDevice` hook and a dialer component |
+| [`electron`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/electron) and [`capacitor`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/capacitor) | Minimal desktop and mobile shells |
 
 ## 🔑 Authentication
 
 The browser never holds a SIP password. Your server mints a short-lived VoiceML access token (JWT carrying `grants.identity` — 1 to 121 ASCII letters, digits, or underscores) and hands it to the client:
 
 - `SipTransport` authenticates SIP digest challenges (`401` / `407`) using `grants.identity` as the digest username, the raw access token as the digest password, and an extra `token="<JWT>"` digest parameter.
-- `Device` emits `tokenWillExpire` `tokenRefreshMs` milliseconds before `exp` (default `10000` ms). It counts from the first `register()` or `connect()`: until then, check the age of the token yourself. See [The expiry notice](docs/state-machines.md#the-expiry-notice).
+- `Device` emits `tokenWillExpire` `tokenRefreshMs` milliseconds before `exp` (default `10000` ms). It counts from the first `register()` or `connect()`: until then, check the age of the token yourself. See [The expiry notice](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/state-machines.md#the-expiry-notice).
 - A token that expired all the same, for example during sleep, is reported with [error `20104`](#-error-handling).
 - Call `device.updateToken(freshToken)` to rotate the credential without tearing down an active call.
 - Pass a custom `credentials(token, domain)` resolver in `SipTransportOptions` if your deployment uses a custom token layout.
@@ -262,21 +262,23 @@ The browser never holds a SIP password. Your server mints a short-lived VoiceML 
 | --- | --- | --- |
 | `new Device(token, options)` | constructor | Creates a device in `unregistered` state without opening a socket |
 | `register()` / `unregister()` | method | Registers or unregisters the identity for incoming calls |
-| `connect({ params, rtcConfiguration, rtcConstraints })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists, except a microphone the browser refused, which ends the call with `disconnect`, then `error` 31401 or 31402. Works even when unregistered |
+| `connect({ params, rtcConfiguration, rtcConstraints, connectToken, direct })` | method | Awaits initial input/signalling setup, then resolves an outgoing `Call`; early setup failures reject before a Call exists, except a microphone the browser refused, which ends the call with `disconnect`, then `error` 31401 or 31402. `connectToken` takes over a call handoff; `direct: true` rings a `client:<identity>` without the application. Works even when unregistered |
 | `updateToken(token)` | method | Rotates the access token and re-registers without dropping active calls |
 | `updateOptions(options)` | method | Updates `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`, `codecPreferences`, `disableAudioContextSounds`, `dscp`, `edge`, `fileInputStream`, `logLevel`, `maxAverageBitrate`, `maxCallSignalingTimeoutMs`, `reportEdgeHint`, `sounds`, `tokenRefreshMs` |
-| `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](docs/push.md) |
+| `handlePushNotification(payload)` / `declinePushCall(callId)` | method | Hands a native wake, call-ended push or unchanged Client Call Notification to the SDK, and declines a pushed call before its INVITE arrives. A bridge token is redeemed once on the next authenticated REGISTER. See [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md) |
 | `disconnectAll()` / `destroy()` | method | Ends active calls or tears down registration, socket, and listeners |
+| `Device.State`, `Device.EventName`, `Device.SoundName`, `Device.packageName`, `Device.version`, `Device.extension`, `Device.audioContext`, `Device.isSupported` | static | Runtime constants, event and sound names, package metadata, and browser support detection |
+| `Device.runPreflight(token, options?)` | static method | Starts a preflight test and returns a `PreflightTest` at once. See [PreflightTest](#preflighttest) |
 | `state`, `token`, `identity`, `edge`, `home`, `isBusy`, `calls` | accessor | Current device state and call list, plus actual platform-reported edge/home metadata when available |
 | `capabilities` | accessor | Which additive multi-call controls this device and transport support, and why an unsupported control is not available |
-| `connectAdditional()`, `answerWaiting()`, `swapCall()`, `handoffMedia()`, `consult()`, `cancelConsult()`, `completeConsultTransfer()`, `startThreeWay()`, `handoffCall()` | method | Additive multi-call controls: second calls, waiting calls, swap, consultation, media handoff and device handoff; capability-detected, reporting `unsupported` with a reason instead of emulating. See [docs/multi-call.md](docs/multi-call.md) |
+| `connectAdditional()`, `answerWaiting()`, `swapCall()`, `handoffMedia()`, `consult()`, `cancelConsult()`, `completeConsultTransfer()`, `startThreeWay()`, `handoffCall()` | method | Additive multi-call controls: second calls, waiting calls, swap, consultation, media handoff and device handoff; capability-detected, reporting `unsupported` with a reason instead of emulating. See [docs/multi-call.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/multi-call.md) |
 | `activeCalls`, `heldCalls`, `waitingCalls` | accessor | Snapshots of calls being set up or active, calls on hold, and pending incoming calls |
-| `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices |
-| `meeting` | accessor | Camera selection and opt-in camera video on an open call, with explicit capability results and complete track cleanup. Calls start audio-only; screen sharing and meeting handoff remain unsupported. See [docs/meeting-media.md](docs/meeting-media.md) |
-| `messages` | accessor | Text messages: `setHandler()`, `send()`, `markRead()` and the `receipt` event. Without a handler texts are refused, so the platform keeps them. See [docs/messaging.md](docs/messaging.md) |
-| `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](docs/push.md)), and error notifications |
+| `audio` | accessor | Microphones and speakers: which there are, which are used, and the capture constraints. The chosen microphone is acquired at once and retained across calls; speakers are a collection several of which can play at once, with `delete()` and `test()`. `null` without media devices, or when the transport lacks `useInput` or both `useOutput` and `useOutputs` |
+| `meeting` | accessor | Camera selection and opt-in camera video on an open call, with explicit capability results and complete track cleanup. Calls start audio-only; screen sharing and meeting handoff remain unsupported. See [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md) |
+| `messages` | accessor | Text messages: `isSupported`, `setHandler()`, `send()`, `markRead()` and the `receipt` event. `setHandler(null)` is a no-op on an unsupported transport; a non-null handler and `send()` throw `NotSupportedError`. Without a handler texts are refused, so the platform keeps them. See [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md) |
+| `registering`, `registered`, `unregistered`, `destroyed`, `incoming`, `incomingPush`, `callEndedPush`, `wakeTimeout`, `tokenWillExpire`, `error` | event | Typed lifecycle, push wake ([docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md)), and error notifications |
 
-For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and per-Device `enumerateDevices`, `getUserMedia`, `MediaStream` and `RTCPeerConnection` overrides. Edge names are opaque hints: VoiceML automatic account-domain routing or explicit SIP settings always choose the route. Constructor overrides are creation-only and isolated to one Device. See the [compatibility matrix](docs/twilio-compatibility.md).
+For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and per-Device `enumerateDevices`, `getUserMedia`, `MediaStream` and `RTCPeerConnection` overrides. `edge` accepts names, arrays, and the value `'roaming'` as opaque hints: VoiceML automatic account-domain routing or explicit SIP settings always choose the route. Constructor overrides are creation-only and isolated to one Device. See the [compatibility matrix](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/twilio-compatibility.md) and the complete [API reference](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/api-reference.md#deviceoptions) for every constructor option.
 
 ### `Call`
 
@@ -288,23 +290,27 @@ For Twilio migration, the constructor also accepts `edge` / `reportEdgeHint` and
 | `hold(onHold?)` / `isOnHold()` | method | Puts an open call on hold, or takes it off: a re-INVITE whose media is `sendonly` while held, so the device's microphone and playback are silenced and the far side may hear the platform's hold music, and `sendrecv` again on resume. Resolves once the platform accepted the change; a hold already in force resolves at once. A VoiceML extension |
 | `sendDigits(digits)` | method | Returns `void`; sends DTMF (`0–9`, `*`, `#`, `w` for 500 ms pause) over RFC 4733 RTP or SIP `INFO`. Digits given while the call rings are kept and sent once it opens |
 | `sendMessage(message)` | method | Returns the generated `voiceEventSid` immediately, then sends an in-dialog `CallMessage` over SIP `MESSAGE`. A message given while the call rings is kept and sent once the call opens. After acceptance, `messageSent` carries exactly `{ content, contentType, messageType, voiceEventSid }`: the first three as the application passed them, with the generated `voiceEventSid`. An omitted `contentType` stays `undefined` there and defaults to `application/json` only on the wire |
-| `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously |
+| `postFeedback(score?, issue?)` | method | Publishes call-quality feedback, including after the call ends. Scores are `1`–`5` (or `'One'`–`'Five'`); issues are `one-way-audio`, `choppy-audio`, `dropped-call`, `audio-latency`, `noisy-call`, `echo`. An omitted score means the user declined. Resolves after the first send attempt or buffering; invalid scores/issues throw synchronously |
 | `status()` | method | Returns `pending`, `connecting`, `ringing`, `open`, `reconnecting`, or `closed` |
 | `parameters`, `customParameters`, `direction`, `codec`, `callerInfo`, `outboundConnectionId` | accessor | Call metadata, custom parameters, negotiated codec, caller verification and the stable client-minted temporary connection ID where the transport supplies one. Incoming calls expose a sanitized SIP `From` display name as `parameters.DisplayName` when present (2–64 code points, controls/quotes/backslashes dropped, whitespace collapsed; withheld for anonymous callers); it never changes `parameters.From`, routing or identity and is a separate additive field awaiting interface-contract approval before the dashboard uses it |
 | `getLocalStream()` / `getRemoteStream()` | method | Active local and remote `MediaStream` instances |
+| `getPeerConnection()` | method | The call's `RTCPeerConnection` where the transport exposes one |
+| `connectToken` | accessor | Reconnect envelope another `Device`'s `connect({ connectToken })` takes this call over with, or `undefined` without a CallSid or reconnect credential |
+| `setLocalStream(stream)` | method | Replaces the sent audio stream once the call's media is up |
+| `Call.State`, `Call.CallDirection`, `Call.Codec`, `Call.MediaFailure`, `Call.IceGatheringFailureReason`, `Call.FeedbackIssue`, `Call.FeedbackScore` | static | Status, direction, codec, media-failure and feedback constants |
 | `ringing`, `accept`, `disconnect`, `cancel`, `reject`, `mute`, `reconnecting`, `reconnected`, `audio`, `sample`, `volume`, `warning`, `warning-cleared`, `messageSent`, `messageReceived`, `error` | event | Typed call lifecycle, media, quality, and messaging events |
 
 ### Multi-call controls
 
-The additive multi-call surface is capability-detected: read `device.capabilities`, then use `device.connectAdditional()`, `device.answerWaiting()`, `device.swapCall()`, `device.consult()`, `device.cancelConsult()`, `device.handoffMedia()`, and `device.handoffCall()`. Each returns `{ status: 'ok', value? }` or `{ status: 'unsupported', reason }`; unsupported controls change nothing. `call.hold()` and `call.isOnHold()` are the existing hold controls, and a held call is isolated from the device's microphone and remote playback. Transfer completion and three-way mixing report `unsupported` because the platform signalling available to the browser does not carry them. See [docs/multi-call.md](docs/multi-call.md).
+The additive multi-call surface is capability-detected: read `device.capabilities`, then use `device.connectAdditional()`, `device.answerWaiting()`, `device.swapCall()`, `device.consult()`, `device.cancelConsult()`, `device.handoffMedia()`, and `device.handoffCall()`. Each returns `{ status: 'ok', value? }` or `{ status: 'unsupported', reason }`; unsupported controls change nothing. `call.hold()` and `call.isOnHold()` are the existing hold controls, and a held call is isolated from the device's microphone and remote playback. Transfer completion and three-way mixing report `unsupported` because the platform signalling available to the browser does not carry them. See [docs/multi-call.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/multi-call.md).
 
 ### `SipTransportOptions`
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `domain` | from the token | SIP registrar domain. The token names its account, and the platform takes the device to the account's first domain with registration enabled, which is where `client:` calls are sent. Set it for another domain (`<tenant>.vml.voice.tel`), or for a token that names no account |
+| `domain` | required for `new SipTransport`; derived from token for `Device`'s `sip` | SIP registrar domain. Direct `new SipTransport(options)` requires a non-empty `domain`. On `Device`, `sip.domain` may be omitted: the token's account names the device's client domain (`<account-sid>.vml.voice.tel`, which the platform resolves), and `client:` calls go there. Set it for another domain (`<tenant>.vml.voice.tel`), or for a token that names no account |
 | `server` | `wss://<domain>:8443` | Secure WebSocket URI of the SIP edge. Required for a domain outside `vml.voice.tel` |
-| `edge` | none | Opaque Twilio-compatible routing hint. Names, arrays and `roaming` never override account-domain or explicit SIP routing |
+| `edge` | none | Opaque Twilio-compatible routing hint. Names, arrays, and the value `'roaming'` are accepted as opaque values and never override account-domain or explicit SIP routing |
 | `reportEdgeHint` | `false` | Sends a bounded, sanitized `X-VoiceML-Edge-Hint` on REGISTER/outgoing INVITE for debugging; has no routing effect |
 | `iceServers` | Public Google and Cloudflare STUN | STUN / TURN servers passed to `RTCPeerConnection` |
 | `iceGatheringTimeoutMs` | `2000` | The longest a call waits for its ICE candidates before it is sent |
@@ -319,6 +325,12 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | `keepAliveIntervalMs` | `10000` | After how long without a message the signalling connection is checked. One on which nothing arrives for 5 more seconds is opened again. `0` leaves only the checks when the browser comes online or the page is shown |
 | `dtmfPauseMs` | `500` | Duration of each `w` pause in `sendDigits()` |
 | `credentials` | `resolveTokenCredentials` | Custom access-token-to-SIP-credentials resolver |
+| `push` | none | Mobile push adapter (`PushAdapter`) for RFC 8599 registration and wake recovery. See [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md) |
+| `appName` / `appVersion` | none | Application name and version included with feedback/EndpointEvents metadata when the built-in transport is used |
+| `endpointEventsUrl` | hosted VoiceML endpoint | Explicit custom HTTPS EndpointEvents URL |
+| `userAgentString` | sip.js default | SIP `User-Agent` header value; a control character is refused with `InvalidArgumentError` |
+| `transportConstructor` / `transportOptions` | none | Custom sip.js transport constructor and options, for tests or custom WebRTC environments |
+| `sessionDescriptionHandlerFactory` | none | Custom sip.js session-description handler factory; authoritative over the SDK's runtime adapter |
 
 ### `device.audio` (`AudioHelper`)
 
@@ -329,12 +341,16 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | `speakerDevices` / `ringtoneDevices` | accessor | Where calls and the ringtone play: `set()`, `get()`, `delete()`, `test()`. Needs `isOutputSelectionSupported` |
 | `setAudioConstraints(c)` / `unsetAudioConstraints()` | method | Capture constraints for the microphone |
 | `addProcessor(p, isRemote?)` / `removeProcessor(p, isRemote?)` | method | Process the local or the remote audio with your own `AudioProcessor` |
+| `isOutputSelectionSupported` / `isVolumeSupported` | field | Whether the browser exposes `setSinkId()` or Web Audio input levels |
+| `inputStream` / `localProcessedStream` / `remoteProcessedStream` / `processedStream` | accessor | The held or processed input stream, local/remote processor output, and the deprecated alias of `localProcessedStream` |
+| `outputDevice` | accessor | The first speaker in use, or `null` |
+| `audioConstraints` / `inputConstraints` | accessor | Constraints set by `setAudioConstraints()` and the effective capture constraints |
 | `capabilities` | accessor | Browser features as explicit `'supported'` / `'unsupported'`: `getUserMedia`, `getDisplayMedia`, `enumerateDevices`, `deviceChange`, `outputSelection`, `outputPlayback`, `audioContext`, `inputVolume`, `permissionQuery`, `mediaSession`, `microphoneActivity`, and `bluetoothHeadsetControl` (unsupported; browsers expose no headset call-button API) |
 | `listDevices()` | method | Microphones, speakers and selected devices with human labels, and no device or group identifiers |
 | `checkMicrophonePermission()` / `requestMicrophonePermission()` | method | Read permission state without prompting, or ask for microphone access from a gesture; maps refusals to 31401/31402 with recovery guidance |
 | `testMicrophone(options?)` / `testOutput(options?)` | method | Measure input level with the call volume meter, or play a test tone through the selected/default speaker; reports `completed`, `failed` or `unsupported` |
 | `runDiagnostics(options?)` | method | One identifier-free report of capabilities, permission, device labels, mute state and optional input/output self-tests |
-| `hardwareControls` / `muted` | accessor | Opt-in Media Session hardware controls (`setHandlers()`, `clear()`) and the device's mute state, kept in sync with `call.mute()` and the system microphone indicator |
+| `hardwareControls` / `muted` | accessor | Opt-in Media Session hardware controls (`capabilities`, `setHandlers()`, `clear()`, `isMuted`, `setMuted()`) and the device's mute state, kept in sync with `call.mute()` and the system microphone indicator |
 | `incoming()` / `outgoing()` / `disconnect()` / `digits()` | method | Turn the SDK's sounds on or off (see [Sounds](#sounds)) |
 | `deviceChange`, `inputVolume` | event | Devices plugged in or out, and the microphone level |
 
@@ -343,13 +359,13 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | Member | Kind | Summary |
 | --- | --- | --- |
 | `capabilities()` | method | Fresh report of `cameraSelection`, `video`, `screenShare` and `meetingHandoff`, each `supported` or `unsupported` with a reason |
-| `availableCameras` / `camera` | accessor | Browser video inputs by device ID, and the chosen camera or `null` |
+| `availableCameras` / `camera` | field / accessor | `availableCameras` is a `Map` of browser video inputs by device ID; `camera` is the chosen `MediaDeviceInfo` or `null` |
 | `refreshCameras()` / `selectCamera(id)` / `unsetCamera()` | method | Read the camera list, verify and choose a camera (stopping every probe track before resolving), or clear the choice |
 | `startVideo(call)` / `stopVideo(call)` | method | Add the selected/default camera to an open call with a re-INVITE, or remove SDK-owned video and stop its tracks. Start is idempotent; stop also accepts no call to stop all video owned by this device |
 | `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports `unsupported` and never calls `getDisplayMedia` |
 | `getVideoTracks(call)` / `getScreenShareTracks(call)` | method | Local camera video tracks on the call, or an empty screen-share list while screen sharing is unsupported |
 | `handoff(call)` | method | Meeting handoff; reports `unsupported` because the SDK has no meeting service interface |
-| `deviceChange` | event | The camera list changed, with a selected camera that was taken out |
+| `deviceChange` | event | The camera list changed; the argument carries a selected camera that was taken out, if any |
 
 ### `PreflightTest`
 
@@ -363,7 +379,7 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 
 ## 🚨 Error Handling
 
-Every transport, authorization, and media failure is a `VoiceMLError` with a Twilio-compatible numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. The SDK raises these itself:
+Every transport, authorization, and media failure is a `VoiceMLError` with a Twilio-compatible numeric `code`, plus `description`, `explanation`, `causes`, and `solutions`. Compare `error.code` with `ErrorCode`; the runtime `error.name` follows the platform's name vocabulary and may differ from the `ErrorCode` key (for example `SignalingConnectionClosed` raises `name === 'ConnectionError'`). The SDK raises these itself:
 
 | Code | `ErrorCode` constant | Meaning |
 | --- | --- | --- |
@@ -447,7 +463,7 @@ Misuse of the API is different: a call the code should not have made throws, or 
 
 The core API is Twilio Voice SDK–compatible: the `Device` and `Call` surface, state and event machines, and error codes follow it, with VoiceML additions and the migration notes below. Switch your backend token endpoint to mint a VoiceML access token, and swap the import. `new Device(token)` finds your account's client domain and its edge from the token.
 
-See the [Twilio Voice SDK compatibility matrix](docs/twilio-compatibility.md) for the complete core contract, VoiceML extensions and remaining gaps, or the [side-by-side migration example](examples/twilio-migration).
+See the [Twilio Voice SDK compatibility matrix](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/twilio-compatibility.md) for the complete core contract, VoiceML extensions and remaining gaps, or the [side-by-side migration example](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/twilio-migration).
 
 The promise boundaries: `register()` and `unregister()` reject
 operational failures and also announce them with the Device `error` event.
@@ -485,13 +501,13 @@ call.on('error', (error) => console.error(error));
 ### What matches
 
 - The core `Device` and `Call` events, their arguments and states; VoiceML additions are documented above.
-- What becomes of an exception in a listener, and of an `error` that nobody listens for; which errors are raised on the `Device` and which on the `Call`; and whether `error` comes before `disconnect` or after it. See [Events and exceptions](docs/state-machines.md#events-and-exceptions).
+- What becomes of an exception in a listener, and of an `error` that nobody listens for; which errors are raised on the `Device` and which on the `Call`; and whether `error` comes before `disconnect` or after it. See [Events and exceptions](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/state-machines.md#events-and-exceptions).
 - `sendDigits()` returns `void`. `sendMessage()` returns its `KX…` `voiceEventSid` synchronously, and `messageSent` follows signalling acceptance. Transport failures raise `error`, never an unhandled send rejection.
 - `new Device(token)`, with nothing else to configure.
 - The core methods and accessors of both, except for VoiceML additions and the unsupported members listed below.
 - The default call-quality events: the per-second sample batches (`quality-metrics-samples`), the network and audio quality warnings and their clearings, and the lost ICE connectivity. The sample batches go to the platform's `/v4/EndpointMetrics`; the rest goes to `/v4/EndpointEvents`, as `postFeedback` does. Where the platform refuses the sample batches (HTTP 400, 404, 405 or 410), they stop until the device has a new token or endpoint, and the warnings and feedback go on.
 - The `allowIncomingWhileBusy`, `closeProtection`, `dscp`, `fileInputStream`, `logLevel`, and `tokenRefreshMs` options.
-- The numeric code and the `name` of every error in [Error Handling](#-error-handling), and the quality warning names.
+- The numeric code of every error in [Error Handling](#-error-handling), and the quality warning names. The runtime `name` of a `VoiceMLError` follows the platform's error-name vocabulary and can differ from the `ErrorCode` key (see [Errors](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/api-reference.md#errors)); compare `code` with `ErrorCode`.
 
 ### Notes for migration
 
@@ -500,7 +516,7 @@ These are the behaviours a migration is most likely to meet:
 - A call whose signalling connection is back reports `reconnecting` until the media is back too: nobody can hear anything before that. `reconnecting` and `reconnected` follow the media as well as the signalling.
 - `updateOptions({ fileInputStream })` changes the calls in progress over to the new stream as well, all of them or none, and later calls start from it. A transport without `useInputStream` throws `NotSupportedError`, and a call that cannot change over raises the device's `error`. `device.audio` is not told of the stream.
 - With `fileInputStream` set, the microphone selection replaces file input for later calls too. Call `updateOptions({ fileInputStream })` again to return to file input.
-- The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others. `edge` names, arrays and `roaming` are accepted as opaque migration hints; they never become hostnames or replace those trusted routes. `device.edge` and `device.home` report actual authenticated platform metadata when it is supplied. `edge` names, arrays and `roaming` are accepted as opaque migration hints; they never become hostnames or replace those trusted routes. `device.edge` and `device.home` report actual authenticated platform metadata when it is supplied, with safe null/domain defaults otherwise.
+- The client domain of the token's account leads to the nearest edge. `sip.domain` and `sip.server` set others. `edge` names, arrays, and the value `'roaming'` are accepted as opaque migration values; they never become hostnames or replace those trusted routes. `device.edge` and `device.home` report actual authenticated platform metadata when it is supplied, with safe null/domain defaults otherwise.
 - A call's `rtcConfiguration` goes over the SDK's own: without `iceServers`, those of `sip.iceServers` are used, which a call can need to recover its audio.
 - The codec default is PCMU then Opus (`sip.codecPreferences`); `['opus', 'pcmu']` puts Opus first, with its in-band error correction.
 - A hangup made while the signalling connection is lost is kept for up to 60 seconds and sent on the next connection, so that the other party's call ends.
@@ -533,7 +549,7 @@ The sounds are not recordings. They are made in the SDK, so nothing is loaded fr
 const device = new Device(token, { sounds: { incoming: '/sounds/ring.mp3' } });
 ```
 
-The ringtone is played on `device.audio.ringtoneDevices` and the others on `speakerDevices`. A browser plays nothing until the user has clicked or typed in the page, so show an incoming call as well. A page with a content security policy needs `media-src data:` for the SDK's own sounds. [Ringing sounds](docs/ringing.md) has the rest.
+The ringtone is played on `device.audio.ringtoneDevices` and the others on `speakerDevices`. A browser plays nothing until the user has clicked or typed in the page, so show an incoming call as well. A page with a content security policy needs `media-src data:` for the SDK's own sounds. [Ringing sounds](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/ringing.md) has the rest.
 
 ### Codecs
 
@@ -620,29 +636,34 @@ npm test
 # Coverage report
 npm run test:coverage
 
-# Build ESM + CJS + .d.ts
+# Build ESM, CJS, types, and browser bundles
 npm run build
 
 # Run the local browser demo page (http://localhost:8080/demo/)
 npm run demo
 ```
 
-- `npm run build` writes ESM to `dist/esm` with its declarations in `dist/types`, and CommonJS with its declarations to `dist/cjs`. The source maps contain the source.
+- `npm run build` writes ESM to `dist/esm` with its declarations in `dist/types`, CommonJS with its declarations to `dist/cjs`, and the browser bundles to `dist/browser`. The source maps contain the source.
 - `npm test` runs offline without a prior build; once `dist/` exists, `tests/package.test.ts` also loads the built package with native ESM `import` and CommonJS `require`, and compiles TypeScript projects of each kind against the packed tarball. `npm run check:exports` checks the same resolution with `@arethetypeswrong/cli`.
 - `npm run demo` builds the package and serves a demo page at `http://localhost:8080/demo/` (override the port with `PORT`) that registers a device and places or takes calls.
 
 ## 📖 API Documentation
 
-- **Twilio Voice SDK compatibility and migration:** [docs/twilio-compatibility.md](docs/twilio-compatibility.md)
-- **State machines:** [docs/state-machines.md](docs/state-machines.md)
-- **Headsets and audio diagnostics:** [docs/headsets.md](docs/headsets.md)
-- **Multi-call controls and media handoff:** [docs/multi-call.md](docs/multi-call.md)
-- **Meeting media, camera selection and supported browsers:** [docs/meeting-media.md](docs/meeting-media.md)
-- **Text messages and receipts:** [docs/messaging.md](docs/messaging.md)
-- **SIP transport internals:** [docs/sip-transport.md](docs/sip-transport.md)
-- **Push wake:** [docs/push.md](docs/push.md)
-- **Runtime support:** [docs/runtime-support.md](docs/runtime-support.md)
-- **Security policy:** [SECURITY.md](SECURITY.md)
+- **API reference:** [docs/api-reference.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/api-reference.md)
+- **Twilio Voice SDK compatibility and migration:** [docs/twilio-compatibility.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/twilio-compatibility.md)
+- **State machines:** [docs/state-machines.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/state-machines.md)
+- **Headsets and audio diagnostics:** [docs/headsets.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/headsets.md)
+- **Multi-call controls and media handoff:** [docs/multi-call.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/multi-call.md)
+- **Meeting media, camera selection and supported browsers:** [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md)
+- **Text messages and receipts:** [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md)
+- **SIP transport internals:** [docs/sip-transport.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/sip-transport.md)
+- **Browser bundle:** [docs/browser-bundle.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/browser-bundle.md)
+- **Ringing sounds:** [docs/ringing.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/ringing.md)
+- **Live testing:** [docs/live-testing.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/live-testing.md)
+- **Push wake:** [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md)
+- **Runtime support:** [docs/runtime-support.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/runtime-support.md)
+- **Releasing:** [docs/release.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/release.md)
+- **Security policy:** [SECURITY.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Platform reference docs:** [voicetel.com/docs/api/v0.9/voiceml/](https://voicetel.com/docs/api/v0.9/voiceml/)
 - **SDK catalogue:** [voicetel.com/docs/voiceml-sdks/](https://voicetel.com/docs/voiceml-sdks/)
@@ -652,7 +673,7 @@ npm run demo
 
 - [Michael Mavroudis](https://github.com/mavroudis) — Lead Developer
 
-Contributions welcome. Open an issue describing the change you want to make, or send a pull request against `main`; [CONTRIBUTING.md](CONTRIBUTING.md) has the checks.
+Contributions welcome. Open an issue describing the change you want to make, or send a pull request against `main`; [CONTRIBUTING.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/CONTRIBUTING.md) has the checks.
 
 ## 💖 Sponsors
 

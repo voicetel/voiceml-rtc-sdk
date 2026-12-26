@@ -400,6 +400,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   static readonly EventName = {
     Error: 'error',
     Incoming: 'incoming',
+    IncomingPush: 'incomingPush',
+    CallEndedPush: 'callEndedPush',
+    WakeTimeout: 'wakeTimeout',
     Destroyed: 'destroyed',
     Unregistered: 'unregistered',
     Registering: 'registering',

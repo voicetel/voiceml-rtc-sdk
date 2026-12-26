@@ -38,7 +38,7 @@ on every CI run.
 The transitions below complete in either case: a call is released and a device
 is destroyed whatever a listener throws (`tests/listener-isolation.test.ts`).
 
-A `PreflightTest` (from `device.runPreflight()`) raises its events the same
+A `PreflightTest` (from `Device.runPreflight(token, options)`) raises its events the same
 way: a listener that throws stops the listeners after
 it. When `stop()` ends the test, what a `failed` listener throws comes out of
 `stop()`. When the network, the registration, the test call or a timer ends
@@ -67,7 +67,7 @@ released whatever a listener throws (`tests/preflight.test.ts`). A
 
 By the time `disconnect` is raised the device has let go of the call:
 `device.calls` does not have it and `isBusy` is false
-(`tests/call-error-order.test.ts`).
+(`tests/call.test.ts`, `tests/sip-state-machine.test.ts`).
 
 ## Device
 
@@ -183,7 +183,8 @@ States (`Call.State` / `CallStatus`): `pending`, `connecting`, `ringing`, `open`
 | non-`closed` | `mute(shouldMute = true)` | unchanged | `mute(isMuted, call)` only if state changed | no-op when `closed` |
 | any | `sendDigits(digits)` | unchanged | `error(err)` if transport send fails | returns `void`; throws `InvalidArgumentError` on chars outside `0-9*#w`; no-op when `closed` |
 | non-`closed` (with `CallSid`) | `sendMessage(msg)` | unchanged | `messageSent(msgWithSid)` after signalling acceptance, or `error(err)` | returns its generated `voiceEventSid` immediately; throws `InvalidArgumentError` on bad fields, `InvalidStateError` when `closed` or missing `CallSid` |
-| `closed` | `accept()` / `reject()` / `ignore()` / `disconnect()` / `mute()` | `closed` | none | no-op |
+| `closed` | `accept()` / `ignore()` / `disconnect()` / `mute()` | `closed` | none | no-op |
+| `closed` | `reject({ statusCode? })` | `closed` | none | no-op for omitted or valid `statusCode`; an unsupported `statusCode` still throws `InvalidArgumentError`, because it is validated before the state check |
 | `closed` | any transport event or completion of a send started earlier | `closed` | none | ignored |
 
 `sendDigits()` and `sendMessage()` keep their transport work asynchronous internally but return no promise. Transport failures raise `error`; an unawaited send therefore causes no unhandled rejection. Closing a call before its send completes suppresses that send's late `messageSent` or `error`.
