@@ -397,9 +397,9 @@ describe('media seams, leaving and failure paths', () => {
       session.setLayer('t1', 'high'),
     ]);
     expect(results.map((result) => result.status)).toEqual([
-      'ok', 'unsupported', 'ok', 'unsupported', 'ok', 'ok', 'ok', 'unsupported', 'unsupported',
+      'ok', 'unsupported', 'ok', 'unsupported', 'ok', 'ok', 'ok', 'unsupported', 'failed',
     ]);
-    for (const result of results.filter((item) => item.status === 'unsupported')) {
+    for (const result of results.filter((item) => item.status !== 'ok')) {
       expect(result.reason).toEqual(expect.any(String));
     }
     await expect(session.setLayer('t1', 'medium' as unknown as 'high')).rejects.toBeInstanceOf(InvalidArgumentError);
