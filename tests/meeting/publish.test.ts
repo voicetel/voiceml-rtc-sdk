@@ -653,6 +653,79 @@ describe('microphone selection, forced mute and shutdown', () => {
     expect(late.track.stopCount).toBe(1);
   });
 
+  it('restores publications on a new connection without stopping or duplicating active tracks', async () => {
+    const h = harness();
+    const mic = audioStream();
+    const camera = videoStream();
+    h.media.queueAudio(mic.stream).queueVideo(camera.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    await h.publisher.startVideo();
+    const oldPc = FakeRTCPeerConnection.instances[0]!;
+    const requestsBefore = h.publishRequests.length;
+    const callbacksBefore = h.audioCallbacks.length;
+
+    expect(await h.publisher.restore()).toEqual({ status: 'ok' });
+    expect(oldPc.closeCalls).toBe(1);
+    expect(FakeRTCPeerConnection.instances).toHaveLength(2);
+    const newPc = FakeRTCPeerConnection.instances[1]!;
+    expect(newPc.transceivers).toHaveLength(2);
+    expect(newPc.transceivers.map((item) => item.sender.track)).toEqual([mic.track, camera.track]);
+    expect(h.publishRequests).toHaveLength(requestsBefore + 1);
+    expect(h.publishRequests.at(-1)?.tracks).toEqual([
+      { mid: 'mid-1', source: 'mic' },
+      { mid: 'mid-2', source: 'camera' },
+    ]);
+    expect(mic.track.stopCount).toBe(0);
+    expect(camera.track.stopCount).toBe(0);
+    expect(h.publisher.getLocalAudioTrack()).toBe(mic.track);
+    expect(h.audioCallbacks).toHaveLength(callbacksBefore);
+
+    expect(await h.publisher.stopVideo()).toEqual({ status: 'ok' });
+    expect(camera.track.stopCount).toBe(1);
+    mic.track.end();
+    await waitFor(() => h.unpublishRequests.length >= 2);
+    expect(await h.publisher.restore()).toEqual({ status: 'ok' });
+    expect(newPc.closeCalls).toBe(1);
+  });
+
+  it('keeps active tracks through failed restore paths and publishes them on retry', async () => {
+    const publishFailure = harness();
+    const mic = audioStream();
+    publishFailure.media.queueAudio(mic.stream);
+    await publishFailure.publisher.setMicrophoneEnabled(true);
+    publishFailure.signaling.publish.mockRejectedValueOnce(new Error('publish down'));
+    expect(await publishFailure.publisher.restore()).toMatchObject({ status: 'failed' });
+    expect(mic.track.stopCount).toBe(0);
+    expect(publishFailure.publisher.getLocalAudioTrack()).toBe(mic.track);
+    expect(await publishFailure.publisher.restore()).toEqual({ status: 'ok' });
+
+    const addFailure = harness();
+    const mic2 = audioStream('mic-2');
+    addFailure.media.queueAudio(mic2.stream);
+    await addFailure.publisher.setMicrophoneEnabled(true);
+    FakeRTCPeerConnection.addTransceiverFailure = new Error('add refused');
+    expect(await addFailure.publisher.restore()).toMatchObject({ status: 'failed' });
+    expect(mic2.track.stopCount).toBe(0);
+    expect(addFailure.publisher.getLocalAudioTrack()).toBe(mic2.track);
+    FakeRTCPeerConnection.addTransceiverFailure = undefined;
+    expect(await addFailure.publisher.restore()).toEqual({ status: 'ok' });
+
+    const noRtc = harness();
+    const mic3 = audioStream('mic-3');
+    noRtc.media.queueAudio(mic3.stream);
+    await noRtc.publisher.setMicrophoneEnabled(true);
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    expect(await noRtc.publisher.restore()).toMatchObject({ status: 'unsupported' });
+    expect(mic3.track.stopCount).toBe(0);
+    expect(noRtc.publisher.getLocalAudioTrack()).toBe(mic3.track);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    expect(await noRtc.publisher.restore()).toEqual({ status: 'ok' });
+
+    expect(await noRtc.publisher.stopVideo()).toEqual({ status: 'ok' });
+    noRtc.publisher.destroy();
+    expect(await noRtc.publisher.restore()).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+  });
+
   it('refuses replacement when the sender is missing and handles non-video screen capture without audio', async () => {
     const h = harness();
     const mic = audioStream();

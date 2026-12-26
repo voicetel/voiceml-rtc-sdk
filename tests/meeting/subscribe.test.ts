@@ -590,6 +590,106 @@ describe('local speaking, usage, output devices and cleanup', () => {
     });
   });
 
+  it('resets the receive connection, keeps layer overrides and restarts usage on the new connection', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    const tracks = [track('c1', 'p2', 'camera')];
+    h.setView(view(tracks, { activeSpeakerId: 'p2' }));
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.answerRequests).toHaveLength(1);
+    const firstPc = FakeReceivePeerConnection.instances[0]!;
+    const remote = new FakeMediaTrack('video', 'remote-c1');
+    firstPc.emitTrack('rmid-1', remote);
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toEqual({ status: 'ok' });
+    firstPc.statsBytes = 100;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.usageRequests.at(-1)).toEqual({ bytesReceived: 100, seconds: 10 });
+
+    h.subscriber.reset();
+    h.subscriber.reset();
+    expect(firstPc.closed).toBe(true);
+    expect(remote.stopCount).toBe(1);
+    expect(h.subscriber.getReceivedTracks()).toEqual([]);
+    expect(h.unsubscribeRequests).toEqual([]);
+    await expect(h.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+
+    h.setView(view(tracks, { activeSpeakerId: 'p2' }));
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.answerRequests).toHaveLength(2);
+    // The application's low override survives the reset; the default would have been high.
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'c1', layer: 'low' }]);
+    const secondPc = FakeReceivePeerConnection.instances[1]!;
+    expect(secondPc).not.toBe(firstPc);
+    const replacement = new FakeMediaTrack('video', 'remote-replacement');
+    secondPc.emitTrack('rmid-2', replacement);
+    expect(h.subscriber.getReceivedTrack('c1')).toMatchObject({
+      trackId: 'c1', mid: 'rmid-2', source: 'camera', layer: 'low', track: replacement,
+    });
+    secondPc.statsBytes = 250;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.usageRequests.at(-1)).toEqual({ bytesReceived: 250, seconds: 10 });
+
+    h.subscriber.destroy();
+    h.subscriber.reset();
+    expect(secondPc.closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('drops a stale subscribe response that settles after reset', async () => {
+    let resolveSubscribe!: (value: MeetingSubscribeResponse) => void;
+    const h = makeSubscriber({
+      subscribe: () => new Promise<MeetingSubscribeResponse>((resolve) => { resolveSubscribe = resolve; }),
+    });
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => h.subscribeRequests.length === 1);
+    h.subscriber.reset();
+    resolveSubscribe({ sdp: 'stale-offer', tracks: [{ trackId: 'c1', mid: 'stale-mid' }] });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.answerRequests).toEqual([]);
+    expect(FakeReceivePeerConnection.instances).toEqual([]);
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+  });
+
+  it('ignores stale answer, layer and unsubscribe results after reset', async () => {
+    let resolveAnswer!: () => void;
+    const h = makeSubscriber();
+    h.signaling.answer.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveAnswer = resolve; }));
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => FakeReceivePeerConnection.instances.length === 1);
+    const firstPc = FakeReceivePeerConnection.instances[0]!;
+    h.subscriber.reset();
+    resolveAnswer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(firstPc.closed).toBe(true);
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    let resolveLayers!: () => void;
+    const layered = makeSubscriber();
+    layered.signaling.layers.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveLayers = resolve; }));
+    layered.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => layered.answerRequests.length === 1);
+    const setting = layered.subscriber.setLayer('c1', 'low');
+    await waitFor(() => layered.signaling.layers.mock.calls.length === 1);
+    layered.subscriber.reset();
+    resolveLayers();
+    await expect(setting).resolves.toMatchObject({ status: 'failed' });
+
+    let resolveUnsubscribe!: (value: MeetingUnsubscribeResponse) => void;
+    const unsub = makeSubscriber({
+      unsubscribe: () => new Promise<MeetingUnsubscribeResponse>((resolve) => { resolveUnsubscribe = resolve; }),
+    });
+    unsub.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => unsub.answerRequests.length === 1);
+    unsub.subscriber.onTrackUnpublished(track('c1', 'p2', 'camera'));
+    await waitFor(() => unsub.unsubscribeRequests.length === 1);
+    unsub.subscriber.reset();
+    resolveUnsubscribe({ sdp: 'stale-unsubscribe-offer' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(unsub.answerRequests).toHaveLength(1);
+  });
+
   it('works through a session and the fake meeting server', async () => {
     const server = new FakeMeetingServer({
       snapshot: {
