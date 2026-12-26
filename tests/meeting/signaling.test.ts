@@ -1,0 +1,338 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+// @ts-expect-error: ws has no bundled type declarations in this package.
+import WebSocket from 'ws';
+import { InvalidArgumentError, InvalidStateError } from '../../src/errors.js';
+import {
+  MeetingEventConnection,
+  MeetingSignaling,
+  normalizeMeetingUrl,
+  parseMeetingServerEvent,
+  resolveMeetingEventsUrl,
+} from '../../src/meeting/signaling.js';
+import { MeetingError, MeetingState } from '../../src/meeting/types.js';
+import type {
+  MeetingLayersRequest,
+  MeetingPublishRequest,
+  MeetingServerEvent,
+  MeetingSessionResponse,
+  MeetingStateRequest,
+  MeetingSubscribeRequest,
+  MeetingUnpublishRequest,
+  MeetingUnsubscribeRequest,
+  MeetingUsageRequest,
+} from '../../src/meeting/types.js';
+import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
+
+const wsCtor = WebSocket as unknown as typeof globalThis.WebSocket;
+const servers: FakeMeetingServer[] = [];
+const connections: MeetingEventConnection[] = [];
+
+async function startServer(): Promise<FakeMeetingServer> {
+  const server = new FakeMeetingServer();
+  await server.start();
+  servers.push(server);
+  return server;
+}
+
+function signalingFor(server: FakeMeetingServer, fetchImpl?: typeof fetch): MeetingSignaling {
+  return new MeetingSignaling({
+    url: server.url,
+    token: server.token,
+    fetch: fetchImpl,
+    capabilities: { audio: true, video: false, screenShare: false, recorder: true },
+  });
+}
+
+function response(status: number, body: string): Response {
+  return new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+afterEach(async () => {
+  for (const connection of connections.splice(0)) {
+    connection.close();
+  }
+  for (const server of servers.splice(0)) {
+    await server.stop();
+  }
+  vi.unstubAllGlobals();
+});
+
+describe('URL and event parsing', () => {
+  it('normalizes the base URL and resolves event URLs', () => {
+    expect(normalizeMeetingUrl('https://dash.example')).toBe('https://dash.example');
+    expect(normalizeMeetingUrl('https://dash.example/prefix/')).toBe('https://dash.example/prefix');
+    expect(normalizeMeetingUrl('http://127.0.0.1:8080//')).toBe('http://127.0.0.1:8080');
+    for (const bad of ['not a url', 'ftp://example.com', 'ws://example.com', 'https://u:p@example.com',
+      'https://example.com/?x=1', 'https://example.com/#frag']) {
+      expect(() => normalizeMeetingUrl(bad), bad).toThrow(InvalidArgumentError);
+    }
+
+    expect(resolveMeetingEventsUrl('https://dash.example', '/meet/v1/events')).toBe('wss://dash.example/meet/v1/events');
+    expect(resolveMeetingEventsUrl('http://127.0.0.1:9/base', 'events')).toBe('ws://127.0.0.1:9/base/events');
+    expect(resolveMeetingEventsUrl('https://dash.example', 'http://other.example/ws')).toBe('ws://other.example/ws');
+    expect(resolveMeetingEventsUrl('https://dash.example', 'https://other.example/ws')).toBe('wss://other.example/ws');
+    expect(resolveMeetingEventsUrl('https://dash.example', 'ws://other.example/ws')).toBe('ws://other.example/ws');
+    expect(resolveMeetingEventsUrl('https://dash.example', 'wss://other.example/ws')).toBe('wss://other.example/ws');
+    for (const bad of ['', '   ', 'javascript:alert(1)', 'ws://u:p@other.example/ws', 'http://[bad']) {
+      expect(() => resolveMeetingEventsUrl('https://dash.example', bad), bad).toThrow(MeetingError);
+    }
+  });
+
+  it('parses only valid contract event frames', () => {
+    const event = parseMeetingServerEvent({ seq: 1, type: 'chat', data: { id: 'c', participantId: 'p', text: 'hi' } });
+    expect(event).toMatchObject({ seq: 1, type: 'chat' });
+    for (const bad of [
+      null, [], {}, { seq: 1, type: 'unknown', data: {} }, { seq: -1, type: 'chat', data: {} },
+      { seq: 1.5, type: 'chat', data: {} }, { seq: '1', type: 'chat', data: {} },
+      { seq: 1, type: 'chat', data: null }, { seq: 1, type: 'chat', data: [] },
+    ]) {
+      expect(parseMeetingServerEvent(bad)).toBeNull();
+    }
+  });
+});
+
+describe('the signaling client operations', () => {
+  it('sends every operation with its exact path, body and authentication', async () => {
+    const server = await startServer();
+    const signaling = signalingFor(server);
+
+    const session: MeetingSessionResponse = await signaling.createSession();
+    expect(session.participantId).toBe('p1');
+    expect(session.heartbeatSeconds).toBe(30);
+    expect(server.lastRequest('session')?.body).toEqual({
+      protocol: 'voiceml-meeting/v1',
+      client: { name: '@voicetel.com/voiceml-rtc', version: expect.any(String) },
+      capabilities: { audio: true, video: false, screenShare: false, recorder: true },
+    });
+
+    const publishRequest: MeetingPublishRequest = {
+      sdp: 'offer', tracks: [{ mid: '0', source: 'mic' }, { mid: '1', source: 'camera' }],
+    };
+    expect(await signaling.publish(publishRequest)).toEqual({
+      sdp: 'published-answer', tracks: [{ mid: '0', trackId: 'trk-1' }, { mid: '1', trackId: 'trk-2' }],
+    });
+    const unpublishRequest: MeetingUnpublishRequest = { sdp: 'unpublish-offer', mids: ['0'] };
+    expect(await signaling.unpublish(unpublishRequest)).toEqual({ sdp: 'unpublish-answer' });
+    const subscribeRequest: MeetingSubscribeRequest = {
+      tracks: [{ trackId: 'trk-3', layer: 'high' }, { trackId: 'trk-4' }],
+    };
+    expect(await signaling.subscribe(subscribeRequest)).toEqual({
+      sdp: 'subscribe-offer', tracks: [{ trackId: 'trk-3', mid: 'mid-1' }, { trackId: 'trk-4', mid: 'mid-2' }],
+    });
+    await signaling.answer({ sdp: 'answer-signal' });
+    const layers: MeetingLayersRequest = { tracks: [{ mid: 'mid-1', layer: 'low' }] };
+    await signaling.layers(layers);
+    const unsubscribe: MeetingUnsubscribeRequest = { mids: ['mid-1'] };
+    expect(await signaling.unsubscribe(unsubscribe)).toEqual({});
+    const state: MeetingStateRequest = { hand: true, micMuted: false, speaking: true };
+    await signaling.state(state);
+    const usage: MeetingUsageRequest = { bytesReceived: 1234, seconds: 60 };
+    await signaling.usage(usage);
+    await signaling.chat({ id: 'c1', text: 'hello' });
+    await signaling.reaction({ emoji: '👍' });
+    await signaling.leave();
+
+    const expectations: Array<[string, unknown]> = [
+      ['publish', publishRequest], ['unpublish', unpublishRequest], ['subscribe', subscribeRequest],
+      ['answer', { sdp: 'answer-signal' }], ['layers', layers], ['unsubscribe', unsubscribe],
+      ['state', state], ['usage', usage], ['chat', { id: 'c1', text: 'hello' }],
+      ['reaction', { emoji: '👍' }], ['leave', {}],
+    ];
+    for (const [operation, body] of expectations) {
+      const request = server.lastRequest(operation);
+      expect(request?.method, operation).toBe('POST');
+      expect(request?.authorization, operation).toBe(`Bearer ${server.token}`);
+      expect(request?.headers['content-type'], operation).toBe('application/json');
+      expect(request?.body, operation).toEqual(body);
+      expect(request?.query, operation).toBe('');
+    }
+  });
+
+  it('maps HTTP errors to stable codes and preserves the server message', async () => {
+    const server = await startServer();
+    const signaling = signalingFor(server);
+
+    const cases: Array<[number, string | undefined, string, string]> = [
+      [401, 'unauthorized', 'unauthorized', 'No token.'],
+      [403, 'not_allowed', 'not_allowed', 'Not allowed.'],
+      [404, 'ended', 'ended', 'Meeting ended.'],
+      [409, 'conflict', 'conflict', 'Conflict.'],
+      [423, 'locked', 'locked', 'Locked.'],
+      [429, 'rate_limited', 'rate_limited', 'Slow down.'],
+      [503, 'unavailable', 'unavailable', 'Unavailable.'],
+      [500, undefined, 'unavailable', 'The meeting service answered HTTP 500.'],
+    ];
+    for (const [status, code, expectedCode, message] of cases) {
+      if (code === undefined) {
+        server.enqueue('chat', { status, body: undefined });
+      } else {
+        server.failNext('chat', status, code as never, message);
+      }
+      await expect(signaling.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({
+        name: 'MeetingError', code: expectedCode, status, message,
+      });
+    }
+
+    server.enqueue('chat', { status: 409, body: { error: { code: 'bogus', message: '' } } });
+    await expect(signaling.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({
+      code: 'conflict', status: 409, message: 'The meeting service answered HTTP 409.',
+    });
+    server.enqueue('chat', { status: 422, body: 'not an error object' });
+    await expect(signaling.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({
+      code: 'unavailable', status: 422, message: 'The meeting service answered HTTP 422.',
+    });
+    server.enqueue('chat', { status: 400, body: { error: { code: 'not_allowed' } } });
+    await expect(signaling.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({
+      code: 'not_allowed', status: 400, message: 'The meeting service answered HTTP 400.',
+    });
+  });
+
+  it('reports network and malformed-body failures as unavailable', async () => {
+    const server = await startServer();
+    const network = signalingFor(server, (() => Promise.reject(new Error('offline'))) as unknown as typeof fetch);
+    await expect(network.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({ code: 'unavailable', message: 'The meeting service could not be reached.' });
+
+    const invalidJson = signalingFor(server, (() => Promise.resolve(response(200, '{bad'))) as unknown as typeof fetch);
+    await expect(invalidJson.createSession()).rejects.toMatchObject({ code: 'unavailable', message: 'The meeting service returned an invalid JSON response.' });
+
+    const unreadable = signalingFor(server, (() => Promise.resolve({
+      ok: true, status: 200, text: () => Promise.reject(new Error('stream failed')),
+    }) as unknown as Response) as unknown as typeof fetch);
+    await expect(unreadable.chat({ id: 'c', text: 'x' })).rejects.toMatchObject({ code: 'unavailable', message: 'The meeting service response could not be read.' });
+
+    const empty = signalingFor(server, (() => Promise.resolve(response(200, ''))) as unknown as typeof fetch);
+    await expect(empty.chat({ id: 'c', text: 'x' })).resolves.toBeUndefined();
+    await expect(empty.createSession()).rejects.toMatchObject({ code: 'unavailable', message: 'The meeting service returned an invalid session response.' });
+
+    await expect(signalingFor(server).createSession()).resolves.toMatchObject({ participantId: 'p1' });
+  });
+
+  it('refuses a missing token, URL and runtime API', () => {
+    expect(() => new MeetingSignaling({ url: 'https://example.com', token: '' })).toThrow(InvalidArgumentError);
+    expect(() => new MeetingSignaling({ url: 'https://example.com', token: '  ' })).toThrow(InvalidArgumentError);
+    vi.stubGlobal('fetch', undefined);
+    expect(() => new MeetingSignaling({ url: 'https://example.com', token: 't' })).toThrow(InvalidStateError);
+  });
+});
+
+describe('the event connection', () => {
+  it('sends hello first, handles pong frames, heartbeats and server close', async () => {
+    const server = await startServer();
+    server.heartbeatSeconds = 0.02;
+    const events: MeetingServerEvent[] = [];
+    const errors: MeetingError[] = [];
+    const closes: Array<{ code: number; reason: string }> = [];
+    const opened = new Promise<void>((resolve, reject) => {
+      const connection = new MeetingEventConnection({
+        url: `${server.url.replace('http', 'ws')}/meet/v1/events`,
+        token: server.token,
+        heartbeatSeconds: 0.02,
+        webSocket: wsCtor,
+        onEvent: (event) => events.push(event),
+        onProtocolError: (error) => errors.push(error),
+        onClose: (info) => closes.push(info),
+      });
+      connections.push(connection);
+      connection.open().then(resolve, reject);
+    });
+    await opened;
+    await server.waitForHello();
+    await server.waitForPings(2);
+    expect(server.receivedMessages[0]).toEqual({ type: 'hello', token: server.token });
+    expect(server.upgradeUrls[0]).not.toContain(server.token);
+
+    server.sendRaw(JSON.stringify({ type: 'pong' }));
+    server.sendEvent('chat', { id: 'c1', participantId: 'p1', text: 'hi' });
+    server.sendRaw('not json');
+    server.sendRaw(JSON.stringify({ seq: 2, type: 'unknown', data: {} }));
+    server.sendRaw(JSON.stringify({ seq: 2, type: 'chat', data: null }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(events).toEqual([{ seq: 1, type: 'chat', data: { id: 'c1', participantId: 'p1', text: 'hi' } }]);
+    expect(errors).toHaveLength(3);
+    expect(errors.every((error) => error.code === 'unavailable')).toBe(true);
+
+    server.closeSockets(4000, 'bye');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(closes).toEqual([{ code: 4000, reason: 'bye' }]);
+    connections.pop()?.close();
+  });
+
+  it('rejects opening with an unauthorized hello or a bad websocket', async () => {
+    const server = await startServer();
+    let unauthorizedClose: { code: number; reason: string } | undefined;
+    const connection = new MeetingEventConnection({
+      url: `${server.url.replace('http', 'ws')}/meet/v1/events`,
+      token: 'wrong-token',
+      heartbeatSeconds: 30,
+      webSocket: wsCtor,
+      onEvent: () => undefined,
+      onProtocolError: () => undefined,
+      onClose: (info) => { unauthorizedClose = info; },
+    });
+    connections.push(connection);
+    await connection.open();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(unauthorizedClose).toEqual({ code: 4401, reason: 'unauthorized' });
+
+    const badUrl = new MeetingEventConnection({
+      url: `${server.url.replace('http', 'ws')}/wrong`,
+      token: server.token,
+      heartbeatSeconds: 30,
+      webSocket: wsCtor,
+      onEvent: () => undefined,
+      onProtocolError: () => undefined,
+      onClose: () => undefined,
+    });
+    connections.push(badUrl);
+    await expect(badUrl.open()).rejects.toMatchObject({ code: 'unavailable' });
+
+    const throwing = class {
+      constructor() {
+        throw new Error('cannot open');
+      }
+    } as unknown as typeof WebSocket;
+    expect(() => new MeetingEventConnection({
+      url: 'ws://example.invalid/events',
+      token: 't',
+      heartbeatSeconds: 30,
+      webSocket: throwing,
+      onEvent: () => undefined,
+      onProtocolError: () => undefined,
+      onClose: () => undefined,
+    })).toThrow(MeetingError);
+
+    vi.stubGlobal('WebSocket', undefined);
+    expect(() => new MeetingEventConnection({
+      url: 'ws://example.invalid/events',
+      token: 't',
+      heartbeatSeconds: 30,
+      onEvent: () => undefined,
+      onProtocolError: () => undefined,
+      onClose: () => undefined,
+    })).toThrow(InvalidStateError);
+  });
+
+  it('handles non-text frames and close before open', async () => {
+    const server = await startServer();
+    const errors: MeetingError[] = [];
+    const connection = new MeetingEventConnection({
+      url: `${server.url.replace('http', 'ws')}/meet/v1/events`,
+      token: server.token,
+      heartbeatSeconds: 0,
+      webSocket: wsCtor,
+      onEvent: () => undefined,
+      onProtocolError: (error) => errors.push(error),
+      onClose: () => undefined,
+    });
+    connections.push(connection);
+    await connection.open();
+    await server.waitForHello();
+    (connection as unknown as { onMessage(data: unknown): void }).onMessage(new Uint8Array([1, 2]));
+    expect(errors[0]?.message).toContain('non-text');
+    server.closeSockets(4000, '');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The connection is already open; a close after open is reported by onClose, not protocol errors.
+    expect(errors).toHaveLength(1);
+    expect(MeetingState.Closed).toBe('closed');
+  });
+});

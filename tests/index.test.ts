@@ -18,6 +18,9 @@ import {
   InvalidArgumentError,
   InvalidStateError,
   isVoiceMLError,
+  Meeting,
+  MeetingError,
+  MeetingState,
   NotSupportedError,
   parseLogLevel,
   VERSION,
@@ -48,8 +51,29 @@ import type {
   LogLevel,
   LogLevelName,
   LogLevelNumber,
+  MeetingActionResult,
+  MeetingBudgetMode,
   MeetingCapabilities,
   MeetingCapability,
+  MeetingChatMessage,
+  MeetingConnectOptions,
+  MeetingErrorCode,
+  MeetingHand,
+  MeetingLayer,
+  MeetingLocalSnapshot,
+  MeetingParticipantsView,
+  MeetingPolicy,
+  MeetingReaction,
+  MeetingRecorder,
+  MeetingRecordingState,
+  MeetingRole,
+  MeetingSession,
+  MeetingSessionCapabilities,
+  MeetingSessionEvents,
+  MeetingSnapshot,
+  MeetingSource,
+  MeetingTrack,
+  MeetingTrackEvent,
   MeetingMedia,
   MeetingMediaEvents,
   MeetingMediaStatus,
@@ -88,6 +112,10 @@ describe('the public API surface', () => {
         'InvalidStateError',
         'isVoiceMLError',
         'Logger',
+        'Meeting',
+        'MeetingError',
+        'MeetingSession',
+        'MeetingState',
         'NotSupportedError',
         'parseLogLevel',
         'PreflightCallQuality',
@@ -119,6 +147,11 @@ describe('the public API surface', () => {
     expect(new InvalidArgumentError('bad').name).toBe('InvalidArgumentError');
     expect(new InvalidStateError('wrong').name).toBe('InvalidStateError');
     expect(new NotSupportedError('cannot').name).toBe('NotSupportedError');
+
+    expect(Meeting.State).toBe(MeetingState);
+    const meetingError = new MeetingError('unavailable', 'offline', 503);
+    expect(meetingError.code).toBe('unavailable');
+    expect(meetingError.status).toBe(503);
 
     const level: LogLevel = 1;
     const name: LogLevelName = parseLogLevel(level);
@@ -295,6 +328,7 @@ export function _compileTimeSurfaceChecks(
   collection: OutputDeviceCollection,
   _transportEvents: TransportEvents,
   _transportCallEvents: TransportCallEvents,
+  session: MeetingSession,
 ): void {
   const audio: AudioHelper | null = device.audio;
   const speakers: OutputDeviceCollection | undefined = audio?.speakerDevices;
@@ -345,6 +379,33 @@ export function _compileTimeSurfaceChecks(
 
   // @ts-expect-error misspelt Call event name must not compile
   call.on('notAnEvent', () => undefined);
+
+  const meetingOptions: MeetingConnectOptions = { url: 'https://dash.example', token: 't', audio: false, video: false };
+  const meetingView: MeetingParticipantsView = session.participants;
+  const meetingLocal: MeetingLocalSnapshot = session.local;
+  const meetingPolicy: MeetingPolicy = session.policy;
+  const meetingSessionCapabilities: MeetingSessionCapabilities = session.capabilities();
+  const meetingRecorder: MeetingRecorder = session.createRecorder();
+  const meetingSnapshot: MeetingSnapshot = { participants: [], tracks: [] };
+  const meetingTrack: MeetingTrack = { id: 't', participantId: 'p', source: 'mic' };
+  const meetingTrackEvent: MeetingTrackEvent = { action: 'published', track: meetingTrack };
+  const meetingChat: MeetingChatMessage = { id: 'c', participantId: 'p', text: 'hi' };
+  const meetingReaction: MeetingReaction = { participantId: 'p', emoji: 'x' };
+  const meetingHand: MeetingHand = { participantId: 'p', raised: true };
+  const meetingRecording: MeetingRecordingState = { active: false };
+  const meetingAction: MeetingActionResult = { status: 'ok' };
+  const meetingRole: MeetingRole = 'member';
+  const meetingLayer: MeetingLayer = 'high';
+  const meetingSource: MeetingSource = 'mic';
+  const meetingMode: MeetingBudgetMode = 'normal';
+  const meetingErrorCode: MeetingErrorCode = 'unavailable';
+  const onMeetingState: MeetingSessionEvents['state'] = (_state: MeetingState) => undefined;
+  void [
+    meetingOptions, meetingView, meetingLocal, meetingPolicy, meetingSessionCapabilities, meetingRecorder,
+    meetingSnapshot, meetingTrack, meetingTrackEvent, meetingChat, meetingReaction, meetingHand,
+    meetingRecording, meetingAction, meetingRole, meetingLayer, meetingSource, meetingMode,
+    meetingErrorCode, onMeetingState,
+  ];
 
   // @ts-expect-error Call ringing event carries a boolean, not a number
   call.on('ringing', (_wrong: number) => undefined);
