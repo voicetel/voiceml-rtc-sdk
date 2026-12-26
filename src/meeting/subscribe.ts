@@ -38,11 +38,13 @@ export interface MeetingSubscribeContext {
   isClosed(): boolean;
   getLocal(): MeetingLocalSnapshot;
   getView(): MeetingParticipantsView;
+  getLocalAudioTrack(): MediaStreamTrack | undefined;
 }
 
 export interface MeetingSubscriber {
   setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult>;
   setOutputDevice(deviceId: string): Promise<MeetingActionResult>;
+  onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
   onPolicy(policy: MeetingPolicy): void;
   onMode(mode: MeetingBudgetMode): void;
   onTrackPublished(track: MeetingTrack): void;
@@ -65,6 +67,7 @@ export function createSubscriber(context: MeetingSubscribeContext): MeetingSubsc
   return {
     setLayer: unsupported,
     setOutputDevice: unsupported,
+    onLocalAudioTrack: () => undefined,
     onPolicy: () => undefined,
     onMode: () => undefined,
     onTrackPublished: () => undefined,
