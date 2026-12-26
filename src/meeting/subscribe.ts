@@ -5,6 +5,7 @@
 import type {
   MeetingActionResult,
   MeetingAnswerRequest,
+  MeetingIceServer,
   MeetingBudgetMode,
   MeetingLayer,
   MeetingLocalSnapshot,
@@ -32,6 +33,7 @@ export interface MeetingSubscribeSignaling {
 export interface MeetingSubscribeContext {
   signaling: MeetingSubscribeSignaling;
   policy: MeetingPolicy;
+  readonly iceServers: readonly MeetingIceServer[];
   participantId: string;
   isClosed(): boolean;
   getLocal(): MeetingLocalSnapshot;
