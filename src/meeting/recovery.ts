@@ -1,11 +1,35 @@
-// The recovery seam of a meeting session. The recovery task replaces
-// createRecovery() in this file with event-socket reconnection, fresh
-// snapshots, peer-connection replacement and terminal-path cleanup; the
-// session and contract do not change.
+// The recovery implementation of a meeting session: reconnects after an
+// event-socket loss with exponential backoff, replaces the failed publish and
+// receive connections through the fresh session snapshot, restores active
+// publications without duplicates, applies forced mute/camera/screen state
+// locally, and treats removed, ended, unauthorized and blocked answers as
+// terminal with the error exposed.
 
+import { reportUncaught } from '../emitter.js';
 import type { MeetingPublisher } from './publish.js';
 import type { MeetingSubscriber } from './subscribe.js';
-import type { MeetingError, MeetingLocalSnapshot, MeetingParticipantsView, MeetingPolicy, MeetingState } from './types.js';
+import { MeetingError, MeetingState } from './types.js';
+import type {
+  MeetingErrorCode,
+  MeetingLocalSnapshot,
+  MeetingParticipantsView,
+  MeetingPolicy,
+} from './types.js';
+
+/** The delay before the first retry after an immediate reconnect attempt fails. */
+export const RECOVERY_BASE_DELAY_MS = 500;
+/** The longest delay between reconnect attempts. */
+export const RECOVERY_MAX_DELAY_MS = 10_000;
+
+const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
+  'removed',
+  'ended',
+  'unauthorized',
+  'room_full',
+  'locked',
+  'budget_blocked',
+  'not_allowed',
+]);
 
 export interface MeetingRecoveryContext {
   /** Re-opens the session through the signaling contract and restores state. */
@@ -26,12 +50,134 @@ export interface MeetingRecovery {
   destroy(): void;
 }
 
-/** The seam implementation until the recovery task replaces it. */
+function asMeetingError(error: unknown): MeetingError {
+  if (error instanceof MeetingError) return error;
+  const message = error instanceof Error && error.message !== '' ? error.message : 'The meeting could not be reconnected.';
+  return new MeetingError('unavailable', message, undefined, { cause: error });
+}
+
+class RecoveryController implements MeetingRecovery {
+  private readonly context: MeetingRecoveryContext;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private attempt = 0;
+  private attempting = false;
+  private pending = false;
+  private destroyed = false;
+  private finished = false;
+
+  constructor(context: MeetingRecoveryContext) {
+    this.context = context;
+  }
+
+  onDisconnected(info: { code: number; reason: string }): void {
+    void info;
+    if (this.inactive()) return;
+    this.pending = true;
+    if (!this.attempting && this.timer === undefined) {
+      void this.runAttempt();
+    }
+  }
+
+  onConnected(): void {
+    // Session.reconnect calls this before restoring the media; the backoff resets
+    // only after the whole attempt, including restore and forced-state sync, succeeds.
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.pending = false;
+    this.clearTimer();
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private schedule(delay: number): void {
+    if (this.destroyed || this.finished) return;
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.runAttempt();
+    }, delay);
+  }
+
+  private inactive(): boolean {
+    return this.destroyed || this.finished;
+  }
+
+  private async runAttempt(): Promise<void> {
+    if (this.inactive() || this.attempting) return;
+    this.pending = false;
+    this.attempting = true;
+    const failure = await this.tryRestore();
+    this.attempting = false;
+    if (this.inactive()) return;
+    if (failure !== undefined) {
+      this.failed(failure);
+      return;
+    }
+    this.attempt = 0;
+    if (this.pending) {
+      this.pending = false;
+      void this.runAttempt();
+    }
+  }
+
+  private async tryRestore(): Promise<unknown> {
+    try {
+      this.context.subscriber.reset();
+      await this.context.reconnect();
+      if (this.inactive()) return undefined;
+      const restored = await this.context.publisher.restore();
+      if (this.inactive()) return undefined;
+      if (restored.status !== 'ok') {
+        return new MeetingError('unavailable', restored.reason ?? 'The meeting media could not be restored.', undefined, {
+          cause: restored.originalError,
+        });
+      }
+      await this.applyForcedState();
+      return undefined;
+    } catch (error) {
+      return error;
+    }
+  }
+
+  private failed(error: unknown): void {
+    const failure = asMeetingError(error);
+    if (TERMINAL_CODES.has(failure.code)) {
+      this.finished = true;
+      this.clearTimer();
+      try {
+        this.context.end(failure);
+      } catch (thrown) {
+        reportUncaught(thrown);
+      }
+      return;
+    }
+    const delay = Math.min(RECOVERY_MAX_DELAY_MS, RECOVERY_BASE_DELAY_MS * 2 ** this.attempt);
+    this.attempt += 1;
+    this.schedule(delay);
+  }
+
+  private async applyForcedState(): Promise<void> {
+    const local = this.context.getLocal();
+    if (local.micMuted) {
+      await this.context.publisher.setMicrophoneEnabled(false);
+    }
+    if (local.cameraOff) {
+      await this.context.publisher.stopVideo();
+    }
+    if (!local.sharingScreen) {
+      await this.context.publisher.stopScreenShare();
+    }
+  }
+}
+
+/** Builds the recovery controller used by a meeting session. */
 export function createRecovery(context: MeetingRecoveryContext): MeetingRecovery {
-  void context;
-  return {
-    onDisconnected: () => undefined,
-    onConnected: () => undefined,
-    destroy: () => undefined,
-  };
+  return new RecoveryController(context);
 }
