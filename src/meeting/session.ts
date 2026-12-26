@@ -464,11 +464,33 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
 
   private async reconnect(): Promise<void> {
     const response = await this.signaling.createSession();
+    // A leave() or destroy() may have closed the session while it waited:
+    // never reopen the events or leave the Closed state then.
+    if (this.isEnding()) {
+      return;
+    }
     this.applySessionResponse(response, false);
-    await this.connectEvents();
+    try {
+      await this.connectEvents();
+    } catch (error) {
+      if (this.isEnding()) {
+        return;
+      }
+      throw error;
+    }
+    if (this.isEnding()) {
+      const events = this.events;
+      this.events = undefined;
+      events?.close();
+      return;
+    }
     this.setState(MeetingState.Connected);
     this.recovery?.onConnected();
     this.emitParticipants();
+  }
+
+  private isEnding(): boolean {
+    return this.closing || this.stateValue === MeetingState.Closed;
   }
 
   private endWithError(error: MeetingError): void {

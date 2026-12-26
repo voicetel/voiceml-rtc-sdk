@@ -1,0 +1,238 @@
+import { afterEach, describe, expect, it } from 'vitest';
+// @ts-expect-error: ws has no bundled type declarations in this package.
+import WebSocket from 'ws';
+import { Meeting, MeetingSession } from '../../src/meeting/session.js';
+import { MeetingState } from '../../src/meeting/types.js';
+import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
+
+// A leave or destroy while the session is reconnecting must end it for good:
+// no event socket reopened, no state after Closed, nothing left pending (#436).
+
+const RealWebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
+const servers: FakeMeetingServer[] = [];
+const sessions: MeetingSession[] = [];
+
+afterEach(async () => {
+  for (const session of sessions.splice(0)) {
+    session.destroy();
+  }
+  for (const server of servers.splice(0)) {
+    await server.stop();
+  }
+});
+
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error('timed out waiting for condition');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+describe('MeetingSession reconnect races (#436)', () => {
+  it('a leave during the reconnect session request never reopens the session', async () => {
+    const server = new FakeMeetingServer();
+    await server.start();
+    servers.push(server);
+
+    const gate = deferred();
+    let sessionCalls = 0;
+    let held: Promise<void> | undefined;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/meet/v1/session')) {
+        sessionCalls += 1;
+        if (sessionCalls === 2) {
+          held = gate.promise;
+          await held;
+        }
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+
+    let sockets = 0;
+    const CountingSocket = function (this: unknown, url: string) {
+      sockets += 1;
+      return new RealWebSocket(url);
+    } as unknown as typeof globalThis.WebSocket;
+
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: CountingSocket, fetch: fetchImpl });
+    sessions.push(session);
+    await server.waitForHello();
+    const states: MeetingState[] = [];
+    session.on('state', (state) => states.push(state));
+    session.on('error', () => undefined);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => sessionCalls === 2 && held !== undefined);
+    expect(session.state).toBe(MeetingState.Reconnecting);
+
+    session.destroy();
+    expect(session.state).toBe(MeetingState.Closed);
+    gate.resolve();
+
+    // Give the reconnect every chance to (wrongly) open a socket.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(server.requestsFor('session')).toHaveLength(2);
+    expect(sockets).toBe(1);
+    expect(states).toEqual([MeetingState.Reconnecting, MeetingState.Closed]);
+    expect(session.state).toBe(MeetingState.Closed);
+  });
+
+  it('a destroy while the reconnect event socket is opening ends cleanly', async () => {
+    const server = new FakeMeetingServer();
+    await server.start();
+    servers.push(server);
+
+    const stubs: StubSocket[] = [];
+    let created = 0;
+    class StubSocket extends EventTarget {
+      readyState = 0;
+      closedWith: number | undefined;
+      constructor(readonly url: string) {
+        super();
+      }
+      send(): void {
+        throw new Error('a socket that never opened must not be sent to');
+      }
+      close(code?: number): void {
+        this.closedWith = code;
+        this.readyState = 3;
+        const event = new Event('close') as Event & { code: number; reason: string };
+        event.code = code ?? 1005;
+        event.reason = '';
+        queueMicrotask(() => this.dispatchEvent(event));
+      }
+    }
+    const SocketImpl = function (this: unknown, url: string) {
+      created += 1;
+      if (created === 1) {
+        return new RealWebSocket(url);
+      }
+      const stub = new StubSocket(url);
+      stubs.push(stub);
+      return stub;
+    } as unknown as typeof globalThis.WebSocket;
+
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: SocketImpl });
+    sessions.push(session);
+    await server.waitForHello();
+    const states: MeetingState[] = [];
+    session.on('state', (state) => states.push(state));
+    session.on('error', () => undefined);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => stubs.length === 1);
+
+    session.destroy();
+    await waitFor(() => stubs[0].closedWith !== undefined);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(stubs[0].closedWith).toBe(1000);
+    expect(states).toEqual([MeetingState.Reconnecting, MeetingState.Closed]);
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(created).toBe(2);
+  });
+
+  it('closes a reconnect event socket that opened just as the session ended', async () => {
+    const server = new FakeMeetingServer();
+    await server.start();
+    servers.push(server);
+
+    let created = 0;
+    const holder: { session?: MeetingSession } = {};
+    let stub: OpensThenEnds | undefined;
+    class OpensThenEnds extends EventTarget {
+      readyState = 0;
+      closedWith: number | undefined;
+      sent: string[] = [];
+      constructor(readonly url: string) {
+        super();
+        setTimeout(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event('open'));
+          // open() has resolved; its continuation runs after this task, so
+          // the session ends in the window between the two.
+          holder.session?.destroy();
+        }, 5);
+      }
+      send(frame: string): void {
+        this.sent.push(frame);
+      }
+      close(code?: number): void {
+        this.closedWith = code;
+        this.readyState = 3;
+      }
+    }
+    const SocketImpl = function (this: unknown, url: string) {
+      created += 1;
+      if (created === 1) {
+        return new RealWebSocket(url);
+      }
+      stub = new OpensThenEnds(url);
+      return stub;
+    } as unknown as typeof globalThis.WebSocket;
+
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: SocketImpl });
+    holder.session = session;
+    sessions.push(session);
+    await server.waitForHello();
+    const states: MeetingState[] = [];
+    session.on('state', (state) => states.push(state));
+    session.on('error', () => undefined);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => stub?.closedWith !== undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(stub?.closedWith).toBe(1000);
+    expect(states).toEqual([MeetingState.Reconnecting, MeetingState.Closed]);
+    expect(session.state).toBe(MeetingState.Closed);
+  });
+
+  it('retries when the reconnect event socket fails while the session is still live', async () => {
+    const server = new FakeMeetingServer();
+    await server.start();
+    servers.push(server);
+
+    let created = 0;
+    class FailsToOpen extends EventTarget {
+      readyState = 0;
+      constructor(readonly url: string) {
+        super();
+        setTimeout(() => {
+          this.readyState = 3;
+          this.dispatchEvent(new Event('error'));
+          const event = new Event('close') as Event & { code: number; reason: string };
+          event.code = 1006;
+          event.reason = '';
+          this.dispatchEvent(event);
+        }, 5);
+      }
+      send(): void {}
+      close(): void {}
+    }
+    const SocketImpl = function (this: unknown, url: string) {
+      created += 1;
+      return created === 2 ? new FailsToOpen(url) : new RealWebSocket(url);
+    } as unknown as typeof globalThis.WebSocket;
+
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: SocketImpl });
+    sessions.push(session);
+    await server.waitForHello();
+    session.on('error', () => undefined);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Connected && created === 3, 5000);
+    expect(server.requestsFor('session')).toHaveLength(3);
+  });
+});
