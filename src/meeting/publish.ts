@@ -47,6 +47,7 @@ export interface MeetingPublishContext {
   getLocal(): MeetingLocalSnapshot;
   getView(): MeetingParticipantsView;
   onLocalPatch(patch: MeetingLocalPatch): void;
+  onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
 }
 
 export interface MeetingPublisher {
@@ -57,6 +58,7 @@ export interface MeetingPublisher {
   stopScreenShare(): Promise<MeetingActionResult>;
   selectCamera(deviceId: string): Promise<MeetingActionResult>;
   selectMicrophone(deviceId: string): Promise<MeetingActionResult>;
+  getLocalAudioTrack(): MediaStreamTrack | undefined;
   onPolicy(policy: MeetingPolicy): void;
   onMode(mode: MeetingBudgetMode): void;
   onMuted(event: MeetingMutedEvent): void;
@@ -463,6 +465,9 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.rollbackStaged(entries);
       return published;
     }
+    for (const entry of entries) {
+      if (entry.source === 'mic') this.context.onLocalAudioTrack(entry.track);
+    }
     return published;
   }
 
@@ -489,7 +494,9 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         }
       }
     }
-    this.patchForSources(removed.map((managed) => managed.source));
+    const removedSources = removed.map((managed) => managed.source);
+    if (removedSources.includes('mic')) this.context.onLocalAudioTrack(undefined);
+    this.patchForSources(removedSources);
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
     const result = await this.negotiateUnpublish(mids);
     for (const managed of removed) {
@@ -728,6 +735,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (current.source === 'mic') {
       current.track.enabled = !this.micMuted;
       this.selectedMicrophoneId = deviceId;
+      this.context.onLocalAudioTrack(current.track);
     } else {
       this.selectedCameraId = deviceId;
     }
@@ -766,6 +774,10 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       const outcome = await this.captureAudio(deviceId);
       return this.replaceTrack('mic', outcome, deviceId);
     });
+  }
+
+  getLocalAudioTrack(): MediaStreamTrack | undefined {
+    return this.managed.get('mic')?.track;
   }
 
   onPolicy(policy: MeetingPolicy): void {
@@ -816,12 +828,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   private shutdown(): void {
     this.destroyed = true;
+    const hadMic = this.managed.has('mic');
     for (const managed of [...this.managed.values()]) {
       this.detachEnded(managed);
       stopTrack(managed.track);
       this.stopTransceiver(managed);
     }
     this.managed.clear();
+    if (hadMic) this.context.onLocalAudioTrack(undefined);
     try {
       this.pc?.close();
     } catch {
