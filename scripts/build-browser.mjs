@@ -50,8 +50,12 @@ export const BUNDLES = Object.freeze({
  * of the audio controls (a hang-up, refusal or lost socket at the wrong
  * moment) raise both limits: each one is handled where it used to leave a
  * call, a promise or a microphone behind.
+ *
+ * The standalone meetings core (Meeting.connect, the voiceml-meeting/v1
+ * signaling client and the frozen room model) adds its own browser code to
+ * the same bundle; the limits rise for that surface.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 550_000, gzipped: 136_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 575_000, gzipped: 144_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
