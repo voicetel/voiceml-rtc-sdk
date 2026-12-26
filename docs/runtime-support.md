@@ -98,9 +98,12 @@ node scripts/runtime-support.mjs
 ## What the gate does not cover
 
 The gate is static, plus a load in Node. It does not run the SDK in the oldest
-browsers or devices. The live browser checks run on current Chromium, Firefox
-and Safari. Real-device runs on the oldest
-supported Android WebView, iOS WKWebView and Electron are tracked separately.
+browsers or devices. The repository's opt-in live suite drives headless
+Chromium against the test account ([live-testing.md](live-testing.md));
+Chromium, Firefox and Safari on macOS and real devices are checked separately
+by hand (see [Safari validation](sip-transport.md#safari-validation)). Runs on
+the oldest supported Android WebView, iOS WKWebView and Electron are tracked
+separately.
 
 A dynamic property name, as in `items[name]()`, cannot be resolved by this
 static scan and is not inspected. Likewise, a dynamic regular-expression
