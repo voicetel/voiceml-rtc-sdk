@@ -411,6 +411,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         getLocal: () => this.model.localView(),
         getView: () => this.model.view(),
         onLocalPatch: (patch) => this.applyLocalPatch(patch),
+        onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
       });
       this.subscriber = createSubscriber({
         signaling: {
@@ -427,6 +428,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         isClosed: () => this.stateValue === MeetingState.Closed,
         getLocal: () => this.model.localView(),
         getView: () => this.model.view(),
+        getLocalAudioTrack: () => this.publisher?.getLocalAudioTrack(),
       });
       this.subscriber.onSnapshot(this.model.view());
       this.recovery = createRecovery({
