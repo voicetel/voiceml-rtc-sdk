@@ -62,6 +62,7 @@ interface Harness {
   unpublishRequests: MeetingUnpublishRequest[];
   stateRequests: MeetingStateRequest[];
   patches: Array<Record<string, unknown>>;
+  audioCallbacks: Array<FakeMediaTrack | undefined>;
   setState(state: MeetingState): void;
 }
 
@@ -73,6 +74,7 @@ function harness(options: { audio?: boolean; video?: boolean; policy?: MeetingPo
   const unpublishRequests: MeetingUnpublishRequest[] = [];
   const stateRequests: MeetingStateRequest[] = [];
   const patches: Array<Record<string, unknown>> = [];
+  const audioCallbacks: Array<FakeMediaTrack | undefined> = [];
   let state: MeetingState = 'connected';
   const signaling = {
     publish: vi.fn(async (request: MeetingPublishRequest) => {
@@ -101,10 +103,11 @@ function harness(options: { audio?: boolean; video?: boolean; policy?: MeetingPo
     }),
     getView: () => VIEW,
     onLocalPatch: (patch) => patches.push(patch as Record<string, unknown>),
+    onLocalAudioTrack: (track) => audioCallbacks.push(track as FakeMediaTrack | undefined),
   };
   const publisher = createPublisher(context);
   return {
-    publisher, media, signaling, publishRequests, unpublishRequests, stateRequests, patches,
+    publisher, media, signaling, publishRequests, unpublishRequests, stateRequests, patches, audioCallbacks,
     setState: (next) => { state = next; },
   };
 }
@@ -211,6 +214,8 @@ describe('microphone publishing', () => {
     expect(h.stateRequests).toEqual([{ micMuted: false }]);
     expect(h.patches).toEqual([{ micMuted: false }]);
     expect(track.enabled).toBe(true);
+    expect(h.audioCallbacks).toEqual([track]);
+    expect(h.publisher.getLocalAudioTrack()).toBe(track);
 
     expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
     expect(h.publishRequests).toHaveLength(1);
@@ -537,6 +542,8 @@ describe('microphone selection, forced mute and shutdown', () => {
     h.media.queueAudio(audioStream('mic-new').stream);
     expect(await h.publisher.selectMicrophone('mic-default')).toEqual({ status: 'ok' });
     expect(first.track.stopCount).toBe(1);
+    expect(h.publisher.getLocalAudioTrack()).toBe(pc.transceivers[0]?.sender.track);
+    expect(h.audioCallbacks.at(-1)).toBe(pc.transceivers[0]?.sender.track);
     expect(pc.transceivers[0]?.sender.replaceCalls).toHaveLength(1);
     expect(h.publishRequests).toHaveLength(1);
 
@@ -584,7 +591,10 @@ describe('microphone selection, forced mute and shutdown', () => {
     await h.publisher.startScreenShare();
     const pc = FakeRTCPeerConnection.instances[0]!;
     const transceivers: FakeTransceiver[] = pc.transceivers;
+    expect(h.publisher.getLocalAudioTrack()).toBe(mic.track);
     h.publisher.onTerminal('left');
+    expect(h.audioCallbacks.at(-1)).toBeUndefined();
+    expect(h.publisher.getLocalAudioTrack()).toBeUndefined();
     expect(mic.track.stopCount).toBe(1);
     expect(camera.track.stopCount).toBe(1);
     expect(screen.video.stopCount).toBe(1);
