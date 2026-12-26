@@ -1,0 +1,799 @@
+// A standalone meeting session on the voiceml-meeting/v1 contract: opens the
+// HTTP session and the event WebSocket, keeps an immutable room model and
+// exposes chat, reactions, raised hands, state and the media seams.
+
+import { PublicEmitter, reportUncaught } from '../emitter.js';
+import { InvalidArgumentError, InvalidStateError } from '../errors.js';
+import { MeetingModel } from './model.js';
+import { createPublisher } from './publish.js';
+import type { MeetingPublisher } from './publish.js';
+import { createRecorder } from './recorder.js';
+import { createRecovery } from './recovery.js';
+import type { MeetingRecovery } from './recovery.js';
+import {
+  MeetingEventConnection,
+  MeetingSignaling,
+  normalizeMeetingUrl,
+  resolveMeetingEventsUrl,
+} from './signaling.js';
+import { createSubscriber } from './subscribe.js';
+import type { MeetingSubscriber } from './subscribe.js';
+import {
+  MeetingError,
+  MeetingState,
+  type MeetingActionResult,
+  type MeetingBudgetMode,
+  type MeetingChatMessage,
+  type MeetingConnectOptions,
+  type MeetingErrorCode,
+  type MeetingFeatureCapability,
+  type MeetingHand,
+  type MeetingLayer,
+  type MeetingLocalPatch,
+  type MeetingLocalSnapshot,
+  type MeetingMutedEvent,
+  type MeetingParticipantsView,
+  type MeetingPolicy,
+  type MeetingReaction,
+  type MeetingRecorder,
+  type MeetingRecordingState,
+  type MeetingServerEvent,
+  type MeetingSessionCapabilities,
+  type MeetingSessionEvents,
+  type MeetingSessionResponse,
+  type MeetingSnapshot,
+  type MeetingTrack,
+} from './types.js';
+
+const MODE_VALUES: readonly MeetingBudgetMode[] = ['normal', 'audio_only', 'blocked'];
+const SOURCE_VALUES = ['mic', 'camera', 'screen', 'screenAudio'];
+
+function feature(supported: boolean, reason: string): MeetingFeatureCapability {
+  return supported ? { supported: true } : { supported: false, reason };
+}
+
+function browserGlobal<T>(name: string): T | undefined {
+  return (globalThis as Record<string, unknown>)[name] as T | undefined;
+}
+
+/** Reports what this browser can do for a meeting. */
+export function detectMeetingCapabilities(): MeetingSessionCapabilities {
+  const nav = browserGlobal<{ mediaDevices?: Partial<MediaDevices> }>('navigator');
+  const media = nav?.mediaDevices;
+  const rtc = typeof browserGlobal<unknown>('RTCPeerConnection') === 'function';
+  const capture = typeof media?.getUserMedia === 'function';
+  const audio = rtc && capture;
+  const video = audio;
+  const screenShare = video && typeof media?.getDisplayMedia === 'function';
+  const recorder = rtc && typeof browserGlobal<unknown>('MediaRecorder') === 'function';
+  return {
+    audio: feature(audio, 'This browser does not provide microphone capture and WebRTC peer connections.'),
+    video: feature(video, 'This browser does not provide camera capture and WebRTC peer connections.'),
+    screenShare: feature(screenShare, 'This browser does not provide screen capture (getDisplayMedia).'),
+    recorder: feature(recorder, 'This browser does not provide MediaRecorder and WebRTC peer connections.'),
+  };
+}
+
+function captureCapabilities(capabilities: MeetingSessionCapabilities): {
+  audio: boolean;
+  video: boolean;
+  screenShare: boolean;
+  recorder: boolean;
+} {
+  return {
+    audio: capabilities.audio.supported,
+    video: capabilities.video.supported,
+    screenShare: capabilities.screenShare.supported,
+    recorder: capabilities.recorder.supported,
+  };
+}
+
+function freezeEncoding(encoding: MeetingPolicy['screen']): MeetingPolicy['screen'] {
+  return Object.freeze({ ...encoding });
+}
+
+function clonePolicy(policy: MeetingPolicy): MeetingPolicy {
+  return Object.freeze({
+    camera: Object.freeze({
+      high: freezeEncoding(policy.camera.high),
+      low: freezeEncoding(policy.camera.low),
+    }),
+    screen: freezeEncoding(policy.screen),
+    microphone: Object.freeze({ ...policy.microphone }),
+    maxHighLayers: Object.freeze({ ...policy.maxHighLayers }),
+    budgetMode: policy.budgetMode,
+  });
+}
+
+function cloneCapabilities(capabilities: MeetingSessionCapabilities): MeetingSessionCapabilities {
+  const copy = (item: MeetingFeatureCapability): MeetingFeatureCapability =>
+    item.supported ? { supported: true } : { supported: false, reason: item.reason ?? '' };
+  return {
+    audio: copy(capabilities.audio),
+    video: copy(capabilities.video),
+    screenShare: copy(capabilities.screenShare),
+    recorder: copy(capabilities.recorder),
+  };
+}
+
+let chatCounter = 0;
+
+function newChatId(): string {
+  const randomUUID = browserGlobal<{ randomUUID?: () => string }>('crypto')?.randomUUID;
+  if (typeof randomUUID === 'function') {
+    try {
+      return randomUUID.call(browserGlobal('crypto'));
+    } catch {
+      // Fall through to the deterministic fallback for hosts without randomUUID.
+    }
+  }
+  chatCounter += 1;
+  return `chat-${Date.now().toString(36)}-${chatCounter.toString(36)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isTrack(value: unknown): value is MeetingTrack {
+  return isRecord(value) && typeof value.id === 'string' && value.id !== '' &&
+    typeof value.participantId === 'string' && value.participantId !== '' &&
+    typeof value.source === 'string' && SOURCE_VALUES.includes(value.source);
+}
+
+function reasonOf(data: unknown): string | undefined {
+  return isRecord(data) && typeof data.reason === 'string' && data.reason !== '' ? data.reason : undefined;
+}
+
+interface NormalizedOptions {
+  url: string;
+  token: string;
+  audio: boolean;
+  video: boolean;
+  fetch: typeof fetch | undefined;
+  webSocket: typeof WebSocket | undefined;
+}
+
+function normalizeOptions(options: MeetingConnectOptions): NormalizedOptions {
+  if (!isRecord(options)) {
+    throw new InvalidArgumentError('Meeting.connect() needs an options object.');
+  }
+  if (typeof options.url !== 'string' || options.url.trim() === '') {
+    throw new InvalidArgumentError('Meeting URL must not be empty.');
+  }
+  if (typeof options.token !== 'string' || options.token.trim() === '') {
+    throw new InvalidArgumentError('Meeting token must not be empty.');
+  }
+  return {
+    url: normalizeMeetingUrl(options.url),
+    token: options.token.trim(),
+    audio: options.audio === true,
+    video: options.video === true,
+    fetch: options.fetch,
+    webSocket: options.webSocket,
+  };
+}
+
+export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
+  private readonly options: NormalizedOptions;
+  private readonly capabilitiesValue: MeetingSessionCapabilities;
+  private readonly signaling: MeetingSignaling;
+  private readonly closeListeners = new Set<() => void>();
+  private model = new MeetingModel('', 'member');
+  private events: MeetingEventConnection | undefined;
+  private publisher: MeetingPublisher | undefined;
+  private subscriber: MeetingSubscriber | undefined;
+  private recovery: MeetingRecovery | undefined;
+  private stateValue: MeetingState = MeetingState.Idle;
+  private participantId = '';
+  private policyValue: MeetingPolicy;
+  private eventsUrl = '';
+  private heartbeatSeconds = 0;
+  private lastSeq = -1;
+  private closing = false;
+
+  private constructor(options: NormalizedOptions, capabilities: MeetingSessionCapabilities) {
+    super();
+    this.options = options;
+    this.capabilitiesValue = capabilities;
+    this.policyValue = MeetingSession.defaultPolicy();
+    this.signaling = new MeetingSignaling({
+      url: options.url,
+      token: options.token,
+      fetch: options.fetch,
+      webSocket: options.webSocket,
+      capabilities: captureCapabilities(capabilities),
+    });
+  }
+
+  /** Opens a meeting session and connects its event stream. */
+  static async open(options: MeetingConnectOptions): Promise<MeetingSession> {
+    const normalized = normalizeOptions(options);
+    const capabilities = detectMeetingCapabilities();
+    const session = new MeetingSession(normalized, capabilities);
+    await session.start();
+    return session;
+  }
+
+  /** The session's current state. */
+  get state(): MeetingState {
+    return this.stateValue;
+  }
+
+  /** A frozen snapshot of the server's policy and current budget mode. */
+  get policy(): MeetingPolicy {
+    return clonePolicy(this.policyValue);
+  }
+
+  /** The local participant's current snapshot. */
+  get local(): MeetingLocalSnapshot {
+    return this.model.localView();
+  }
+
+  /** A frozen view of participants, tracks and room metadata. */
+  get participants(): MeetingParticipantsView {
+    return this.model.view();
+  }
+
+  /** What this browser can do for a meeting. */
+  capabilities(): MeetingSessionCapabilities {
+    return cloneCapabilities(this.capabilitiesValue);
+  }
+
+  /** Turns the local microphone on or off (a publishing task captures it). */
+  async setMicrophoneEnabled(enabled: boolean): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.setMicrophoneEnabled(enabled);
+  }
+
+  async startVideo(): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.startVideo();
+  }
+
+  async stopVideo(): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.stopVideo();
+  }
+
+  async startScreenShare(): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.startScreenShare();
+  }
+
+  async stopScreenShare(): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.stopScreenShare();
+  }
+
+  async selectCamera(deviceId: string): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.selectCamera(deviceId);
+  }
+
+  async selectMicrophone(deviceId: string): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.publisher!.selectMicrophone(deviceId);
+  }
+
+  async setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
+    this.requireConnected();
+    return this.subscriber!.setOutputDevice(deviceId);
+  }
+
+  async setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult> {
+    this.requireConnected();
+    if (layer !== 'high' && layer !== 'low') {
+      throw new InvalidArgumentError('Meeting layer must be "high" or "low".');
+    }
+    return this.subscriber!.setLayer(trackId, layer);
+  }
+
+  /** Raises or lowers the local participant's hand. */
+  async setHand(raised: boolean): Promise<void> {
+    this.requireConnected();
+    if (typeof raised !== 'boolean') {
+      throw new InvalidArgumentError('setHand() needs true or false.');
+    }
+    await this.signaling.state({ hand: raised });
+    this.applyLocalHand(raised);
+  }
+
+  /** Sends a text chat message (1 to 2000 characters). */
+  async sendChat(text: string, id?: string): Promise<void> {
+    this.requireConnected();
+    if (typeof text !== 'string' || text.length === 0 || text.length > 2000) {
+      throw new InvalidArgumentError('Meeting chat text must be between 1 and 2000 characters.');
+    }
+    const chatId = id === undefined ? newChatId() : id;
+    if (typeof chatId !== 'string' || chatId === '') {
+      throw new InvalidArgumentError('Meeting chat id must not be empty.');
+    }
+    await this.signaling.chat({ id: chatId, text });
+  }
+
+  /** Sends one reaction emoji. */
+  async sendReaction(emoji: string): Promise<void> {
+    this.requireConnected();
+    if (typeof emoji !== 'string' || emoji.trim() === '') {
+      throw new InvalidArgumentError('Meeting reaction must not be empty.');
+    }
+    await this.signaling.reaction({ emoji });
+  }
+
+  /** Creates the in-browser recorder for this session. */
+  createRecorder(): MeetingRecorder {
+    if (this.stateValue === MeetingState.Closed) {
+      throw new InvalidStateError('Cannot create a recorder for a closed meeting session.');
+    }
+    return createRecorder({
+      participantId: this.participantId,
+      isClosed: () => this.stateValue === MeetingState.Closed,
+      getLocal: () => this.model.localView(),
+      getView: () => this.model.view(),
+      publisher: this.publisher!,
+      subscriber: this.subscriber!,
+      onClose: (listener) => this.onClose(listener),
+    });
+  }
+
+  /** Leaves the room on the server and closes the session. */
+  async leave(): Promise<void> {
+    if (this.stateValue === MeetingState.Closed) {
+      return;
+    }
+    const send = this.stateValue === MeetingState.Connected || this.stateValue === MeetingState.Reconnecting;
+    this.closing = true;
+    try {
+      if (send) {
+        await this.signaling.leave();
+      }
+    } finally {
+      this.finish('left');
+    }
+  }
+
+  /** Stops every local resource and closes the session without waiting on the server. */
+  destroy(): void {
+    if (this.stateValue === MeetingState.Closed) {
+      return;
+    }
+    this.closing = true;
+    this.finish('destroyed');
+  }
+
+  private async start(): Promise<void> {
+    this.setState(MeetingState.Connecting);
+    try {
+      const response = await this.signaling.createSession();
+      this.applySessionResponse(response, true);
+      await this.connectEvents();
+      this.setState(MeetingState.Connected);
+    } catch (error) {
+      this.finish('destroyed');
+      throw error;
+    }
+  }
+
+  private applySessionResponse(response: MeetingSessionResponse, initial: boolean): void {
+    this.participantId = response.participantId;
+    this.policyValue = clonePolicy(response.policy);
+    this.heartbeatSeconds = response.heartbeatSeconds;
+    this.eventsUrl = resolveMeetingEventsUrl(this.options.url, response.eventsUrl);
+    this.model = new MeetingModel(response.participantId, response.role);
+    this.model.applySnapshot(response.snapshot);
+    this.lastSeq = typeof response.snapshot.seq === 'number' ? response.snapshot.seq : -1;
+    if (initial) {
+      this.publisher = createPublisher({
+        signaling: {
+          publish: (request) => this.signaling.publish(request),
+          unpublish: (request) => this.signaling.unpublish(request),
+          state: (request) => this.signaling.state(request),
+        },
+        policy: this.policyValue,
+        audio: this.options.audio,
+        video: this.options.video,
+        participantId: response.participantId,
+        getState: () => this.stateValue,
+        getLocal: () => this.model.localView(),
+        getView: () => this.model.view(),
+        onLocalPatch: (patch) => this.applyLocalPatch(patch),
+      });
+      this.subscriber = createSubscriber({
+        signaling: {
+          subscribe: (request) => this.signaling.subscribe(request),
+          answer: (request) => this.signaling.answer(request),
+          layers: (request) => this.signaling.layers(request),
+          unsubscribe: (request) => this.signaling.unsubscribe(request),
+          usage: (request) => this.signaling.usage(request),
+          state: (request) => this.signaling.state(request),
+        },
+        policy: this.policyValue,
+        participantId: response.participantId,
+        isClosed: () => this.stateValue === MeetingState.Closed,
+        getLocal: () => this.model.localView(),
+        getView: () => this.model.view(),
+      });
+      this.subscriber.onSnapshot(this.model.view());
+      this.recovery = createRecovery({
+        reconnect: () => this.reconnect(),
+        end: (error) => this.endWithError(error),
+        publisher: this.publisher,
+        subscriber: this.subscriber,
+        getState: () => this.stateValue,
+        getLocal: () => this.model.localView(),
+        getPolicy: () => clonePolicy(this.policyValue),
+        getView: () => this.model.view(),
+      });
+    } else {
+      this.publisher?.onPolicy(this.policyValue);
+      this.subscriber?.onPolicy(this.policyValue);
+      this.subscriber?.onSnapshot(this.model.view());
+    }
+  }
+
+  private async connectEvents(): Promise<void> {
+    const connection = new MeetingEventConnection({
+      url: this.eventsUrl,
+      token: this.options.token,
+      heartbeatSeconds: this.heartbeatSeconds,
+      webSocket: this.options.webSocket,
+      onEvent: (event) => this.handleEvent(event),
+      onProtocolError: (error) => this.emitError(error),
+      onClose: (info) => this.handleSocketClosed(info),
+    });
+    this.events = connection;
+    await connection.open();
+  }
+
+  private async reconnect(): Promise<void> {
+    const response = await this.signaling.createSession();
+    this.applySessionResponse(response, false);
+    await this.connectEvents();
+    this.setState(MeetingState.Connected);
+    this.recovery?.onConnected();
+    this.emitParticipants();
+  }
+
+  private endWithError(error: MeetingError): void {
+    this.closing = true;
+    this.emitError(error);
+    this.finish('ended');
+  }
+
+  private handleSocketClosed(info: { code: number; reason: string }): void {
+    if (this.closing || this.stateValue === MeetingState.Closed) {
+      return;
+    }
+    this.events = undefined;
+    if (this.stateValue !== MeetingState.Connected && this.stateValue !== MeetingState.Reconnecting) {
+      return;
+    }
+    if (this.stateValue !== MeetingState.Reconnecting) {
+      this.setState(MeetingState.Reconnecting);
+    }
+    const error = new MeetingError('unavailable', info.reason === '' ? 'The meeting event connection closed.' : info.reason);
+    this.emitError(error);
+    this.recovery?.onDisconnected(info);
+  }
+
+  private handleEvent(event: MeetingServerEvent): void {
+    if (this.closing || event.seq <= this.lastSeq) {
+      return;
+    }
+    this.lastSeq = event.seq;
+    switch (event.type) {
+      case 'snapshot':
+        this.handleSnapshot(event.data);
+        return;
+      case 'participant.joined':
+      case 'participant.updated':
+        this.handleParticipant(event.data);
+        return;
+      case 'participant.left':
+        this.handleParticipantLeft(event.data);
+        return;
+      case 'track.published':
+      case 'track.unpublished':
+        this.handleTrackEvent(event.data, event.type === 'track.published' ? 'published' : 'unpublished');
+        return;
+      default:
+        this.handleOtherEvent(event);
+    }
+  }
+
+  private handleSnapshot(snapshot: MeetingSnapshot): void {
+    if (!isRecord(snapshot) || !Array.isArray(snapshot.participants) || !Array.isArray(snapshot.tracks)) {
+      return;
+    }
+    this.model.applySnapshot(snapshot);
+    this.policyValue = clonePolicy({
+      ...this.policyValue,
+      budgetMode: MODE_VALUES.includes(snapshot.budgetMode ?? 'normal') ? snapshot.budgetMode ?? 'normal' : 'normal',
+    });
+    this.subscriber?.onSnapshot(this.model.view());
+    this.emitParticipants();
+  }
+
+  private handleParticipant(update: unknown): void {
+    if (!isRecord(update) || typeof update.id !== 'string' || update.id === '') {
+      return;
+    }
+    if (this.model.upsertParticipant(update as { id: string })) {
+      this.emitParticipants();
+    }
+  }
+
+  private handleParticipantLeft(data: unknown): void {
+    if (!isRecord(data) || typeof data.id !== 'string') {
+      return;
+    }
+    if (this.model.removeParticipant(data.id)) {
+      this.emitParticipants();
+    }
+  }
+
+  private handleTrackEvent(track: unknown, action: 'published' | 'unpublished'): void {
+    if (!isTrack(track)) {
+      return;
+    }
+    if (action === 'published') {
+      if (this.model.upsertTrack(track)) {
+        this.emitParticipants();
+      }
+      this.subscriber?.onTrackPublished(track);
+      this.emit('track', { action, track: Object.freeze({ ...track }) });
+      return;
+    }
+    const removed = this.model.removeTrack(track.id);
+    if (removed !== undefined) {
+      this.emitParticipants();
+    }
+    this.subscriber?.onTrackUnpublished(removed ?? track);
+    this.emit('track', { action, track: Object.freeze({ ...(removed ?? track) }) });
+  }
+
+  private handleOtherEvent(event: MeetingServerEvent): void {
+    switch (event.type) {
+      case 'speaker':
+        this.handleSpeaker(event.data);
+        return;
+      case 'chat':
+        this.handleChat(event.data);
+        return;
+      case 'reaction':
+        this.handleReaction(event.data);
+        return;
+      case 'hand':
+        this.handleHand(event.data);
+        return;
+      case 'recording':
+      case 'mode':
+      case 'muted':
+      case 'removed':
+      case 'ended':
+        this.handleSessionEvent(event);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private handleSpeaker(data: unknown): void {
+    if (!isRecord(data)) {
+      return;
+    }
+    const id = typeof data.participantId === 'string' && data.participantId !== '' ? data.participantId : null;
+    if (this.model.setSpeaker(id)) {
+      this.emitParticipants();
+    }
+    this.emit('speaker', id);
+  }
+
+  private handleChat(data: unknown): void {
+    if (!isRecord(data) || typeof data.id !== 'string' || typeof data.participantId !== 'string' ||
+        typeof data.text !== 'string') {
+      return;
+    }
+    const message: MeetingChatMessage = { id: data.id, participantId: data.participantId, text: data.text };
+    this.emit('chat', Object.freeze(message));
+  }
+
+  private handleReaction(data: unknown): void {
+    if (!isRecord(data) || typeof data.participantId !== 'string' || typeof data.emoji !== 'string') {
+      return;
+    }
+    const reaction: MeetingReaction = { participantId: data.participantId, emoji: data.emoji };
+    this.emit('reaction', Object.freeze(reaction));
+  }
+
+  private handleHand(data: unknown): void {
+    if (!isRecord(data) || typeof data.participantId !== 'string' || typeof data.raised !== 'boolean') {
+      return;
+    }
+    if (this.model.setHand(data.participantId, data.raised)) {
+      this.emitParticipants();
+      const hand: MeetingHand = { participantId: data.participantId, raised: data.raised };
+      this.emit('hand', Object.freeze(hand));
+    }
+  }
+
+  private handleSessionEvent(event: MeetingServerEvent): void {
+    switch (event.type) {
+      case 'recording':
+        this.handleRecording(event.data);
+        return;
+      case 'mode':
+        this.handleMode(event.data);
+        return;
+      case 'muted':
+        this.handleMuted(event.data);
+        return;
+      case 'removed':
+      case 'ended':
+        this.handleTerminal(event.type, event.data);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private handleRecording(data: unknown): void {
+    if (!isRecord(data) || typeof data.active !== 'boolean') {
+      return;
+    }
+    const recording: MeetingRecordingState = { active: data.active };
+    if (typeof data.recordingId === 'string') recording.recordingId = data.recordingId;
+    if (typeof data.participantId === 'string') recording.participantId = data.participantId;
+    if (this.model.setRecording(recording)) {
+      this.emitParticipants();
+    }
+    this.emit('recording', Object.freeze(recording));
+  }
+
+  private handleMode(data: unknown): void {
+    if (!isRecord(data) || typeof data.mode !== 'string' || !MODE_VALUES.includes(data.mode as MeetingBudgetMode)) {
+      return;
+    }
+    const mode = data.mode as MeetingBudgetMode;
+    this.policyValue = clonePolicy({ ...this.policyValue, budgetMode: mode });
+    const changed = this.model.setBudgetMode(mode);
+    this.publisher?.onMode(mode);
+    this.subscriber?.onMode(mode);
+    if (changed) {
+      this.emitParticipants();
+    }
+    this.emit('mode', mode);
+  }
+
+  private handleMuted(data: unknown): void {
+    if (!isRecord(data) || typeof data.participantId !== 'string') {
+      return;
+    }
+    const muted: MeetingMutedEvent = { participantId: data.participantId };
+    if (typeof data.mic === 'boolean') muted.mic = data.mic;
+    if (typeof data.camera === 'boolean') muted.camera = data.camera;
+    if (typeof data.screen === 'boolean') muted.screen = data.screen;
+    if (this.model.applyMuted(muted)) {
+      this.emitParticipants();
+    }
+    if (muted.participantId === this.participantId) {
+      this.publisher?.onMuted(muted);
+    }
+    this.emit('muted', Object.freeze(muted));
+  }
+
+  private handleTerminal(type: 'removed' | 'ended', data: unknown): void {
+    const reason = reasonOf(data);
+    this.closing = true;
+    if (type === 'removed') {
+      this.emit('removed', reason);
+      this.finish('removed');
+      return;
+    }
+    this.emit('ended', reason);
+    this.finish('ended');
+  }
+
+  private applyLocalHand(raised: boolean): void {
+    if (this.model.localView().hand === raised) {
+      return;
+    }
+    if (this.model.setLocalPatch({ hand: raised })) {
+      this.emitParticipants();
+      this.emit('hand', Object.freeze({ participantId: this.participantId, raised }));
+    }
+  }
+
+  private applyLocalPatch(patch: MeetingLocalPatch): void {
+    if (this.model.setLocalPatch(patch)) {
+      this.emitParticipants();
+    }
+  }
+
+  private requireConnected(): void {
+    if (this.stateValue !== MeetingState.Connected) {
+      throw new InvalidStateError(`Meeting session is ${this.stateValue}; the operation needs a connected session.`);
+    }
+  }
+
+  private emitError(error: MeetingError): void {
+    this.emit('error', error);
+  }
+
+  private emitParticipants(): void {
+    this.emit('participants', this.model.view());
+  }
+
+  private onClose(listener: () => void): () => void {
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
+  private setState(next: MeetingState): void {
+    if (this.stateValue === next) {
+      return;
+    }
+    const previous = this.stateValue;
+    this.stateValue = next;
+    this.emit('state', next, previous);
+  }
+
+  private finish(reason: 'left' | 'removed' | 'ended' | 'destroyed'): void {
+    this.closing = true;
+    const errors: unknown[] = [];
+    const attempt = (run: () => void): void => {
+      try {
+        run();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    const events = this.events;
+    this.events = undefined;
+    attempt(() => events?.close());
+    attempt(() => this.publisher?.onTerminal(reason));
+    attempt(() => this.publisher?.destroy());
+    attempt(() => this.subscriber?.onTerminal());
+    attempt(() => this.subscriber?.destroy());
+    attempt(() => this.recovery?.destroy());
+    for (const listener of [...this.closeListeners]) {
+      attempt(listener);
+    }
+    this.closeListeners.clear();
+    this.setState(MeetingState.Closed);
+    if (errors.length > 0) {
+      errors.slice(1).forEach(reportUncaught);
+      throw errors[0];
+    }
+  }
+
+  private static defaultPolicy(): MeetingPolicy {
+    const high = { rid: 'h', width: 640, height: 360, frameRate: 24, maxBitrate: 400_000 };
+    const low = { rid: 'l', width: 320, height: 180, frameRate: 15, maxBitrate: 120_000 };
+    const screen = { rid: 'h', width: 1280, height: 720, frameRate: 5, maxBitrate: 500_000 };
+    return clonePolicy({
+      camera: { high, low },
+      screen,
+      microphone: { codec: 'opus', maxBitrate: 32_000, dtx: true },
+      maxHighLayers: { camera: 1, screen: 1 },
+      budgetMode: 'normal',
+    });
+  }
+}
+
+/** The entry point of meetings: `Meeting.connect()` returns a MeetingSession. */
+export class Meeting {
+  static readonly State = MeetingState;
+
+  private constructor() {}
+
+  static async connect(options: MeetingConnectOptions): Promise<MeetingSession> {
+    return MeetingSession.open(options);
+  }
+}
+
+export { MeetingError };
+export type { MeetingErrorCode };
