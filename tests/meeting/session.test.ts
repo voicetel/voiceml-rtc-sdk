@@ -382,10 +382,10 @@ describe('events and the room model', () => {
 });
 
 describe('media seams, leaving and failure paths', () => {
-  it('exposes the media control seams with explicit unsupported results', async () => {
+  it('delegates media controls to the publishing and subscribing seams', async () => {
     const server = await startServer();
     const session = await openSession(server);
-    const unsupported: Array<Promise<MeetingActionResult>> = [
+    const results: Array<MeetingActionResult> = await Promise.all([
       session.setMicrophoneEnabled(false),
       session.startVideo(),
       session.stopVideo(),
@@ -395,9 +395,11 @@ describe('media seams, leaving and failure paths', () => {
       session.selectMicrophone('mic-2'),
       session.setOutputDevice('speaker-2'),
       session.setLayer('t1', 'high'),
-    ];
-    for (const result of await Promise.all(unsupported)) {
-      expect(result.status).toBe('unsupported');
+    ]);
+    expect(results.map((result) => result.status)).toEqual([
+      'ok', 'unsupported', 'ok', 'unsupported', 'ok', 'ok', 'ok', 'unsupported', 'unsupported',
+    ]);
+    for (const result of results.filter((item) => item.status === 'unsupported')) {
       expect(result.reason).toEqual(expect.any(String));
     }
     await expect(session.setLayer('t1', 'medium' as unknown as 'high')).rejects.toBeInstanceOf(InvalidArgumentError);

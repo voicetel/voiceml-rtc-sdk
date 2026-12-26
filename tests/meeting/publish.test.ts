@@ -1,0 +1,659 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  cameraConstraints,
+  classifyCaptureResult,
+  listMeetingDevices,
+  microphoneConstraints,
+  screenConstraints,
+  unsupportedCaptureResult,
+} from '../../src/meeting/devices.js';
+import { createPublisher } from '../../src/meeting/publish.js';
+import type { MeetingPublishContext, MeetingPublisher } from '../../src/meeting/publish.js';
+import type {
+  MeetingIceServer,
+  MeetingParticipantsView,
+  MeetingPolicy,
+  MeetingPublishRequest,
+  MeetingState,
+  MeetingStateRequest,
+  MeetingUnpublishRequest,
+} from '../../src/meeting/types.js';
+import {
+  FakeMediaDevices,
+  FakeMediaStream,
+  FakeMediaTrack,
+  FakeRTCPeerConnection,
+  type FakeTransceiver,
+} from '../helpers/fake-meeting-media.js';
+
+function policy(overrides: Partial<MeetingPolicy> = {}): MeetingPolicy {
+  return {
+    camera: {
+      high: { rid: 'h', width: 640, height: 360, frameRate: 24, maxBitrate: 400_000 },
+      low: { rid: 'l', width: 320, height: 180, frameRate: 15, maxBitrate: 120_000 },
+    },
+    screen: { rid: 'h', width: 1280, height: 720, frameRate: 5, maxBitrate: 500_000 },
+    microphone: { codec: 'opus', maxBitrate: 32_000, dtx: true },
+    maxHighLayers: { camera: 1, screen: 1 },
+    budgetMode: 'normal',
+    ...overrides,
+  };
+}
+
+const ICE: MeetingIceServer[] = [
+  { urls: 'stun:stun.example.invalid:3478' },
+  { urls: ['turn:turn.example.invalid:3478'], username: 'user', credential: 'secret' },
+];
+
+const VIEW: MeetingParticipantsView = {
+  byId: {}, byTrack: {}, bySource: {}, activeSpeakerId: null, recording: false,
+  budgetMode: 'normal', locked: false, chatDisabled: false,
+};
+
+interface Harness {
+  publisher: MeetingPublisher;
+  media: FakeMediaDevices;
+  signaling: {
+    publish: ReturnType<typeof vi.fn>;
+    unpublish: ReturnType<typeof vi.fn>;
+    state: ReturnType<typeof vi.fn>;
+  };
+  publishRequests: MeetingPublishRequest[];
+  unpublishRequests: MeetingUnpublishRequest[];
+  stateRequests: MeetingStateRequest[];
+  patches: Array<Record<string, unknown>>;
+  setState(state: MeetingState): void;
+}
+
+function harness(options: { audio?: boolean; video?: boolean; policy?: MeetingPolicy; withRtc?: boolean; withMedia?: boolean } = {}): Harness {
+  const media = new FakeMediaDevices();
+  vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : FakeRTCPeerConnection);
+  vi.stubGlobal('navigator', options.withMedia === false ? undefined : { mediaDevices: media });
+  const publishRequests: MeetingPublishRequest[] = [];
+  const unpublishRequests: MeetingUnpublishRequest[] = [];
+  const stateRequests: MeetingStateRequest[] = [];
+  const patches: Array<Record<string, unknown>> = [];
+  let state: MeetingState = 'connected';
+  const signaling = {
+    publish: vi.fn(async (request: MeetingPublishRequest) => {
+      publishRequests.push(request);
+      return { sdp: `answer:${request.sdp}`, tracks: request.tracks.map((track) => ({ mid: track.mid, trackId: `trk-${track.mid}` })) };
+    }),
+    unpublish: vi.fn(async (request: MeetingUnpublishRequest) => {
+      unpublishRequests.push(request);
+      return { sdp: 'unpublish-answer' };
+    }),
+    state: vi.fn(async (request: MeetingStateRequest) => {
+      stateRequests.push(request);
+    }),
+  };
+  const context: MeetingPublishContext = {
+    signaling,
+    policy: options.policy ?? policy(),
+    iceServers: ICE,
+    audio: options.audio === true,
+    video: options.video === true,
+    participantId: 'p1',
+    getState: () => state,
+    getLocal: () => ({
+      participantId: 'p1', role: 'member', displayName: 'Alice',
+      micMuted: false, cameraOff: false, hand: false, sharingScreen: false,
+    }),
+    getView: () => VIEW,
+    onLocalPatch: (patch) => patches.push(patch as Record<string, unknown>),
+  };
+  const publisher = createPublisher(context);
+  return {
+    publisher, media, signaling, publishRequests, unpublishRequests, stateRequests, patches,
+    setState: (next) => { state = next; },
+  };
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 1500): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for publisher condition');
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+}
+
+function audioStream(id = 'mic-track'): { stream: FakeMediaStream; track: FakeMediaTrack } {
+  const track = new FakeMediaTrack('audio', id);
+  return { stream: new FakeMediaStream([track]), track };
+}
+
+function videoStream(id = 'camera-track'): { stream: FakeMediaStream; track: FakeMediaTrack } {
+  const track = new FakeMediaTrack('video', id);
+  return { stream: new FakeMediaStream([track]), track };
+}
+
+function screenStream(options: { audio?: number } = {}): {
+  stream: FakeMediaStream;
+  video: FakeMediaTrack;
+  audio: FakeMediaTrack[];
+} {
+  const video = new FakeMediaTrack('video', 'screen-video');
+  const audio = Array.from({ length: options.audio ?? 0 }, (_, index) => new FakeMediaTrack('audio', `screen-audio-${index}`));
+  return { stream: new FakeMediaStream([video, ...audio]), video, audio };
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  FakeRTCPeerConnection.reset();
+});
+
+describe('capture devices', () => {
+  it('lists microphones and cameras and ignores an unreadable device list', async () => {
+    expect(await listMeetingDevices()).toEqual([]);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const all = await listMeetingDevices();
+    expect(all.map((device) => device.kind)).toEqual(['audioinput', 'audioinput', 'videoinput', 'videoinput']);
+    expect(all[1]).toMatchObject({ deviceId: 'mic-2', label: 'USB mic', groupId: 'g2' });
+    const microphones = await listMeetingDevices('audioinput');
+    expect(microphones).toHaveLength(2);
+    media.enumerateFailure = new Error('denied');
+    expect(await listMeetingDevices()).toEqual([]);
+  });
+
+  it('derives constraints from the policy and classifies capture failures', () => {
+    const p = policy();
+    expect(microphoneConstraints()).toEqual({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+    expect(microphoneConstraints('mic-2')).toMatchObject({ deviceId: { exact: 'mic-2' } });
+    expect(microphoneConstraints('')).not.toHaveProperty('deviceId');
+    expect(cameraConstraints(p)).toEqual({
+      width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24 },
+    });
+    expect(cameraConstraints(p, 'cam-2')).toMatchObject({ deviceId: { exact: 'cam-2' } });
+    expect(screenConstraints(p)).toEqual({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 5 } },
+      audio: true,
+    });
+
+    expect(classifyCaptureResult(Object.assign(new Error('no'), { name: 'NotAllowedError' }), 'mic').status).toBe('denied');
+    expect(classifyCaptureResult(Object.assign(new Error('none'), { name: 'NotFoundError' }), 'camera').status).toBe('failed');
+    expect(classifyCaptureResult(Object.assign(new Error('none'), { name: 'NotFoundError' }), 'screen').reason).toContain('screen share');
+    expect(classifyCaptureResult(Object.assign(new Error('none'), { name: 'NotFoundError' }), 'screenAudio').reason).toContain('screen share');
+    expect(classifyCaptureResult(Object.assign(new Error('none'), { name: 'NotSupportedError' }), 'camera').status).toBe('unsupported');
+    expect(classifyCaptureResult('plain string', 'mic')).toMatchObject({
+      status: 'failed', reason: 'The microphone could not be captured.',
+    });
+    expect(unsupportedCaptureResult('mic').reason).toContain('getUserMedia');
+    expect(unsupportedCaptureResult('screen').reason).toContain('getDisplayMedia');
+    expect(unsupportedCaptureResult('screenAudio').reason).toContain('getDisplayMedia');
+  });
+});
+
+describe('microphone publishing', () => {
+  it('acquires, publishes, mutes and unmutes without renegotiating', async () => {
+    const h = harness();
+    const { stream, track } = audioStream();
+    h.media.queueAudio(stream);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.media.calls[0]).toEqual({ method: 'getUserMedia', constraints: { audio: microphoneConstraints(), video: false } });
+    expect(h.publishRequests).toEqual([{ sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'mic' }] }]);
+    const pc = FakeRTCPeerConnection.instances[0];
+    expect(pc.configuration?.iceServers).toEqual([
+      { urls: 'stun:stun.example.invalid:3478' },
+      { urls: ['turn:turn.example.invalid:3478'], username: 'user', credential: 'secret' },
+    ]);
+    expect(pc.transceivers[0]?.init).toMatchObject({
+      direction: 'sendonly', streams: [stream], sendEncodings: [{ maxBitrate: 32_000 }],
+    });
+    expect(h.stateRequests).toEqual([{ micMuted: false }]);
+    expect(h.patches).toEqual([{ micMuted: false }]);
+    expect(track.enabled).toBe(true);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(1);
+    expect(h.media.calls).toHaveLength(1);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: false });
+
+    expect(await h.publisher.setMicrophoneEnabled(false)).toEqual({ status: 'ok' });
+    expect(track.enabled).toBe(false);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: true });
+    expect(h.patches.at(-1)).toEqual({ micMuted: true });
+    expect(h.publishRequests).toHaveLength(1);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(track.enabled).toBe(true);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: false });
+    expect(track.stopCount).toBe(0);
+  });
+
+  it('reports unsupported, denied, failed and no-track captures distinctly', async () => {
+    const unsupported = harness({ withMedia: false });
+    expect(await unsupported.publisher.setMicrophoneEnabled(true)).toEqual({
+      status: 'unsupported', reason: expect.stringContaining('getUserMedia'),
+    });
+
+    const h = harness();
+    h.media.queueAudio(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const denied = await h.publisher.setMicrophoneEnabled(true);
+    expect(denied.status).toBe('denied');
+    expect(denied.originalError).toBeInstanceOf(Error);
+    expect(h.publishRequests).toEqual([]);
+
+    h.media.queueAudio(Object.assign(new Error('missing'), { name: 'NotFoundError' }));
+    const missing = await h.publisher.setMicrophoneEnabled(true);
+    expect(missing).toMatchObject({ status: 'failed', reason: 'The selected microphone device is not available.' });
+
+    const wrong = videoStream('wrong-kind');
+    h.media.queueAudio(wrong.stream);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toMatchObject({
+      status: 'failed', reason: 'The microphone returned no audio track.',
+    });
+    expect(wrong.track.stopCount).toBe(1);
+
+    expect(await h.publisher.setMicrophoneEnabled(false)).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toEqual([]);
+  });
+
+  it('auto-starts requested audio and stops a late permission result after destroy', async () => {
+    const h = harness({ audio: true });
+    const { stream, track } = audioStream();
+    h.media.queueAudio(stream);
+    await waitFor(() => h.publishRequests.length === 1);
+    expect(track.enabled).toBe(true);
+
+    const late = harness();
+    const instancesBefore = FakeRTCPeerConnection.instances.length;
+    const deferredStream = deferred<FakeMediaStream>();
+    const lateTrack = new FakeMediaTrack('audio', 'late');
+    late.media.queueAudio(deferredStream.promise);
+    const pending = late.publisher.setMicrophoneEnabled(true);
+    await waitFor(() => late.media.calls.length === 1);
+    late.publisher.destroy();
+    deferredStream.resolve(new FakeMediaStream([lateTrack]));
+    expect(await pending).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+    expect(lateTrack.stopCount).toBe(1);
+    expect(late.publishRequests).toEqual([]);
+    expect(FakeRTCPeerConnection.instances.length).toBe(instancesBefore);
+  });
+});
+
+describe('camera and screen publishing', () => {
+  it('publishes simulcast camera with the policy encodings and replaces its device without renegotiation', async () => {
+    const h = harness();
+    expect(await h.publisher.selectCamera('')).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.selectCamera('cam-2')).toEqual({ status: 'ok' });
+    expect(h.media.calls).toEqual([]);
+
+    const first = videoStream('cam-track');
+    h.media.queueVideo(first.stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    expect(h.media.calls.at(-1)?.constraints).toEqual({
+      audio: false,
+      video: { ...cameraConstraints(policy()), deviceId: { exact: 'cam-2' } },
+    });
+    expect(h.publishRequests).toEqual([{ sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'camera' }] }]);
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers[0]?.init?.sendEncodings).toEqual([
+      { rid: 'h', maxBitrate: 400_000, maxFramerate: 24, scaleResolutionDownBy: 1 },
+      { rid: 'l', maxBitrate: 120_000, maxFramerate: 15, scaleResolutionDownBy: 2 },
+    ]);
+    expect(h.stateRequests).toEqual([{ cameraOff: false }]);
+    expect(h.patches).toEqual([{ cameraOff: false }]);
+
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(1);
+
+    const replacement = videoStream('cam-new');
+    h.media.queueVideo(replacement.stream);
+    expect(await h.publisher.selectCamera('cam-1')).toEqual({ status: 'ok' });
+    expect(first.track.stopCount).toBe(1);
+    expect(replacement.track.stopCount).toBe(0);
+    const sender = pc.transceivers[0]!.sender;
+    expect(sender.replaceCalls).toEqual([replacement.track]);
+    expect(h.publishRequests).toHaveLength(1);
+    expect(h.media.calls.at(-1)?.constraints).toMatchObject({ video: { deviceId: { exact: 'cam-1' } } });
+
+    // A failed replacement leaves the active camera in place and stops the new stream.
+    h.media.queueVideo(Object.assign(new Error('busy'), { name: 'NotReadableError' }));
+    expect(await h.publisher.selectCamera('cam-2')).toMatchObject({ status: 'failed' });
+    expect(sender.track).toBe(replacement.track);
+    expect(h.publishRequests).toHaveLength(1);
+
+    // A sender that refuses replaceTrack stops the new stream too.
+    sender.replaceFailure = new Error('cannot replace');
+    const third = videoStream('cam-third');
+    h.media.queueVideo(third.stream);
+    expect(await h.publisher.selectCamera('cam-2')).toMatchObject({ status: 'failed' });
+    expect(third.track.stopCount).toBe(1);
+    expect(sender.track).toBe(replacement.track);
+  });
+
+  it('refuses video and screen publishing in audio-only mode without dropping audio', async () => {
+    const h = harness();
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    h.publisher.onMode('audio_only');
+    const calls = h.media.calls.length;
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed', reason: expect.stringContaining('audio-only') });
+    expect(await h.publisher.startScreenShare()).toMatchObject({ status: 'failed', reason: expect.stringContaining('audio-only') });
+    expect(h.media.calls).toHaveLength(calls);
+    expect(mic.track.stopCount).toBe(0);
+    expect(mic.track.enabled).toBe(true);
+    expect(await h.publisher.setMicrophoneEnabled(false)).toEqual({ status: 'ok' });
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+  });
+
+  it('stops active video when the mode becomes audio-only and handles policy updates', async () => {
+    const h = harness();
+    const camera = videoStream();
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    h.publisher.onPolicy(policy({ budgetMode: 'audio_only' }));
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1'] });
+    expect(camera.track.stopCount).toBe(1);
+    expect(h.patches.some((patch) => patch.cameraOff === true)).toBe(true);
+    h.publisher.onPolicy(policy({ budgetMode: 'normal' }));
+    expect(h.patches.at(-1)).toEqual({ cameraOff: true });
+  });
+
+  it('stops a mode change while capture is pending and stops tracks when negotiation fails', async () => {
+    const h = harness();
+    const pending = deferred<FakeMediaStream>();
+    const camera = videoStream();
+    h.media.queueVideo(pending.promise);
+    const running = h.publisher.startVideo();
+    await waitFor(() => h.media.calls.length === 1);
+    h.publisher.onMode('audio_only');
+    pending.resolve(camera.stream);
+    expect(await running).toMatchObject({ status: 'failed', reason: expect.stringContaining('audio-only') });
+    expect(camera.track.stopCount).toBe(1);
+
+    const failure = harness();
+    failure.signaling.publish.mockRejectedValueOnce(new Error('publish refused'));
+    const failedCamera = videoStream();
+    failure.media.queueVideo(failedCamera.stream);
+    const result = await failure.publisher.startVideo();
+    expect(result).toMatchObject({ status: 'failed', reason: 'The meeting media could not be published.' });
+    expect(result.originalError).toBeInstanceOf(Error);
+    expect(failedCamera.track.stopCount).toBe(1);
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.stopped).toBe(1);
+    expect(failure.patches.at(-1)).toEqual({ cameraOff: true });
+  });
+
+  it('reports unsupported and failed camera captures', async () => {
+    const unsupported = harness({ withMedia: false });
+    expect(await unsupported.publisher.startVideo()).toMatchObject({ status: 'unsupported' });
+
+    const h = harness();
+    h.media.queueVideo(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    expect((await h.publisher.startVideo()).status).toBe('denied');
+    h.media.queueVideo(audioStream().stream);
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed', reason: 'The camera returned no video track.' });
+
+    const noRtc = harness({ withRtc: false });
+    const stream = videoStream();
+    noRtc.media.queueVideo(stream.stream);
+    expect(await noRtc.publisher.startVideo()).toMatchObject({ status: 'unsupported' });
+    expect(stream.track.stopCount).toBe(1);
+
+    const ctorFailure = harness();
+    FakeRTCPeerConnection.createdFailure = new Error('constructor failed');
+    const another = videoStream();
+    ctorFailure.media.queueVideo(another.stream);
+    expect(await ctorFailure.publisher.startVideo()).toMatchObject({ status: 'unsupported' });
+    expect(another.track.stopCount).toBe(1);
+    FakeRTCPeerConnection.createdFailure = undefined;
+
+    const addFailure = harness();
+    FakeRTCPeerConnection.addTransceiverFailure = new Error('add failed');
+    const rejected = videoStream();
+    addFailure.media.queueVideo(rejected.stream);
+    expect(await addFailure.publisher.startVideo()).toMatchObject({ status: 'failed' });
+    expect(rejected.track.stopCount).toBe(1);
+    FakeRTCPeerConnection.addTransceiverFailure = undefined;
+
+    const remoteFailure = harness();
+    const remoteStream = videoStream();
+    remoteFailure.media.queueVideo(remoteStream.stream);
+    const spy = vi.spyOn(FakeRTCPeerConnection.prototype, 'setRemoteDescription').mockRejectedValueOnce(new Error('remote refused'));
+    expect(await remoteFailure.publisher.startVideo()).toMatchObject({
+      status: 'failed', reason: 'The meeting media could not be published.',
+    });
+    expect(remoteStream.track.stopCount).toBe(1);
+    spy.mockRestore();
+  });
+
+  it('publishes screen share with optional screen audio and stops on track ended or stop', async () => {
+    const h = harness();
+    const screen = screenStream({ audio: 2 });
+    h.media.queueScreen(screen.stream);
+    expect(await h.publisher.startScreenShare()).toEqual({ status: 'ok' });
+    expect(h.media.calls[0]?.method).toBe('getDisplayMedia');
+    expect(h.media.calls[0]?.constraints).toEqual(screenConstraints(policy()));
+    expect(h.publishRequests[0]).toEqual({
+      sdp: 'offer:mid-1,mid-2',
+      tracks: [{ mid: 'mid-1', source: 'screen' }, { mid: 'mid-2', source: 'screenAudio' }],
+    });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers[0]?.init).toMatchObject({
+      direction: 'sendonly',
+      sendEncodings: [{ maxBitrate: 500_000, maxFramerate: 5 }],
+    });
+    expect(pc.transceivers[1]?.init?.sendEncodings).toEqual([{ maxBitrate: 32_000 }]);
+    expect(screen.audio[1]?.stopCount).toBe(1);
+    expect(h.patches).toEqual([{ sharingScreen: true }]);
+
+    expect(await h.publisher.startScreenShare()).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(1);
+
+    // Browser ended event stops screen video + audio and unpublishes both mids.
+    screen.video.end();
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1', 'mid-2'] });
+    expect(screen.video.stopCount).toBe(1);
+    expect(screen.audio[0]?.stopCount).toBe(1);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(h.patches.at(-1)).toEqual({ sharingScreen: false });
+
+    // Stop again is a no-op.
+    expect(await h.publisher.stopScreenShare()).toEqual({ status: 'ok' });
+    expect(h.unpublishRequests).toHaveLength(1);
+  });
+
+  it('publishes screen video alone, stops on command, and handles errors', async () => {
+    const h = harness();
+    const screen = screenStream();
+    h.media.queueScreen(screen.stream);
+    expect(await h.publisher.startScreenShare()).toEqual({ status: 'ok' });
+    expect(h.publishRequests[0]?.tracks).toEqual([{ mid: 'mid-1', source: 'screen' }]);
+    expect(h.unpublishRequests).toEqual([]);
+    expect(await h.publisher.stopScreenShare()).toEqual({ status: 'ok' });
+    expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1'] });
+    expect(screen.video.stopCount).toBe(1);
+
+    const unsupported = harness({ withMedia: false });
+    expect(await unsupported.publisher.startScreenShare()).toMatchObject({ status: 'unsupported' });
+
+    const denied = harness();
+    denied.media.queueScreen(Object.assign(new Error('no'), { name: 'NotAllowedError' }));
+    expect((await denied.publisher.startScreenShare()).status).toBe('denied');
+    const wrong = audioStream();
+    denied.media.queueScreen(wrong.stream);
+    expect(await denied.publisher.startScreenShare()).toMatchObject({
+      status: 'failed', reason: 'Screen sharing returned no video track.',
+    });
+    expect(wrong.track.stopCount).toBe(1);
+
+    const failure = harness();
+    failure.signaling.unpublish.mockRejectedValueOnce(new Error('unpublish failed'));
+    const screen2 = screenStream();
+    failure.media.queueScreen(screen2.stream);
+    await failure.publisher.startScreenShare();
+    const stopped = await failure.publisher.stopScreenShare();
+    expect(stopped).toMatchObject({ status: 'failed', reason: 'The meeting media could not be unpublished.' });
+    expect(screen2.video.stopCount).toBe(1);
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.stopped).toBe(1);
+  });
+
+  it('auto-starts requested video and stops a pending screen capture after destroy', async () => {
+    const h = harness({ video: true });
+    const camera = videoStream();
+    h.media.queueVideo(camera.stream);
+    await waitFor(() => h.publishRequests.length === 1);
+    expect(camera.track.enabled).toBe(true);
+
+    const late = harness();
+    const deferredScreen = deferred<FakeMediaStream>();
+    const screen = screenStream();
+    late.media.queueScreen(deferredScreen.promise);
+    const sharing = late.publisher.startScreenShare();
+    await waitFor(() => late.media.calls.length === 1);
+    late.publisher.destroy();
+    deferredScreen.resolve(screen.stream);
+    expect(await sharing).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+    expect(screen.video.stopCount).toBe(1);
+    expect(late.publishRequests).toEqual([]);
+  });
+});
+
+describe('microphone selection, forced mute and shutdown', () => {
+  it('selects a microphone before capture and replaces an active one without renegotiation', async () => {
+    const h = harness();
+    expect(await h.publisher.selectMicrophone('')).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.selectMicrophone('mic-2')).toEqual({ status: 'ok' });
+    expect(h.media.calls).toEqual([]);
+    const first = audioStream('mic-first');
+    h.media.queueAudio(first.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    expect(h.media.calls[0]?.constraints).toMatchObject({ audio: { deviceId: { exact: 'mic-2' } } });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers[0]?.sender.replaceCalls).toEqual([]);
+
+    h.media.queueAudio(audioStream('mic-new').stream);
+    expect(await h.publisher.selectMicrophone('mic-default')).toEqual({ status: 'ok' });
+    expect(first.track.stopCount).toBe(1);
+    expect(pc.transceivers[0]?.sender.replaceCalls).toHaveLength(1);
+    expect(h.publishRequests).toHaveLength(1);
+
+    // When muted, the replacement track arrives muted.
+    await h.publisher.setMicrophoneEnabled(false);
+    const replacement = audioStream('mic-muted');
+    h.media.queueAudio(replacement.stream);
+    expect(await h.publisher.selectMicrophone('mic-2')).toEqual({ status: 'ok' });
+    expect(replacement.track.enabled).toBe(false);
+    expect(first.track.stopCount).toBe(1);
+    expect(pc.transceivers[0]?.sender.track).toBe(replacement.track);
+  });
+
+  it('applies forced mute locally and removes forced video or screen shares', async () => {
+    const h = harness();
+    const mic = audioStream();
+    const camera = videoStream();
+    const screen = screenStream({ audio: 1 });
+    h.media.queueAudio(mic.stream).queueVideo(camera.stream).queueScreen(screen.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    await h.publisher.startVideo();
+    await h.publisher.startScreenShare();
+
+    h.publisher.onMuted({ participantId: 'someone-else', mic: true, camera: true, screen: true });
+    expect(mic.track.enabled).toBe(true);
+    expect(h.unpublishRequests).toEqual([]);
+
+    h.publisher.onMuted({ participantId: 'p1', mic: true, camera: true, screen: true });
+    expect(mic.track.enabled).toBe(false);
+    await waitFor(() => h.unpublishRequests.some((request) => request.mids.includes('mid-2')));
+    expect(h.patches.at(-1)).toMatchObject({ cameraOff: true, sharingScreen: false });
+    expect(camera.track.stopCount).toBe(1);
+    expect(screen.video.stopCount).toBe(1);
+    expect(h.unpublishRequests.at(-1)?.mids).toEqual(expect.arrayContaining(['mid-2', 'mid-3', 'mid-4']));
+  });
+
+  it('stops every track and closes the connection on terminal and destroy', async () => {
+    const h = harness();
+    const mic = audioStream();
+    const camera = videoStream();
+    const screen = screenStream({ audio: 1 });
+    h.media.queueAudio(mic.stream).queueVideo(camera.stream).queueScreen(screen.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    await h.publisher.startVideo();
+    await h.publisher.startScreenShare();
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    const transceivers: FakeTransceiver[] = pc.transceivers;
+    h.publisher.onTerminal('left');
+    expect(mic.track.stopCount).toBe(1);
+    expect(camera.track.stopCount).toBe(1);
+    expect(screen.video.stopCount).toBe(1);
+    expect(screen.audio[0]?.stopCount).toBe(1);
+    expect(transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(pc.closeCalls).toBe(1);
+    h.publisher.destroy();
+    expect(pc.closeCalls).toBe(1);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.stopVideo()).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.startScreenShare()).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.stopScreenShare()).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.selectCamera('cam-1')).toMatchObject({ status: 'failed' });
+    expect(await h.publisher.selectMicrophone('mic-1')).toMatchObject({ status: 'failed' });
+  });
+
+  it('handles track-ended events for microphone and camera and ignores events after destroy', async () => {
+    const h = harness();
+    const mic = audioStream();
+    const camera = videoStream();
+    h.media.queueAudio(mic.stream).queueVideo(camera.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    await h.publisher.startVideo();
+    mic.track.end();
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1'] });
+    expect(h.patches.some((patch) => patch.micMuted === true)).toBe(true);
+    camera.track.end();
+    await waitFor(() => h.unpublishRequests.length === 2);
+    expect(h.unpublishRequests[1]).toMatchObject({ mids: ['mid-2'] });
+    expect(h.patches.some((patch) => patch.cameraOff === true)).toBe(true);
+
+    h.publisher.destroy();
+    h.publisher.onMuted({ participantId: 'p1', mic: true, camera: true, screen: true });
+    h.publisher.onMode('audio_only');
+    h.publisher.onPolicy(policy({ budgetMode: 'blocked' }));
+    expect(h.unpublishRequests).toHaveLength(2);
+  });
+
+  it('rejects state reports silently and stops a track when the session is closed during replace', async () => {
+    const h = harness();
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    h.signaling.state.mockRejectedValueOnce(new Error('state unavailable'));
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+
+    const deferredStream = deferred<FakeMediaStream>();
+    const late = audioStream('late-replace');
+    h.media.queueAudio(deferredStream.promise);
+    const replacement = h.publisher.selectMicrophone('mic-2');
+    await waitFor(() => h.media.calls.length === 2);
+    h.publisher.destroy();
+    deferredStream.resolve(late.stream);
+    expect(await replacement).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+    expect(late.track.stopCount).toBe(1);
+  });
+
+  it('refuses replacement when the sender is missing and handles non-video screen capture without audio', async () => {
+    const h = harness();
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    (pc.transceivers[0]!.sender as unknown as { replaceTrack: unknown }).replaceTrack = undefined;
+    const newTrack = audioStream('new-mic');
+    h.media.queueAudio(newTrack.stream);
+    expect(await h.publisher.selectMicrophone('mic-2')).toMatchObject({ status: 'unsupported' });
+    expect(newTrack.track.stopCount).toBe(1);
+    expect(mic.track.stopCount).toBe(0);
+  });
+});
