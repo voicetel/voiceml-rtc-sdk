@@ -200,7 +200,7 @@ export class MeetingSignaling {
     if (this.token === '') {
       throw new InvalidArgumentError('Meeting token must not be empty.');
     }
-    const fetchImpl = options.fetch ?? globalThis.fetch;
+    const fetchImpl = options.fetch ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
     if (typeof fetchImpl !== 'function') {
       throw new InvalidStateError('This environment does not provide fetch.');
     }

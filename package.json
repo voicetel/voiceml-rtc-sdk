@@ -1,6 +1,6 @@
 {
   "name": "@voicetel.com/voiceml-rtc",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Official VoiceML RTC SDK for browsers and apps: Twilio Voice SDK-compatible WebRTC calling on the VoiceML platform from VoiceTel",
   "type": "module",
   "main": "./dist/cjs/index.cjs",
@@ -49,6 +49,7 @@
     "test:scripts": "npm run build:esm && node --test scripts/*.test.mjs scripts/live/*.test.mjs",
     "live:setup": "node scripts/live/setup.mjs",
     "test:live": "node scripts/live/run.mjs",
+    "test:meeting-browser": "npm run build && vitest run tests/meeting/browser.test.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
