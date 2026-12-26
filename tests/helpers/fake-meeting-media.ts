@@ -1,0 +1,227 @@
+// Fake capture and peer-connection objects for the meeting publishing tests.
+
+export class FakeMediaTrack {
+  enabled = true;
+  readyState: 'live' | 'ended' = 'live';
+  readonly stopCalls: number[] = [];
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  constructor(readonly kind: 'audio' | 'video', readonly id: string) {}
+
+  stop(): void {
+    this.stopCalls.push(Date.now());
+    this.readyState = 'ended';
+  }
+
+  addEventListener(event: string, listener: () => void): void {
+    const list = this.listeners.get(event) ?? new Set();
+    list.add(listener);
+    this.listeners.set(event, list);
+  }
+
+  removeEventListener(event: string, listener: () => void): void {
+    this.listeners.get(event)?.delete(listener);
+  }
+
+  get stopCount(): number {
+    return this.stopCalls.length;
+  }
+
+  get listenerCount(): number {
+    let count = 0;
+    for (const list of this.listeners.values()) count += list.size;
+    return count;
+  }
+
+  /** Simulates the browser ending the track (unplugged device or screen-share Stop). */
+  end(): void {
+    this.readyState = 'ended';
+    for (const listener of [...(this.listeners.get('ended') ?? [])]) {
+      listener();
+    }
+  }
+}
+
+export class FakeMediaStream {
+  constructor(readonly tracks: FakeMediaTrack[]) {}
+
+  getTracks(): FakeMediaTrack[] {
+    return [...this.tracks];
+  }
+
+  getAudioTracks(): FakeMediaTrack[] {
+    return this.tracks.filter((track) => track.kind === 'audio');
+  }
+
+  getVideoTracks(): FakeMediaTrack[] {
+    return this.tracks.filter((track) => track.kind === 'video');
+  }
+}
+
+type Reply = FakeMediaStream | Error | Promise<FakeMediaStream>;
+
+export interface DeviceEntry {
+  deviceId: string;
+  kind: MediaDeviceKind;
+  label: string;
+  groupId: string;
+}
+
+export class FakeMediaDevices {
+  readonly calls: Array<{ method: 'getUserMedia' | 'getDisplayMedia'; constraints: unknown }> = [];
+  readonly devices: DeviceEntry[] = [
+    { deviceId: 'mic-default', kind: 'audioinput', label: 'Default mic', groupId: 'g1' },
+    { deviceId: 'mic-2', kind: 'audioinput', label: 'USB mic', groupId: 'g2' },
+    { deviceId: 'cam-1', kind: 'videoinput', label: 'Front camera', groupId: 'g3' },
+    { deviceId: 'cam-2', kind: 'videoinput', label: 'Back camera', groupId: 'g4' },
+  ];
+  enumerateFailure: Error | undefined;
+  private readonly audio: Reply[] = [];
+  private readonly video: Reply[] = [];
+  private readonly screen: Reply[] = [];
+
+  queueAudio(...replies: Reply[]): this {
+    this.audio.push(...replies);
+    return this;
+  }
+
+  queueVideo(...replies: Reply[]): this {
+    this.video.push(...replies);
+    return this;
+  }
+
+  queueScreen(...replies: Reply[]): this {
+    this.screen.push(...replies);
+    return this;
+  }
+
+  async getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
+    this.calls.push({ method: 'getUserMedia', constraints });
+    const reply = constraints.video ? this.video.shift() : this.audio.shift();
+    if (reply === undefined) throw Object.assign(new Error('no fake stream queued'), { name: 'NotFoundError' });
+    if (reply instanceof Error) throw reply;
+    return (await reply) as unknown as MediaStream;
+  }
+
+  async getDisplayMedia(constraints?: DisplayMediaStreamOptions): Promise<MediaStream> {
+    this.calls.push({ method: 'getDisplayMedia', constraints });
+    const reply = this.screen.shift();
+    if (reply === undefined) throw Object.assign(new Error('no fake screen queued'), { name: 'NotFoundError' });
+    if (reply instanceof Error) throw reply;
+    return (await reply) as unknown as MediaStream;
+  }
+
+  async enumerateDevices(): Promise<MediaDeviceInfo[]> {
+    if (this.enumerateFailure !== undefined) throw this.enumerateFailure;
+    return this.devices as unknown as MediaDeviceInfo[];
+  }
+}
+
+export class FakeSender {
+  readonly replaceCalls: FakeMediaTrack[] = [];
+  readonly replacedFrom: Array<FakeMediaTrack | null> = [];
+  replaceFailure: Error | undefined;
+
+  constructor(public track: FakeMediaTrack | null) {}
+
+  async replaceTrack(track: FakeMediaTrack | null): Promise<void> {
+    this.replaceCalls.push(track as FakeMediaTrack);
+    this.replacedFrom.push(this.track);
+    if (this.replaceFailure !== undefined) throw this.replaceFailure;
+    this.track = track;
+  }
+}
+
+export class FakeTransceiver {
+  stopped = 0;
+  removed = false;
+
+  constructor(
+    readonly mid: string,
+    readonly sender: FakeSender,
+    readonly init: RTCRtpTransceiverInit | undefined,
+  ) {}
+
+  stop(): void {
+    this.stopped += 1;
+  }
+}
+
+export class FakeRTCPeerConnection {
+  static instances: FakeRTCPeerConnection[] = [];
+  static createdFailure: Error | undefined;
+  static addTransceiverFailure: Error | undefined;
+
+  iceGatheringState: 'new' | 'gathering' | 'complete' = 'complete';
+  localDescription: RTCSessionDescriptionInit | null = null;
+  remoteDescription: RTCSessionDescriptionInit | null = null;
+  remoteFailures = 0;
+  createOfferFailure: Error | undefined;
+  closed = false;
+  closeCalls = 0;
+  readonly transceivers: FakeTransceiver[] = [];
+  readonly removedSenders: FakeSender[] = [];
+  readonly offers: string[] = [];
+  private midCounter = 0;
+
+  constructor(readonly configuration: RTCConfiguration | undefined) {
+    if (FakeRTCPeerConnection.createdFailure !== undefined) {
+      throw FakeRTCPeerConnection.createdFailure;
+    }
+    FakeRTCPeerConnection.instances.push(this);
+  }
+
+  addTransceiver(track: FakeMediaTrack, init?: RTCRtpTransceiverInit): FakeTransceiver {
+    if (FakeRTCPeerConnection.addTransceiverFailure !== undefined) {
+      throw FakeRTCPeerConnection.addTransceiverFailure;
+    }
+    this.midCounter += 1;
+    const transceiver = new FakeTransceiver(`mid-${this.midCounter}`, new FakeSender(track), init);
+    this.transceivers.push(transceiver);
+    return transceiver;
+  }
+
+  removeTrack(sender: FakeSender): void {
+    this.removedSenders.push(sender);
+    const transceiver = this.transceivers.find((item) => item.sender === sender);
+    if (transceiver) transceiver.removed = true;
+  }
+
+  async createOffer(): Promise<RTCSessionDescriptionInit> {
+    if (this.createOfferFailure !== undefined) throw this.createOfferFailure;
+    const sdp = `offer:${this.transceivers.filter((item) => !item.removed).map((item) => item.mid).join(',')}`;
+    this.offers.push(sdp);
+    return { type: 'offer', sdp };
+  }
+
+  async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    this.localDescription = description;
+  }
+
+  async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    if (this.remoteFailures > 0) {
+      this.remoteFailures -= 1;
+      throw new Error('remote description refused');
+    }
+    this.remoteDescription = description;
+  }
+
+  addEventListener(): void {
+    // ICE gathering is complete immediately in the fake.
+  }
+
+  removeEventListener(): void {
+    // No listener was kept.
+  }
+
+  close(): void {
+    this.closed = true;
+    this.closeCalls += 1;
+  }
+
+  static reset(): void {
+    FakeRTCPeerConnection.instances = [];
+    FakeRTCPeerConnection.createdFailure = undefined;
+    FakeRTCPeerConnection.addTransceiverFailure = undefined;
+  }
+}
