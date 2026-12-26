@@ -53,9 +53,11 @@ export const BUNDLES = Object.freeze({
  *
  * The standalone meetings core (Meeting.connect, the voiceml-meeting/v1
  * signaling client and the frozen room model) adds its own browser code to
- * the same bundle; the limits rise for that surface.
+ * the same bundle; the microphone, simulcast camera and screen-share
+ * publisher adds the capture and negotiation code; the limits rise for that
+ * surface.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 575_000, gzipped: 144_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 590_000, gzipped: 148_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
