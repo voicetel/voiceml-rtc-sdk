@@ -2,6 +2,14 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`call.hold()` asked for while the platform is changing the call's media now waits for its turn.** The platform sends both ends a re-INVITE as it connects them, and a hold or resume in that moment was refused at once with `A re-INVITE is already in flight; try again.` It now goes out when that exchange is over, and is offered again up to twice when the two offers cross (`491`). It is still refused, with the call left as it was, when the exchange does not end within 3 seconds. Camera changes wait the same way.
+
+- **A hold offer the platform refused is taken back.** It stayed in the browser's connection as a standing local offer, in the way of the next hold, resume or camera change.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

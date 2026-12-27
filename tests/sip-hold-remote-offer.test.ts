@@ -138,6 +138,7 @@ beforeEach(() => {
 afterEach(async () => {
   devices.splice(0).forEach((device) => device.destroy());
   await flushMicrotasks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -189,5 +190,94 @@ describe('an offer of the far side while the call is held here (#393)', () => {
     registrar.script.inviteBehavior = { mode: 'reject', status: 488, reason: 'Not Acceptable Here' };
     await expect(call.hold()).rejects.toBeDefined();
     expect(await offered(registrar, 'sendrecv')).toBe('sendrecv');
+  });
+});
+
+describe('a hold that meets an offer of the far side (#437)', () => {
+  const invites = (registrar: FakeRegistrar): number =>
+    registrar.received.filter((message) => !message.isResponse && message.method === 'INVITE').length;
+
+  /** An offer of the far side's that waits for its ACK. */
+  async function unacknowledged(registrar: FakeRegistrar): Promise<void> {
+    const before = registrar.received.length;
+    registrar.sendRemoteReInvite(SAMPLE_OFFER_SDP);
+    await vi.waitFor(() => expect(registrar.received.slice(before).some(({ statusCode }) => statusCode === 200)).toBe(true));
+  }
+
+  it.each([true, false])('waits for the ACK of that offer, then goes out (hold %s)', async (onHold) => {
+    const { call, registrar } = await openCall();
+    if (!onHold) {
+      await call.hold();
+    }
+    await unacknowledged(registrar);
+    const before = invites(registrar);
+
+    const change = call.hold(onHold);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(invites(registrar)).toBe(before);
+    expect(connections[0].signalingState).toBe('stable');
+
+    registrar.acknowledgeReInvite();
+    await change;
+    expect(call.isOnHold()).toBe(onHold);
+    expect(lastOffer(registrar)).toBe(onHold ? 'sendonly' : 'sendrecv');
+  });
+
+  it('is refused when that offer never ends, and leaves the call as it was', async () => {
+    const { call, registrar } = await openCall();
+    await unacknowledged(registrar);
+    const before = invites(registrar);
+
+    await expect(call.hold()).rejects.toThrow('A re-INVITE is already in flight; try again.');
+    expect(invites(registrar)).toBe(before);
+    expect(call.isOnHold()).toBe(false);
+    expect(call.status()).toBe('open');
+  });
+
+  it('is refused when the call ends while it waits', async () => {
+    const { call, registrar } = await openCall();
+    await unacknowledged(registrar);
+    const outcome = expect(call.hold()).rejects.toThrow(/ended|over/);
+    call.disconnect();
+    await outcome;
+    expect(call.isOnHold()).toBe(false);
+  });
+
+  it('is offered again after a 491', async () => {
+    const { call, registrar } = await openCall();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const usual = registrar.script.inviteBehavior;
+    registrar.script.inviteBehavior = { mode: 'reject', status: 491, reason: 'Request Pending' };
+    const change = call.hold();
+    // The registrar challenges the offer first, then refuses it.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(connections[0].signalingState).toBe('stable');
+    registrar.script.inviteBehavior = usual;
+
+    await change;
+    expect(call.isOnHold()).toBe(true);
+    expect(lastOffer(registrar)).toBe('sendonly');
+  });
+
+  it('gives up after three 491s', async () => {
+    const { call, registrar } = await openCall();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    registrar.script.inviteBehavior = { mode: 'reject', status: 491, reason: 'Request Pending' };
+
+    await expect(call.hold()).rejects.toThrow('The hold offer kept meeting another re-INVITE; try again.');
+    expect(call.isOnHold()).toBe(false);
+    expect(call.status()).toBe('open');
+  }, 10_000);
+
+  it('takes back an offer the platform refused, so the next one can be made', async () => {
+    const { call, registrar } = await openCall();
+    const usual = registrar.script.inviteBehavior;
+    registrar.script.inviteBehavior = { mode: 'reject', status: 488, reason: 'Not Acceptable Here' };
+    await expect(call.hold()).rejects.toBeDefined();
+    expect(connections[0].signalingState).toBe('stable');
+
+    registrar.script.inviteBehavior = usual;
+    await call.hold();
+    expect(call.isOnHold()).toBe(true);
   });
 });
