@@ -471,6 +471,9 @@ function completedElsewhere(cancel: { request: { getHeaders(name: string): strin
   return reasons.some((value) => value.split(',').some((reason) => /^\s*SIP\s*;(?:.*;)?\s*cause\s*=\s*200\s*(?:;|$)/i.test(reason)));
 }
 
+/** How long a hold or camera change waits for an offer already under way. */
+const OFFER_TURN_TIMEOUT_MS = 3_000;
+
 function pause(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -2279,21 +2282,24 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!session || String(session.state) !== SIP_STATE.Established) {
       throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot hold: the call is not established.');
     }
-    // A hold re-INVITE waits its turn behind an ICE restart or a recovery
-    // offer, which are watched by deadlines of their own.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!this.offerPending && !this.makingOffer) {
-        await this.exchangeHoldOffer(session, onHold);
-        this.held = onHold;
-        session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
-        this.applyMuteToTracks();
-        this.applyCameraState();
-        this.applyPlaybackState();
-        return;
+    for (let attempt = 1; ; attempt += 1) {
+      await this.waitForMediaOffer();
+      if (this.hasEnded()) {
+        throw voiceMLError(ErrorCode.SignalingConnectionError, 'Cannot hold: the call has ended.');
       }
-      await pause(100);
+      if (await this.exchangeHoldOffer(session, onHold)) {
+        break;
+      }
+      if (attempt === 3) {
+        throw new InvalidStateError('The hold offer kept meeting another re-INVITE; try again.');
+      }
+      await pause(this.glareDelay());
     }
-    throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+    this.held = onHold;
+    session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
+    this.applyMuteToTracks();
+    this.applyCameraState();
+    this.applyPlaybackState();
   }
 
   /**
@@ -2305,28 +2311,38 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return this.held ? ({ ...this.sdhOptions, hold: true } as SessionDescriptionHandlerOptions) : this.sdhOptions;
   }
 
-  /** The offer that holds or unholds: the dialog's media direction alone changes. */
-  private async exchangeHoldOffer(session: Session, onHold: boolean): Promise<void> {
+  /**
+   * The offer that holds or unholds: the dialog's media direction alone
+   * changes. False when it met an offer of the far side's (491).
+   */
+  private async exchangeHoldOffer(session: Session, onHold: boolean): Promise<boolean> {
     const sessionModifiers = session.sessionDescriptionHandlerModifiersReInvite;
     session.sessionDescriptionHandlerModifiersReInvite = [
       ...sessionModifiers,
       directionModifier(onHold ? 'sendonly' : 'sendrecv'),
     ];
     this.makingOffer = true;
+    let glare = false;
     try {
       await this.request((delegate, fail) =>
         this.invite(session, {
           sessionDescriptionHandlerOptions: this.sdhOptions,
-          requestDelegate: delegate,
-        }, fail),
+          requestDelegate: {
+            ...delegate,
+            onReject: (response) => {
+              glare = response.message.statusCode === 491;
+              delegate.onReject?.(response);
+            },
+          },
+        }, fail).catch((error: unknown) => {
+          glare = isOfferTransactionConflict(error);
+          throw error;
+        }),
       );
+      return true;
     } catch (error) {
-      if (isOfferTransactionConflict(error)) {
-        // A 491-style glare: the far side's own re-INVITE holds the slot.
-        // Reject rather than leave hold() pending forever; the caller may
-        // retry once the dialog is quiet, as doHold does for an offer of
-        // ours that is still in flight.
-        throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+      if (glare) {
+        return false;
       }
       throw error;
     } finally {
@@ -2335,12 +2351,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // and options return as they were.
       session.sessionDescriptionHandlerModifiersReInvite = sessionModifiers;
       session.sessionDescriptionHandlerOptionsReInvite = this.answerOptions();
-    }
-    // A hold offer that came to nothing leaves the handler with a standing
-    // local offer, which would stand in the way of the next one.
-    const connection = (session.sessionDescriptionHandler as MediaCapableSdh | undefined)?.peerConnection;
-    if (connection?.signalingState === 'have-local-offer') {
-      await connection.setLocalDescription({ type: 'rollback' }).catch(() => undefined);
+      // An offer that came to nothing leaves the handler with a standing
+      // local offer, which would stand in the way of the next one.
+      const connection = (session.sessionDescriptionHandler as MediaCapableSdh | undefined)?.peerConnection;
+      if (connection?.signalingState === 'have-local-offer') {
+        await connection.setLocalDescription({ type: 'rollback' }).catch(() => undefined);
+      }
     }
   }
 
@@ -2595,15 +2611,36 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     return { session, sdh: sdh as VideoCapableSdh };
   }
 
-  /** Waits for an ICE or recovery offer already being made or answered. */
+  /**
+   * Waits for an offer already being made or answered: this device's own ICE
+   * restart or recovery offer, or one of the far side's. The platform makes
+   * one to both ends of a call as it connects them, and it is over only with
+   * its ACK.
+   */
   private async waitForMediaOffer(): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!this.offerPending && !this.makingOffer) {
-        return;
+    const deadline = Date.now() + OFFER_TURN_TIMEOUT_MS;
+    while (this.offerUnderWay()) {
+      if (Date.now() >= deadline) {
+        throw new InvalidStateError('A re-INVITE is already in flight; try again.');
       }
       await pause(100);
+      if (this.hasEnded()) {
+        return;
+      }
     }
-    throw new InvalidStateError('A re-INVITE is already in flight; try again.');
+  }
+
+  /** Whether an offer of either side holds the dialog's one INVITE transaction (RFC 3261, 14.1). */
+  private offerUnderWay(): boolean {
+    const dialog = this.session?.dialog as
+      | { reinviteUserAgentClient?: unknown; reinviteUserAgentServer?: unknown }
+      | undefined;
+    return (
+      this.offerPending ||
+      this.makingOffer ||
+      dialog?.reinviteUserAgentClient !== undefined ||
+      dialog?.reinviteUserAgentServer !== undefined
+    );
   }
 
   /** A video offer reports failure to its caller without ending audio. */
