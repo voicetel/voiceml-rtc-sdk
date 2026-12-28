@@ -112,8 +112,8 @@ class BrowserMeetingPreview implements MeetingPreview {
   private levelTimer: ReturnType<typeof setInterval> | undefined;
   private deviceListenerAttached = false;
   private deviceMedia: Partial<MediaDevices> | undefined;
-  private stopped = false;
-  private generation = 0;
+  private microphoneGeneration = 0;
+  private cameraGeneration = 0;
   private readonly listeners: PreviewListenerState = { level: [], devices: [] };
 
   constructor() {
@@ -152,14 +152,14 @@ class BrowserMeetingPreview implements MeetingPreview {
   }
 
   async startMicrophone(deviceId?: string): Promise<MeetingActionResult> {
+    this.attachDeviceListener();
     if (isLive(this.microphoneTrack)) return { status: 'ok' };
     this.clearEndedSource('mic');
     const media = meetingMediaDevices();
     if (typeof media?.getUserMedia !== 'function') {
       return unsupportedCaptureResult('mic');
     }
-    const generation = ++this.generation;
-    this.stopped = false;
+    const generation = ++this.microphoneGeneration;
     let stream: MediaStream;
     try {
       stream = await media.getUserMedia({ audio: microphoneConstraints(deviceId), video: false });
@@ -173,7 +173,7 @@ class BrowserMeetingPreview implements MeetingPreview {
         return { status: 'failed', reason: 'The microphone returned no audio track.' };
       }
       stopExtraTracks(stream, track, 'audio');
-      if (this.stopped || generation !== this.generation) {
+      if (generation !== this.microphoneGeneration) {
         stopTrack(track);
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
@@ -188,14 +188,14 @@ class BrowserMeetingPreview implements MeetingPreview {
   }
 
   async startCamera(deviceId?: string): Promise<MeetingActionResult> {
+    this.attachDeviceListener();
     if (isLive(this.cameraTrack)) return { status: 'ok' };
     this.clearEndedSource('camera');
     const media = meetingMediaDevices();
     if (typeof media?.getUserMedia !== 'function') {
       return unsupportedCaptureResult('camera');
     }
-    const generation = ++this.generation;
-    this.stopped = false;
+    const generation = ++this.cameraGeneration;
     let stream: MediaStream;
     try {
       stream = await media.getUserMedia({ audio: false, video: previewCameraConstraints(deviceId) });
@@ -209,7 +209,7 @@ class BrowserMeetingPreview implements MeetingPreview {
         return { status: 'failed', reason: 'The camera returned no video track.' };
       }
       stopExtraTracks(stream, track, 'video');
-      if (this.stopped || generation !== this.generation) {
+      if (generation !== this.cameraGeneration) {
         stopTrack(track);
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
@@ -223,6 +223,7 @@ class BrowserMeetingPreview implements MeetingPreview {
   }
 
   stopMicrophone(): void {
+    this.microphoneGeneration += 1;
     if (this.microphoneTrack !== null) {
       stopTrack(this.microphoneTrack);
       this.microphoneTrack = null;
@@ -232,6 +233,7 @@ class BrowserMeetingPreview implements MeetingPreview {
   }
 
   stopCamera(): void {
+    this.cameraGeneration += 1;
     if (this.cameraTrack !== null) {
       stopTrack(this.cameraTrack);
       this.cameraTrack = null;
@@ -240,8 +242,6 @@ class BrowserMeetingPreview implements MeetingPreview {
   }
 
   stop(): void {
-    this.stopped = true;
-    this.generation += 1;
     this.stopMicrophone();
     this.stopCamera();
     this.detachDeviceListener();
