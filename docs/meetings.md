@@ -164,13 +164,19 @@ preview.stop();
 - `startMicrophone(deviceId?)` and `startCamera(deviceId?)` capture with the
   publisher's own constraints (`devices.ts`), open no peer connection and send
   nothing. Results are `ok`, `denied`, `unsupported` or `failed` like the
-  session's controls.
+  session's controls. Microphone and camera capture have independent
+  cancellation state, so both may be started together (for example with
+  `Promise.all`) and both succeed; a newer call for the same source replaces
+  the older pending one.
 - `level` reports the microphone volume from 0 to 1 on the same Web Audio
   meter the call volume control uses, every 100 ms while the microphone is open.
 - `devices` fires with `MeetingDeviceInfo[]` after a browser `devicechange`.
 - `stopMicrophone()`, `stopCamera()` and `stop()` stop acquired tracks and
-  release the meter and listeners. Once a session adopts a track, `preview.stop()`
-  leaves that track running and the publisher owns it.
+  cancel a capture of that source that is still pending, and release the meter
+  and listeners. `stop()` detaches the `devicechange` listener; calling
+  `startMicrophone()` or `startCamera()` again afterwards re-attaches it, so a
+  preview may be reused after `stop()`. Once a session adopts a track,
+  `preview.stop()` leaves that track running and the publisher owns it.
 
 ### Microphone
 
