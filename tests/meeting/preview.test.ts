@@ -149,6 +149,78 @@ describe('meeting preview capture', () => {
     preview.stop();
   });
 
+  it('starts microphone and camera together without cancelling either source', async () => {
+    for (const order of ['audio-first', 'video-first'] as const) {
+      const { media, preview } = rig();
+      const pendingAudio = deferred<FakeMediaStream>();
+      const pendingVideo = deferred<FakeMediaStream>();
+      media.queueAudio(pendingAudio.promise as unknown as FakeMediaStream);
+      media.queueVideo(pendingVideo.promise as unknown as FakeMediaStream);
+      const microphone = audioReply('joint-mic');
+      const camera = videoReply('joint-camera');
+
+      const startingMicrophone = preview.startMicrophone('mic-joint');
+      const startingCamera = preview.startCamera('cam-joint');
+      if (order === 'audio-first') {
+        pendingAudio.resolve(microphone.stream);
+        pendingVideo.resolve(camera.stream);
+      } else {
+        pendingVideo.resolve(camera.stream);
+        pendingAudio.resolve(microphone.stream);
+      }
+
+      await expect(Promise.all([startingMicrophone, startingCamera])).resolves.toEqual([
+        { status: 'ok' },
+        { status: 'ok' },
+      ]);
+      expect(media.calls).toHaveLength(2);
+      expect(preview.microphone).toBe(microphone.track);
+      expect(preview.camera).toBe(camera.track);
+      expect(preview.stream.getTracks()).toEqual([microphone.track, camera.track]);
+      preview.stop();
+    }
+  });
+
+  it('cancels only the source being stopped when its capture is still pending', async () => {
+    const microphoneRig = rig();
+    const pendingAudio = deferred<FakeMediaStream>();
+    microphoneRig.media.queueAudio(pendingAudio.promise as unknown as FakeMediaStream);
+    const camera = videoReply('still-live-camera');
+    microphoneRig.media.queueVideo(camera.stream);
+    const startingMicrophone = microphoneRig.preview.startMicrophone();
+    await expect(microphoneRig.preview.startCamera()).resolves.toEqual({ status: 'ok' });
+    microphoneRig.preview.stopMicrophone();
+    const lateMicrophone = audioReply('late-mic');
+    pendingAudio.resolve(lateMicrophone.stream);
+    await expect(startingMicrophone).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'The meeting preview was stopped.',
+    });
+    expect(lateMicrophone.track.stopCount).toBe(1);
+    expect(microphoneRig.preview.microphone).toBeNull();
+    expect(microphoneRig.preview.camera).toBe(camera.track);
+    microphoneRig.preview.stop();
+
+    const cameraRig = rig();
+    const pendingVideo = deferred<FakeMediaStream>();
+    cameraRig.media.queueVideo(pendingVideo.promise as unknown as FakeMediaStream);
+    const microphone = audioReply('still-live-mic');
+    cameraRig.media.queueAudio(microphone.stream);
+    const startingCamera = cameraRig.preview.startCamera();
+    await expect(cameraRig.preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+    cameraRig.preview.stopCamera();
+    const lateCamera = videoReply('late-camera');
+    pendingVideo.resolve(lateCamera.stream);
+    await expect(startingCamera).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'The meeting preview was stopped.',
+    });
+    expect(lateCamera.track.stopCount).toBe(1);
+    expect(cameraRig.preview.camera).toBeNull();
+    expect(cameraRig.preview.microphone).toBe(microphone.track);
+    cameraRig.preview.stop();
+  });
+
   it('stops a late capture when the preview is stopped while the request is pending', async () => {
     const { media, preview } = rig();
     const pendingAudio = deferred<FakeMediaStream>();
@@ -250,6 +322,24 @@ describe('meeting preview level, devices and adoption', () => {
     preview.off('devices', () => undefined);
     preview.stop();
     expect(media.changeListenerCount).toBe(0);
+  });
+
+  it('re-attaches the device listener when a stopped preview is started again', async () => {
+    const { media, preview } = rig();
+    preview.stop();
+    expect(media.changeListenerCount).toBe(0);
+
+    media.queueAudio(audioReply('restarted-mic').stream);
+    await expect(preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+    expect(media.changeListenerCount).toBe(1);
+
+    const emitted: Array<readonly MeetingDeviceInfo[]> = [];
+    preview.on('devices', (devices) => { emitted.push(devices); });
+    media.changeDevices();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(emitted).toHaveLength(1);
+    preview.stop();
   });
 
   it('hands adopted live tracks to the session and stops only unadopted tracks', async () => {
