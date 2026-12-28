@@ -35,7 +35,9 @@ export interface TextMessage {
   /**
    * Tells this message from every other of its sender. The platform can
    * deliver a text again; one already in the application's own store, by
-   * `from` and `id`, is the same text.
+   * `from` and `id`, is the same text. A bare text with no CPIM Message-ID
+   * gets this request's `CSeq:Call-ID` instead, so the same text stored in a
+   * new SIP request has a different `id`.
    */
   id: string;
   /** The sender's SIP address. Send a reply to it as it is: that of an SMS leads back to its sender. */
