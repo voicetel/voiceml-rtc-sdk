@@ -2,7 +2,7 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-28
 
 ### Added
 
@@ -18,6 +18,18 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   declares `mimeType`, and the new public types are exported. Host moderation
   endpoints are documented as plain dashboard requests. See
   [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
+
+### Fixed
+
+- **A received delivery receipt can no longer stall the page.** `parseReceipt`
+  parsed its `message-id` with ambiguous nested whitespace quantifiers that
+  backtracked cubically on an unterminated element; it now captures the value
+  linearly and trims it, so a long malformed receipt body is handled promptly.
+- **A CPIM envelope with a non-default IMDN namespace prefix keeps its message ID and receipts.**
+  `parseCpim` resolves `Message-ID` and `Disposition-Notification` through the
+  prefix bound to `urn:ietf:params:imdn` (falling back to `imdn`), and
+  `docs/messaging.md` and `TextMessage.id` now state that a bare text without a
+  CPIM `Message-ID` uses the request's `CSeq:Call-ID`.
 
 ## [0.9.0] - 2026-12-28
 
