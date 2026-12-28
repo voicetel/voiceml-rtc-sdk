@@ -105,6 +105,7 @@ function videoSource(tracks: readonly ReceivedMeetingTrack[], activeSpeakerId: s
 
 class UnsupportedMeetingRecorder extends PublicEmitter<MeetingRecorderEvents> implements MeetingRecorder {
   readonly state: MeetingRecorderState = 'unsupported';
+  readonly mimeType = '';
   readonly unsupportedReason: string;
 
   constructor(reason: string) {
