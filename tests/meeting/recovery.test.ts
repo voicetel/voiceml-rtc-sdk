@@ -253,7 +253,7 @@ describe('recovery controller', () => {
   it('treats removed, ended, unauthorized, full/locked/blocked and refused answers as terminal', async () => {
     vi.useFakeTimers();
     const codes: MeetingErrorCode[] = [
-      'removed', 'ended', 'unauthorized', 'room_full', 'locked', 'budget_blocked', 'not_allowed',
+      'removed', 'ended', 'unauthorized', 'room_full', 'locked', 'budget_blocked', 'not_allowed', 'not_configured',
     ];
     for (const code of codes) {
       const tools = makeTools();
@@ -440,6 +440,7 @@ describe('session recovery and terminal cleanup', () => {
     for (const [status, code, message] of [
       [401, 'unauthorized', 'token expired'],
       [403, 'budget_blocked', 'no funds'],
+      [403, 'not_configured', 'meetings not configured'],
       [404, 'ended', 'meeting ended'],
       [409, 'removed', 'removed from room'],
     ] as const) {

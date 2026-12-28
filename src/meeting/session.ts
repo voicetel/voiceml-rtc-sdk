@@ -4,7 +4,10 @@
 
 import { PublicEmitter, reportUncaught } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError } from '../errors.js';
+import { listMeetingDevices } from './devices.js';
 import { MeetingModel } from './model.js';
+import { MeetingPlayback } from './playback.js';
+import { createMeetingPreview } from './preview.js';
 import { createPublisher } from './publish.js';
 import type { MeetingPublisher } from './publish.js';
 import { createRecorder } from './recorder.js';
@@ -17,7 +20,7 @@ import {
   resolveMeetingEventsUrl,
 } from './signaling.js';
 import { createSubscriber } from './subscribe.js';
-import type { MeetingSubscriber } from './subscribe.js';
+import type { MeetingSubscriber, ReceivedMeetingTrack } from './subscribe.js';
 import {
   MeetingError,
   MeetingState,
@@ -25,19 +28,24 @@ import {
   type MeetingBudgetMode,
   type MeetingChatMessage,
   type MeetingConnectOptions,
+  type MeetingDeviceInfo,
   type MeetingErrorCode,
   type MeetingFeatureCapability,
   type MeetingIceServer,
   type MeetingHand,
   type MeetingLayer,
+  type MeetingLobbyEntry,
   type MeetingLocalPatch,
   type MeetingLocalSnapshot,
   type MeetingMutedEvent,
+  type MeetingNotice,
   type MeetingParticipantsView,
   type MeetingPolicy,
+  type MeetingPreview,
   type MeetingReaction,
   type MeetingRecorder,
   type MeetingRecordingState,
+  type MeetingRemoteTrack,
   type MeetingServerEvent,
   type MeetingSessionCapabilities,
   type MeetingSessionEvents,
@@ -160,6 +168,8 @@ interface NormalizedOptions {
   token: string;
   audio: boolean;
   video: boolean;
+  playAudio: boolean;
+  preview: MeetingPreview | undefined;
   fetch: typeof fetch | undefined;
   webSocket: typeof WebSocket | undefined;
 }
@@ -179,6 +189,8 @@ function normalizeOptions(options: MeetingConnectOptions): NormalizedOptions {
     token: options.token.trim(),
     audio: options.audio === true,
     video: options.video === true,
+    playAudio: options.playAudio !== false,
+    preview: options.preview,
     fetch: options.fetch,
     webSocket: options.webSocket,
   };
@@ -193,6 +205,9 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private events: MeetingEventConnection | undefined;
   private publisher: MeetingPublisher | undefined;
   private subscriber: MeetingSubscriber | undefined;
+  private playback: MeetingPlayback | undefined;
+  private readonly remoteTracksMap = new Map<string, MeetingRemoteTrack>();
+  private readonly pendingRemoteRemovals = new Set<string>();
   private recovery: MeetingRecovery | undefined;
   private stateValue: MeetingState = MeetingState.Idle;
   private participantId = '';
@@ -246,6 +261,11 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     return this.model.view();
   }
 
+  /** The currently received remote tracks, frozen; empty after close. */
+  get remoteTracks(): readonly MeetingRemoteTrack[] {
+    return Object.freeze([...this.remoteTracksMap.values()]);
+  }
+
   /** What this browser can do for a meeting. */
   capabilities(): MeetingSessionCapabilities {
     return cloneCapabilities(this.capabilitiesValue);
@@ -289,7 +309,10 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
 
   async setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
     this.requireConnected();
-    return this.subscriber!.setOutputDevice(deviceId);
+    if (this.playback === undefined) {
+      return { status: 'unsupported', reason: 'Remote audio playback is disabled.' };
+    }
+    return this.playback.setOutputDevice(deviceId);
   }
 
   async setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult> {
@@ -413,6 +436,10 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onLocalPatch: (patch) => this.applyLocalPatch(patch),
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
       });
+      if (this.options.preview !== undefined) {
+        void this.publisher.adopt(this.options.preview);
+      }
+      this.playback = this.options.playAudio ? new MeetingPlayback() : undefined;
       this.subscriber = createSubscriber({
         signaling: {
           subscribe: (request) => this.signaling.subscribe(request),
@@ -429,6 +456,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         getLocal: () => this.model.localView(),
         getView: () => this.model.view(),
         getLocalAudioTrack: () => this.publisher?.getLocalAudioTrack(),
+        onTrackReceived: (received) => this.trackReceived(received),
+        onTrackRemoved: (received) => this.trackRemoved(received),
       });
       this.subscriber.onSnapshot(this.model.view());
       this.recovery = createRecovery({
@@ -487,6 +516,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.setState(MeetingState.Connected);
     this.recovery?.onConnected();
     this.emitParticipants();
+    this.flushPendingRemoteRemovals();
   }
 
   private isEnding(): boolean {
@@ -605,15 +635,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       case 'hand':
         this.handleHand(event.data);
         return;
-      case 'recording':
-      case 'mode':
-      case 'muted':
-      case 'removed':
-      case 'ended':
-        this.handleSessionEvent(event);
-        return;
       default:
-        return;
+        this.handleSessionEvent(event);
     }
   }
 
@@ -671,6 +694,12 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       case 'ended':
         this.handleTerminal(event.type, event.data);
         return;
+      case 'lobby':
+        this.handleLobby(event.data);
+        return;
+      case 'notice':
+        this.handleNotice(event.data);
+        return;
       default:
         return;
     }
@@ -719,6 +748,74 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       this.publisher?.onMuted(muted);
     }
     this.emit('muted', Object.freeze(muted));
+  }
+
+  private trackReceived(received: ReceivedMeetingTrack): void {
+    const existing = this.remoteTracksMap.get(received.trackId);
+    const kind: 'audio' | 'video' = received.track.kind === 'video' ? 'video' : 'audio';
+    const track = Object.freeze({
+      trackId: received.trackId,
+      participantId: received.participantId,
+      source: received.source,
+      kind,
+      track: received.track,
+      stream: received.stream,
+      ...(received.layer !== undefined ? { layer: received.layer } : {}),
+    }) as MeetingRemoteTrack;
+    this.remoteTracksMap.set(track.trackId, track);
+    this.pendingRemoteRemovals.delete(track.trackId);
+    if (track.kind === 'audio') this.playback?.add(track);
+    if (existing !== undefined) this.emit('trackUnsubscribed', existing);
+    this.emit('trackSubscribed', track);
+  }
+
+  private trackRemoved(received: ReceivedMeetingTrack): void {
+    const track = this.remoteTracksMap.get(received.trackId);
+    if (track === undefined) return;
+    if (this.stateValue === MeetingState.Reconnecting && !this.closing) {
+      // Keep the list continuous while recovery replaces the subscriber;
+      // playback is rebuilt when the replacement track arrives.
+      this.playback?.remove(received.trackId);
+      this.pendingRemoteRemovals.add(received.trackId);
+
+      return;
+    }
+    this.removeRemoteTrack(track);
+  }
+
+  private removeRemoteTrack(track: MeetingRemoteTrack): void {
+    if (this.remoteTracksMap.get(track.trackId) !== track) return;
+    this.remoteTracksMap.delete(track.trackId);
+    this.pendingRemoteRemovals.delete(track.trackId);
+    this.playback?.remove(track.trackId);
+    this.emit('trackUnsubscribed', track);
+  }
+
+  private flushPendingRemoteRemovals(): void {
+    for (const trackId of [...this.pendingRemoteRemovals]) {
+      this.pendingRemoteRemovals.delete(trackId);
+      const track = this.remoteTracksMap.get(trackId);
+      if (track !== undefined) this.removeRemoteTrack(track);
+    }
+  }
+
+  private handleLobby(data: unknown): void {
+    if (!isRecord(data) || !Array.isArray(data.waiting)) return;
+    const waiting: MeetingLobbyEntry[] = [];
+    for (const raw of data.waiting) {
+      if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.displayName !== 'string' ||
+          (raw.kind !== 'guest' && raw.kind !== 'phone')) {
+        return;
+      }
+      waiting.push(Object.freeze({ id: raw.id, displayName: raw.displayName, kind: raw.kind }));
+    }
+    this.emit('lobby', Object.freeze(waiting));
+  }
+
+  private handleNotice(data: unknown): void {
+    if (!isRecord(data) || typeof data.code !== 'string' || typeof data.message !== 'string') return;
+    const notice: MeetingNotice = Object.freeze({ code: data.code, message: data.message });
+    this.emit('notice', notice);
   }
 
   private handleTerminal(type: 'removed' | 'ended', data: unknown): void {
@@ -796,6 +893,10 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     attempt(() => this.publisher?.destroy());
     attempt(() => this.subscriber?.onTerminal());
     attempt(() => this.subscriber?.destroy());
+    attempt(() => this.playback?.destroy());
+    this.playback = undefined;
+    this.remoteTracksMap.clear();
+    this.pendingRemoteRemovals.clear();
     attempt(() => this.recovery?.destroy());
     for (const listener of [...this.closeListeners]) {
       attempt(listener);
@@ -830,6 +931,16 @@ export class Meeting {
 
   static async connect(options: MeetingConnectOptions): Promise<MeetingSession> {
     return MeetingSession.open(options);
+  }
+
+  /** Creates a pre-join microphone/camera preview captured through the SDK. */
+  static createPreview(): MeetingPreview {
+    return createMeetingPreview();
+  }
+
+  /** Lists the browser's meeting audio/video input and audio output devices. */
+  static listDevices(kind?: MeetingDeviceInfo['kind']): Promise<MeetingDeviceInfo[]> {
+    return listMeetingDevices(kind);
   }
 }
 
