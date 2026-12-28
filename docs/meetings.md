@@ -107,11 +107,13 @@ When the event socket closes while the session is `connected` or
 `reconnecting`, the session emits `error` with code `unavailable` and moves
 to `reconnecting`. Recovery:
 
-1. resets the receiving connection and its subscriptions;
+1. resets the receiving connection and its subscriptions (keeping the old
+   remote tracks listed for replacement);
 2. opens a fresh session through `POST /meet/v1/session` and connects a new
    event socket;
-3. applies the fresh snapshot and restores active publications on a new
-   publish connection without duplicating tracks;
+3. applies the fresh snapshot, announces the held remote tracks with
+   `trackUnsubscribed`, and restores active publications on a new publish
+   connection without duplicating tracks;
 4. re-applies forced local mute/camera/screen state.
 
 The first retry is immediate. Failed attempts retry with exponential backoff
@@ -274,11 +276,20 @@ on reset, leave, removal or destruction.
 (`audio` or `video`), `track`, `stream` (one stream per track, ready for
 `srcObject`) and optional `layer`. `trackSubscribed` fires once per received
 track and `trackUnsubscribed` once when it leaves (unsubscribe, track end,
-mode change, reconnect replacement, leave, removal or destruction). The list
-is empty after close and stays continuous while recovery replaces the
-subscriber. Remote audio is played by the session through hidden audio
-elements unless `playAudio: false`; attach remote video with
-`video.srcObject = track.stream`.
+mode change, reconnect replacement, leave, removal or destruction). Remote
+audio is played by the session through hidden audio elements unless
+`playAudio: false`; attach remote video with `video.srcObject = track.stream`.
+
+While the session is `reconnecting`, `remoteTracks` still lists the tracks
+received before the socket closed, but the reset receiving connection has
+already stopped their media tracks; playback elements are removed as each
+track is held for replacement. When recovery reaches `connected`, every held
+track gets `trackUnsubscribed` before the fresh snapshot's replacements get
+`trackSubscribed` (one event each, never twice; a replacement audio track gets
+a new playback element). Closing the session while reconnecting — `leave()`,
+`destroy()`, removal, or a terminal recovery answer — emits
+`trackUnsubscribed` once for every track still listed, and `remoteTracks` is
+empty after close.
 
 ## In-meeting controls and events
 

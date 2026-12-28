@@ -14,6 +14,7 @@ import type {
   MeetingParticipantsView,
   MeetingReaction,
   MeetingRecordingState,
+  MeetingRemoteTrack,
   MeetingTrackEvent,
 } from '../../src/meeting/types.js';
 import { FakeMeetingServer, type FakeMeetingServerOptions } from '../helpers/fake-meeting-server.js';
@@ -272,6 +273,150 @@ describe('remote tracks, lobby and notices', () => {
     expect(unsubscribed).toHaveLength(1);
     await session.leave();
     expect(session.remoteTracks).toEqual([]);
+  });
+
+  it('emits trackUnsubscribed for held tracks when closing or terminating while reconnecting', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const setup = async (): Promise<{
+      server: FakeMeetingServer;
+      session: MeetingSession;
+      unsubscribed: MeetingRemoteTrack[];
+    }> => {
+      const server = await startServer();
+      server.snapshot = {
+        roomId: 'r1',
+        code: 'abc',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p3', displayName: 'Carol', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [
+          { id: 't1', participantId: 'p2', source: 'mic' },
+          { id: 't2', participantId: 'p3', source: 'camera' },
+        ],
+      };
+      const session = await openSession(server, { playAudio: false });
+      const unsubscribed: MeetingRemoteTrack[] = [];
+      session.on('error', () => undefined);
+      session.on('trackUnsubscribed', (track) => unsubscribed.push(track));
+      const pcIndex = FakeReceivePeerConnection.instances.length;
+      await waitFor(() => FakeReceivePeerConnection.instances.length === pcIndex + 1);
+      const pc = FakeReceivePeerConnection.instances[pcIndex]!;
+      pc.emitTrack('mid-1', new FakeMediaTrack('audio', 'old-mic'));
+      pc.emitTrack('mid-2', new FakeMediaTrack('video', 'old-camera'));
+      await waitFor(() => session.remoteTracks.length === 2);
+      return { server, session, unsubscribed };
+    };
+
+    const closing = await setup();
+    closing.server.failNext('session', 503, 'unavailable', 'down');
+    closing.server.closeSockets(4000, 'network lost');
+    await waitFor(() => closing.session.state === MeetingState.Reconnecting &&
+      closing.server.requestsFor('session').length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closing.session.remoteTracks).toHaveLength(2);
+    expect(closing.unsubscribed).toEqual([]);
+    closing.session.destroy();
+    expect(closing.unsubscribed.map((track) => track.trackId).sort()).toEqual(['t1', 't2']);
+    expect(closing.session.remoteTracks).toEqual([]);
+
+    const terminal = await setup();
+    terminal.server.failNext('session', 403, 'removed', 'You were removed.');
+    terminal.server.closeSockets(4000, 'network lost');
+    await waitFor(() => terminal.session.state === MeetingState.Closed);
+    expect(terminal.unsubscribed.map((track) => track.trackId).sort()).toEqual(['t1', 't2']);
+    expect(terminal.session.remoteTracks).toEqual([]);
+  });
+
+  it('replaces remote tracks and audio playback across a successful reconnect without duplicate events', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const createdElements: Array<{
+      hidden: boolean; style: Record<string, string>; autoplay: boolean; srcObject: unknown;
+      parentNode: unknown; pauseCalls: number;
+      setAttribute(name: string, value: string): void;
+      play(): Promise<void>;
+      pause(): void;
+      setSinkId(deviceId: string): Promise<void>;
+    }> = [];
+    const body = {
+      children: [] as Array<(typeof createdElements)[number]>,
+      appendChild(element: (typeof createdElements)[number]) {
+        body.children.push(element);
+        element.parentNode = body;
+        return element;
+      },
+      removeChild(element: (typeof createdElements)[number]) {
+        const index = body.children.indexOf(element);
+        if (index >= 0) body.children.splice(index, 1);
+        element.parentNode = null;
+        return element;
+      },
+    };
+    vi.stubGlobal('document', {
+      body,
+      createElement: () => {
+        const element = {
+          hidden: false,
+          style: {},
+          autoplay: false,
+          srcObject: null as unknown,
+          parentNode: null as unknown,
+          pauseCalls: 0,
+          setAttribute: () => undefined,
+          play: () => Promise.resolve(),
+          pause() { element.pauseCalls += 1; },
+          setSinkId: () => Promise.resolve(),
+        };
+        createdElements.push(element);
+        return element;
+      },
+    });
+    const server = await startServer();
+    server.snapshot = {
+      roomId: 'r1',
+      code: 'abc',
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [{ id: 't1', participantId: 'p2', source: 'mic' }],
+    };
+    const session = await openSession(server);
+    const subscribed: MeetingRemoteTrack[] = [];
+    const unsubscribed: MeetingRemoteTrack[] = [];
+    session.on('error', () => undefined);
+    session.on('trackSubscribed', (track) => subscribed.push(track));
+    session.on('trackUnsubscribed', (track) => unsubscribed.push(track));
+    await waitFor(() => FakeReceivePeerConnection.instances.length === 1);
+    const firstPc = FakeReceivePeerConnection.instances[0]!;
+    const firstTrack = new FakeMediaTrack('audio', 'first-mic');
+    firstPc.emitTrack('mid-1', firstTrack);
+    await waitFor(() => session.remoteTracks.length === 1 && subscribed.length === 1);
+    expect(createdElements).toHaveLength(1);
+    const firstElement = createdElements[0]!;
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Connected &&
+      unsubscribed.length === 1 && session.remoteTracks.length === 0);
+    expect(unsubscribed[0]?.trackId).toBe('t1');
+    expect(firstElement.pauseCalls).toBeGreaterThanOrEqual(1);
+    expect(firstElement.parentNode).toBeNull();
+
+    await waitFor(() => FakeReceivePeerConnection.instances.length === 2);
+    const secondPc = FakeReceivePeerConnection.instances[1]!;
+    const secondTrack = new FakeMediaTrack('audio', 'replacement-mic');
+    secondPc.emitTrack('mid-1', secondTrack);
+    await waitFor(() => session.remoteTracks.length === 1 && subscribed.length === 2);
+    expect(session.remoteTracks[0]?.track).toBe(secondTrack);
+    expect(subscribed[1]?.track).toBe(secondTrack);
+    expect(createdElements).toHaveLength(2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(subscribed).toHaveLength(2);
+    expect(unsubscribed).toHaveLength(1);
+    expect(session.remoteTracks[0]?.track).toBe(secondTrack);
   });
 
   it('does not play audio when playAudio is false', async () => {
