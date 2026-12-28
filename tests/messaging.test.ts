@@ -377,6 +377,34 @@ describe('receipts', () => {
     expect(gotReceipt).not.toHaveBeenCalled();
   });
 
+  it('reads IMDN headers under the prefix the sender declared', async () => {
+    const { device, registrar, answersTo, receipts } = makeRig();
+    const got: TextMessage[] = [];
+    device.messages.setHandler((message) => {
+      got.push(message);
+    });
+    await device.register();
+
+    const body = [
+      `From: <${BOB}>`,
+      `To: <${ALICE}>`,
+      'DateTime: 2026-12-28T12:00:00.000Z',
+      'NS: x <urn:ietf:params:imdn>',
+      'x.Message-ID: prefixed-1',
+      'x.Disposition-Notification: positive-delivery, display',
+      '',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'hello with prefix',
+    ].join('\r\n');
+    registrar.sendText({ from: BOB, callId: 'prefix-1', contentType: 'message/cpim', body });
+
+    await vi.waitFor(() => expect(answersTo('prefix-1')).toEqual([200]));
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ id: 'prefixed-1', from: BOB, text: 'hello with prefix', wantsReadReceipt: true });
+    await vi.waitFor(() => expect(receipts()).toEqual([{ to: BOB, messageId: 'prefixed-1', status: 'delivered' }]));
+  });
+
   it('says a text was read when the application does, once, and only if asked', async () => {
     const { device, receipts } = makeRig();
     await device.register();
