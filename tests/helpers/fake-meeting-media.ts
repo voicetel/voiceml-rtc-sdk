@@ -5,8 +5,15 @@ export class FakeMediaTrack {
   readyState: 'live' | 'ended' = 'live';
   readonly stopCalls: number[] = [];
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly settings: MediaTrackSettings;
 
-  constructor(readonly kind: 'audio' | 'video', readonly id: string) {}
+  constructor(readonly kind: 'audio' | 'video', readonly id: string, settings: MediaTrackSettings = {}) {
+    this.settings = { deviceId: id, ...settings };
+  }
+
+  getSettings(): MediaTrackSettings {
+    return { ...this.settings };
+  }
 
   stop(): void {
     this.stopCalls.push(Date.now());
