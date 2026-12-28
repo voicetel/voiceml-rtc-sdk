@@ -74,11 +74,30 @@ export class FakeMediaDevices {
     { deviceId: 'mic-2', kind: 'audioinput', label: 'USB mic', groupId: 'g2' },
     { deviceId: 'cam-1', kind: 'videoinput', label: 'Front camera', groupId: 'g3' },
     { deviceId: 'cam-2', kind: 'videoinput', label: 'Back camera', groupId: 'g4' },
+    { deviceId: 'speaker-1', kind: 'audiooutput', label: 'Desk speaker', groupId: 'g5' },
   ];
   enumerateFailure: Error | undefined;
   private readonly audio: Reply[] = [];
   private readonly video: Reply[] = [];
   private readonly screen: Reply[] = [];
+  private readonly changeListeners = new Set<() => void>();
+
+  addEventListener(type: string, listener: () => void): void {
+    if (type === 'devicechange') this.changeListeners.add(listener);
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    if (type === 'devicechange') this.changeListeners.delete(listener);
+  }
+
+  /** Fires a devicechange event on the fake MediaDevices. */
+  changeDevices(): void {
+    for (const listener of [...this.changeListeners]) listener();
+  }
+
+  get changeListenerCount(): number {
+    return this.changeListeners.size;
+  }
 
   queueAudio(...replies: Reply[]): this {
     this.audio.push(...replies);

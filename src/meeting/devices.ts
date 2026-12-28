@@ -8,7 +8,7 @@ import type {
   MeetingSource,
 } from './types.js';
 
-export type MeetingDeviceKind = 'audioinput' | 'videoinput';
+export type MeetingDeviceKind = 'audioinput' | 'videoinput' | 'audiooutput';
 
 export interface MeetingDeviceInfo {
   deviceId: string;
@@ -36,7 +36,7 @@ export async function listMeetingDevices(kind?: MeetingDeviceKind): Promise<Meet
   try {
     const devices = await media.enumerateDevices();
     return devices
-      .filter((device) => device.kind === 'audioinput' || device.kind === 'videoinput')
+      .filter((device) => device.kind === 'audioinput' || device.kind === 'videoinput' || device.kind === 'audiooutput')
       .filter((device) => kind === undefined || device.kind === kind)
       .map((device) => ({
         deviceId: device.deviceId,
@@ -58,18 +58,29 @@ export function microphoneConstraints(deviceId?: string): MediaTrackConstraints 
   return base;
 }
 
-/** Constraints for the camera, bounded by the policy's high camera encoding. */
-export function cameraConstraints(policy: MeetingPolicy, deviceId?: string): MediaTrackConstraints {
-  const high = policy.camera.high;
+function cameraTrackConstraints(
+  encoding: { width: number; height: number; frameRate: number },
+  deviceId?: string,
+): MediaTrackConstraints {
   const constraints: MediaTrackConstraints = {
-    width: { ideal: high.width },
-    height: { ideal: high.height },
-    frameRate: { ideal: high.frameRate },
+    width: { ideal: encoding.width },
+    height: { ideal: encoding.height },
+    frameRate: { ideal: encoding.frameRate },
   };
   if (deviceId !== undefined && deviceId !== '') {
     constraints.deviceId = { exact: deviceId };
   }
   return constraints;
+}
+
+/** Constraints for the camera, bounded by the policy's high camera encoding. */
+export function cameraConstraints(policy: MeetingPolicy, deviceId?: string): MediaTrackConstraints {
+  return cameraTrackConstraints(policy.camera.high, deviceId);
+}
+
+/** The publisher's default camera constraints, for a preview before a session policy is known. */
+export function previewCameraConstraints(deviceId?: string): MediaTrackConstraints {
+  return cameraTrackConstraints({ width: 640, height: 360, frameRate: 24 }, deviceId);
 }
 
 /** Constraints for screen sharing, at the policy's screen size and rate. */
