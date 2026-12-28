@@ -77,33 +77,39 @@ export class MeetingPlayback {
     }
   }
 
-  /** Selects the output device for current and later elements. */
+  /** Selects the output device for current and later elements; a refusal leaves the previous device in place. */
   async setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
     const id = deviceId.trim();
     if (id === '') return { status: 'failed', reason: 'A device id is required.' };
-    this.outputDeviceId = id;
-    let unsupported = false;
-    for (const { element } of this.entries.values()) {
-      if (typeof element.setSinkId !== 'function') {
-        unsupported = true;
-        continue;
-      }
-      try {
-        await element.setSinkId(id);
-      } catch (error) {
-        return {
-          status: 'failed',
-          reason: 'The audio output device could not be selected.',
-          originalError: error,
-        };
-      }
-    }
-    if (unsupported || (this.entries.size === 0 && !this.supportsOutputSelection())) {
+    const elements = [...this.entries.values()].map(({ element }) => element);
+    const unsupported = elements.some((element) => typeof element.setSinkId !== 'function');
+    if (unsupported || (elements.length === 0 && !this.supportsOutputSelection())) {
       return {
         status: 'unsupported',
         reason: 'This browser does not support choosing an audio output device.',
       };
     }
+
+    const previous = this.outputDeviceId;
+    const outcomes = await Promise.allSettled(elements.map(async (element) => {
+      await element.setSinkId!(id);
+    }));
+    const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+    if (rejected !== undefined) {
+      // Roll back every element that already moved so audio is never split
+      // between the refused device and the previous one.
+      await Promise.allSettled(outcomes.flatMap((outcome, index) =>
+        outcome.status === 'fulfilled'
+          ? [elements[index]!.setSinkId!(previous)]
+          : []));
+      return {
+        status: 'failed',
+        reason: 'The audio output device could not be selected.',
+        originalError: rejected.reason,
+      };
+    }
+
+    this.outputDeviceId = id;
     return { status: 'ok' };
   }
 
