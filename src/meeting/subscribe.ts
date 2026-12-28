@@ -43,6 +43,10 @@ export interface MeetingSubscribeContext {
   getLocal(): MeetingLocalSnapshot;
   getView(): MeetingParticipantsView;
   getLocalAudioTrack(): MediaStreamTrack | undefined;
+  /** Called once when a remote track arrives. */
+  onTrackReceived?(track: ReceivedMeetingTrack): void;
+  /** Called once when a received remote track leaves (unsubscribe, end, mode change, reset, terminal or destroy). */
+  onTrackRemoved?(track: ReceivedMeetingTrack): void;
 }
 
 /** One remote media track received and mapped to its participant and source. */
@@ -52,7 +56,7 @@ export interface ReceivedMeetingTrack {
   participantId: string;
   source: MeetingSource;
   track: MediaStreamTrack;
-  stream?: MediaStream;
+  stream: MediaStream;
   layer?: MeetingLayer;
 }
 
@@ -90,6 +94,27 @@ function failed(reason: string, originalError?: unknown): MeetingActionResult {
 
 function browserGlobal<T>(name: string): T | undefined {
   return (globalThis as Record<string, unknown>)[name] as T | undefined;
+}
+
+function streamForTrack(track: MediaStreamTrack, event: RTCTrackEvent): MediaStream {
+  const supplied = event.streams?.[0];
+  if (supplied !== undefined && typeof supplied.getTracks === 'function') {
+    const tracks = supplied.getTracks();
+    if (tracks.length === 1 && tracks[0] === track) return supplied;
+  }
+  const Stream = browserGlobal<typeof MediaStream>('MediaStream');
+  if (typeof Stream === 'function') {
+    try {
+      return new Stream([track]);
+    } catch {
+      // Fall through to a minimal stream below.
+    }
+  }
+  return {
+    getTracks: () => [track],
+    getAudioTracks: () => (track.kind === 'audio' ? [track] : []),
+    getVideoTracks: () => (track.kind === 'video' ? [track] : []),
+  } as unknown as MediaStream;
 }
 
 function browserRtc(): typeof RTCPeerConnection | undefined {
@@ -367,6 +392,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     return this.pc;
   }
 
+  private removeReceived(trackId: string): ReceivedMeetingTrack | undefined {
+    const received = this.received.get(trackId);
+    if (received === undefined) return undefined;
+    this.received.delete(trackId);
+    this.context.onTrackRemoved?.(received);
+    return received;
+  }
+
   private handleRemoteTrack(event: RTCTrackEvent): void {
     const mid = event.transceiver?.mid;
     if (mid === undefined || mid === null) return;
@@ -374,20 +407,22 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (trackId === undefined) return;
     const subscribed = this.subscribed.get(trackId);
     if (subscribed === undefined) return;
+    if (this.received.has(trackId)) this.removeReceived(trackId);
     const received: ReceivedMeetingTrack = {
       trackId,
       mid,
       participantId: subscribed.track.participantId,
       source: subscribed.track.source,
       track: event.track,
+      stream: streamForTrack(event.track, event),
     };
-    if (event.streams?.[0] !== undefined) received.stream = event.streams[0];
     if (subscribed.layer !== undefined) received.layer = subscribed.layer;
     Object.freeze(received);
     this.received.set(trackId, received);
     event.track.addEventListener?.('ended', () => {
-      if (this.received.get(trackId)?.track === event.track) this.received.delete(trackId);
+      if (this.received.get(trackId)?.track === event.track) this.removeReceived(trackId);
     });
+    this.context.onTrackReceived?.(received);
   }
 
   private async answerServerOffer(sdp: string): Promise<MeetingActionResult> {
@@ -476,7 +511,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       this.subscribed.delete(subscribed.track.id);
       this.mids.delete(subscribed.mid);
       this.layers.delete(subscribed.track.id);
-      this.received.delete(subscribed.track.id);
+      const received = this.removeReceived(subscribed.track.id);
+      if (received !== undefined) {
+        try {
+          received.track.stop();
+        } catch {
+          // A remote track that already ended is fine.
+        }
+      }
     }
   }
 
@@ -489,9 +531,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       this.layers.delete(subscribed.track.id);
       this.overrides.delete(subscribed.track.id);
       this.overrideOrder.delete(subscribed.track.id);
-      const received = this.received.get(subscribed.track.id);
+      const received = this.removeReceived(subscribed.track.id);
       if (received !== undefined) {
-        this.received.delete(subscribed.track.id);
         try {
           received.track.stop();
         } catch {
@@ -546,7 +587,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.generation += 1;
     this.usage?.stop();
     this.usage = undefined;
-    for (const received of this.received.values()) {
+    for (const received of [...this.received.values()]) {
+      this.removeReceived(received.trackId);
       try {
         received.track.stop();
       } catch {
@@ -580,7 +622,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.stopSpeaking();
     this.usage?.stop();
     this.usage = undefined;
-    for (const received of this.received.values()) {
+    for (const received of [...this.received.values()]) {
+      this.removeReceived(received.trackId);
       try {
         received.track.stop();
       } catch {
