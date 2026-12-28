@@ -97,16 +97,28 @@ export function parseCpim(body: string): CpimEnvelope | undefined {
   const valueOf = (name: string): string | undefined => headers.find(([each]) => each === name)?.[1];
   const sentAt = new Date(valueOf('datetime') ?? '');
 
-  // The prefix of the media headers is the sender's choice.
-  const mediaNames = headers.flatMap(([name, value]) => {
-    const namespace = name === 'ns' ? /^(\S+)\s*<([^>]*)>$/.exec(value) : null;
-    return namespace?.[2] === VML_NAMESPACE ? [`${namespace[1].toLowerCase()}.media`] : [];
-  });
+  // The sender chooses the prefixes bound to each namespace (RFC 3862 §3.4).
+  const namespacePrefixes = (uri: string): string[] =>
+    headers.flatMap(([name, value]) => {
+      const namespace = name === 'ns' ? /^(\S+)\s*<([^>]*)>$/.exec(value) : null;
+      return namespace?.[2] === uri ? [namespace[1].toLowerCase()] : [];
+    });
+  const mediaNames = namespacePrefixes(VML_NAMESPACE).map((prefix) => `${prefix}.media`);
+  const imdnPrefixes = [...namespacePrefixes(IMDN_NAMESPACE), 'imdn'];
+  const imdnValue = (field: string): string | undefined => {
+    for (const prefix of imdnPrefixes) {
+      const value = valueOf(`${prefix}.${field}`);
+      if (value) {
+        return value;
+      }
+    }
+    return undefined;
+  };
 
   return {
-    messageId: valueOf('imdn.message-id') || undefined,
+    messageId: imdnValue('message-id') || undefined,
     sentAt: Number.isNaN(sentAt.getTime()) ? undefined : sentAt,
-    dispositions: (valueOf('imdn.disposition-notification') ?? '').split(',').map((each) => each.trim().toLowerCase()),
+    dispositions: (imdnValue('disposition-notification') ?? '').split(',').map((each) => each.trim().toLowerCase()),
     contentType: mediaType(headersOf(inner[0]).find(([name]) => name === 'content-type')?.[1]) || 'text/plain',
     media: headers.flatMap(([name, value]) => {
       const media = mediaNames.includes(name) ? MEDIA.exec(value) : null;

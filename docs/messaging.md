@@ -27,7 +27,7 @@ The platform stores a text until a device takes it, and lets go of it when one d
 `TextMessage` carries `id`, `from`, `sender`, `text`, `media`, `sentAt` (when the sender said) and `wantsReadReceipt`. `markRead()` sends a `read` receipt only when `wantsReadReceipt` is true, and later calls for the same message do nothing.
 
 - Set the handler before `device.register()`: stored texts arrive with the registration.
-- A text can be delivered more than once, to several devices or after a reload. The SDK gives the same text to the handler once per page. Across reloads, compare `from` and `id` with your own store.
+- A text can be delivered more than once, to several devices or after a reload. The SDK gives the same text to the handler once per page. Across reloads, compare `from` and `id` with your own store. A text without its own CPIM `Message-ID` (a bare text MESSAGE) gets an `id` made from that request's `CSeq:Call-ID`, so a redelivery in a new SIP request cannot be recognised by `from` and `id`.
 - Reply to `message.from` as it is. For an SMS that address leads back to the person who sent it; `message.sender` is their phone number.
 - `message.media` lists the media the text links to.
 
