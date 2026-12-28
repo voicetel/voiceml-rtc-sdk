@@ -1,5 +1,5 @@
 // The public types of meetings: the signaling contract voiceml-meeting/v1
-// (specification uc-pbx/meetings-phase-1-spec.md, sections 5 and 10), the
+// (specification uc-pbx/meetings-byo-spec.md, sections 5 and 10), the
 // room model, the session events and the results of media controls.
 
 /** The states a meeting session passes through. */
@@ -35,6 +35,7 @@ export type MeetingErrorCode =
   | 'budget_audio_only'
   | 'budget_blocked'
   | 'not_allowed'
+  | 'not_configured'
   | 'conflict'
   | 'rate_limited'
   | 'unavailable';
@@ -48,6 +49,7 @@ const ERROR_CODES: readonly MeetingErrorCode[] = [
   'budget_audio_only',
   'budget_blocked',
   'not_allowed',
+  'not_configured',
   'conflict',
   'rate_limited',
   'unavailable',
@@ -153,6 +155,52 @@ export interface MeetingTrack {
   muted?: boolean;
 }
 
+/** A remote track received through the subscriber, ready for the application to render. */
+export interface MeetingRemoteTrack {
+  readonly trackId: string;
+  readonly participantId: string;
+  readonly source: MeetingSource;
+  readonly kind: 'audio' | 'video';
+  readonly track: MediaStreamTrack;
+  readonly stream: MediaStream;
+  readonly layer?: MeetingLayer;
+}
+
+/** One person waiting in the lobby, as hosts see them. */
+export interface MeetingLobbyEntry {
+  id: string;
+  displayName: string;
+  kind: 'guest' | 'phone';
+}
+
+/** A notice for the room interface to show. */
+export interface MeetingNotice {
+  code: string;
+  message: string;
+}
+
+/** One media device a meeting preview or the session can use. */
+export interface MeetingDeviceInfo {
+  deviceId: string;
+  kind: 'audioinput' | 'videoinput' | 'audiooutput';
+  label: string;
+}
+
+/** Pre-join microphone and camera capture that a session can adopt. */
+export interface MeetingPreview {
+  readonly microphone: MediaStreamTrack | null;
+  readonly camera: MediaStreamTrack | null;
+  readonly stream: MediaStream;
+  startMicrophone(deviceId?: string): Promise<MeetingActionResult>;
+  startCamera(deviceId?: string): Promise<MeetingActionResult>;
+  stopMicrophone(): void;
+  stopCamera(): void;
+  stop(): void;
+  on(event: 'level', listener: (level: number) => void): this;
+  on(event: 'devices', listener: (devices: readonly MeetingDeviceInfo[]) => void): this;
+  off(event: 'level' | 'devices', listener: (...args: never[]) => void): this;
+}
+
 /** The full room state sent in the session response and in snapshot events. */
 export interface MeetingSnapshot {
   roomId?: string;
@@ -225,6 +273,10 @@ export interface MeetingConnectOptions {
   audio?: boolean;
   /** Whether to acquire the camera on connect (a later publishing task applies it). */
   video?: boolean;
+  /** Whether the session plays remote audio itself (default true). */
+  playAudio?: boolean;
+  /** Pre-join capture the session adopts and publishes after it opens. */
+  preview?: MeetingPreview;
   /** Overrides for tests and non-browser hosts. */
   fetch?: typeof fetch;
   webSocket?: typeof WebSocket;
@@ -337,8 +389,8 @@ export type MeetingServerEvent =
   | { seq: number; type: 'muted'; data: MeetingMutedEvent }
   | { seq: number; type: 'removed'; data: { reason?: string } }
   | { seq: number; type: 'ended'; data: { reason?: string } }
-  | { seq: number; type: 'notice'; data: Record<string, unknown> }
-  | { seq: number; type: 'lobby'; data: Record<string, unknown> };
+  | { seq: number; type: 'notice'; data: MeetingNotice }
+  | { seq: number; type: 'lobby'; data: { waiting: MeetingLobbyEntry[] } };
 
 export interface MeetingTrackEvent {
   action: 'published' | 'unpublished';
@@ -388,6 +440,10 @@ export interface MeetingSessionEvents {
   muted: (event: MeetingMutedEvent) => void;
   removed: (reason?: string) => void;
   ended: (reason?: string) => void;
+  trackSubscribed: (track: MeetingRemoteTrack) => void;
+  trackUnsubscribed: (track: MeetingRemoteTrack) => void;
+  lobby: (waiting: readonly MeetingLobbyEntry[]) => void;
+  notice: (notice: MeetingNotice) => void;
   error: (error: MeetingError) => void;
 }
 
@@ -408,6 +464,7 @@ export interface MeetingRecorderEvents {
 
 export interface MeetingRecorder {
   readonly state: MeetingRecorderState;
+  readonly mimeType: string;
   readonly unsupportedReason?: string;
   start(): Promise<void>;
   stop(): Promise<void>;
