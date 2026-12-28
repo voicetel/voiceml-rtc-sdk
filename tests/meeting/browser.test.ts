@@ -9,6 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { chromium, firefox, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
+import { BrowserFakeMeetingServer } from './browser/fake-server.js';
+import {
+  openPairPage,
+  type PairPageState,
+  type PairTrackSummary,
+} from './browser/pair-page.js';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const bundle = resolve(root, 'dist/browser/voiceml-rtc.min.js');
@@ -54,6 +60,37 @@ interface BrowserRun {
   browser: Browser;
   page: Page;
   server: FakeMeetingServer;
+}
+
+async function openPair(page: Page): Promise<{ microphone: unknown; camera: unknown; state: string }> {
+  return page.evaluate(() => {
+    const state = (window as unknown as { __pair: PairPageState }).__pair;
+    return state.open();
+  });
+}
+
+async function pairRemote(page: Page): Promise<PairTrackSummary[]> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.remote());
+}
+
+async function pairEvents(page: Page): Promise<Array<[string, PairTrackSummary]>> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.trackEvents());
+}
+
+async function pairCapture(page: Page): Promise<{ audio: number; video: number }> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.capture());
+}
+
+async function pairVideoPlaying(page: Page): Promise<boolean> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.videoPlaying());
+}
+
+async function pairStopVideo(page: Page): Promise<unknown> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.stopVideo());
+}
+
+async function pairLeave(page: Page): Promise<void> {
+  return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.leave());
 }
 
 async function openPage(name: 'chromium' | 'firefox'): Promise<BrowserRun> {
@@ -161,7 +198,11 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
   });
 
   const deviceId = await run.page.evaluate(async () => {
-    const devices = await navigator.mediaDevices.enumerateDevices();
+    const api = (window as unknown as { VoiceML: Record<string, unknown> }).VoiceML;
+    const meeting = api.Meeting as {
+      listDevices(kind: string): Promise<Array<{ kind: string; deviceId: string }>>;
+    };
+    const devices = await meeting.listDevices('videoinput');
     return devices.find((device) => device.kind === 'videoinput')?.deviceId ?? '';
   });
   expect(deviceId).not.toBe('');
@@ -186,10 +227,12 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
     return meeting.setLayer('missing', 'high');
   })).toMatchObject({ status: 'failed' });
-  expect(await run.page.evaluate(() => {
+  const outputDevice = await run.page.evaluate(() => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
     return meeting.setOutputDevice('speaker-1');
-  })).toMatchObject({ status: 'unsupported' });
+  });
+  const outputSupported = await run.page.evaluate(() => typeof HTMLAudioElement.prototype.setSinkId === 'function');
+  expect(outputDevice).toMatchObject(outputSupported ? { status: 'ok' } : { status: 'unsupported' });
 
   await run.page.evaluate(async () => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
@@ -242,39 +285,142 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
   })).toBe('closed');
 }
 
+async function exercisePair(browser: Browser, server: BrowserFakeMeetingServer): Promise<void> {
+  console.info('Browser pair check uses fake signaling and fake capture; it does not prove a real media relay, TURN, or network loss.');
+  const first = await openPairPage(browser, server, 'p1', bundle);
+  const second = await openPairPage(browser, server, 'p2', bundle);
+  try {
+    const firstOpened = await openPair(first.page);
+    expect(firstOpened.microphone).toMatchObject({ status: 'ok' });
+    expect(firstOpened.camera).toMatchObject({ status: 'ok' });
+    expect(firstOpened.state).toBe('connected');
+    await waitFor(() => server.requestsFor('publish').length === 1);
+
+    const secondOpened = await openPair(second.page);
+    expect(secondOpened.microphone).toMatchObject({ status: 'ok' });
+    expect(secondOpened.camera).toMatchObject({ status: 'ok' });
+    expect(secondOpened.state).toBe('connected');
+    await waitFor(() => server.requestsFor('publish').length === 2);
+    await waitFor(async () => {
+      const [firstRemote, secondRemote] = await Promise.all([pairRemote(first.page), pairRemote(second.page)]);
+      return firstRemote.length === 2 && secondRemote.length === 2;
+    });
+    await waitFor(async () => (
+      await pairVideoPlaying(first.page) && await pairVideoPlaying(second.page)
+    ));
+
+    const firstRemote = await pairRemote(first.page);
+    const secondRemote = await pairRemote(second.page);
+    for (const remote of [firstRemote, secondRemote]) {
+      expect(remote).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'mic', kind: 'audio' }),
+        expect.objectContaining({ source: 'camera', kind: 'video' }),
+      ]));
+    }
+    expect(firstRemote.every((track) => track.participantId === 'p2')).toBe(true);
+    expect(secondRemote.every((track) => track.participantId === 'p1')).toBe(true);
+
+    const firstEvents = await pairEvents(first.page);
+    const secondEvents = await pairEvents(second.page);
+    expect(firstEvents.filter(([name]) => name === 'trackSubscribed')).toHaveLength(2);
+    expect(secondEvents.filter(([name]) => name === 'trackSubscribed')).toHaveLength(2);
+    expect(firstEvents.filter(([name]) => name === 'error')).toEqual([]);
+    expect(secondEvents.filter(([name]) => name === 'error')).toEqual([]);
+    expect(await pairCapture(first.page)).toEqual({ audio: 1, video: 1 });
+    expect(await pairCapture(second.page)).toEqual({ audio: 1, video: 1 });
+
+    const publishes = server.requestsFor('publish');
+    expect(publishes).toHaveLength(2);
+    expect(publishes.map((request) => request.participantId).sort()).toEqual(['p1', 'p2']);
+    for (const request of publishes) {
+      const body = request.body as { tracks?: Array<{ source: string }> };
+      expect(body.tracks?.map((track) => track.source)).toEqual(expect.arrayContaining(['mic', 'camera']));
+    }
+
+    const firstCamera = secondRemote.find((track) => track.participantId === 'p1' && track.source === 'camera');
+    expect(firstCamera).toBeDefined();
+    const firstCameraId = firstCamera!.trackId;
+    expect(await pairStopVideo(first.page)).toEqual({ status: 'ok' });
+    await waitFor(async () => {
+      const [events, remote] = await Promise.all([pairEvents(second.page), pairRemote(second.page)]);
+      return events.some(([name, track]) => name === 'trackUnsubscribed' && track.trackId === firstCameraId) &&
+        remote.every((track) => track.trackId !== firstCameraId);
+    });
+    expect((await pairEvents(second.page)).filter(([name, track]) =>
+      name === 'trackUnsubscribed' && track.trackId === firstCameraId)).toHaveLength(1);
+
+    const secondCamera = (await pairRemote(first.page)).find((track) =>
+      track.participantId === 'p2' && track.source === 'camera');
+    expect(secondCamera).toBeDefined();
+    const secondCameraId = secondCamera!.trackId;
+    expect(await pairStopVideo(second.page)).toEqual({ status: 'ok' });
+    await waitFor(async () => {
+      const [events, remote] = await Promise.all([pairEvents(first.page), pairRemote(first.page)]);
+      return events.some(([name, track]) => name === 'trackUnsubscribed' && track.trackId === secondCameraId) &&
+        remote.every((track) => track.trackId !== secondCameraId);
+    });
+    expect((await pairEvents(first.page)).filter(([name, track]) =>
+      name === 'trackUnsubscribed' && track.trackId === secondCameraId)).toHaveLength(1);
+    expect(await pairCapture(first.page)).toEqual({ audio: 1, video: 1 });
+    expect(await pairCapture(second.page)).toEqual({ audio: 1, video: 1 });
+    expect(await pairVideoPlaying(first.page)).toBe(false);
+    expect(await pairVideoPlaying(second.page)).toBe(false);
+
+    await pairLeave(first.page);
+    await pairLeave(second.page);
+  } finally {
+    await first.page.context().close();
+    await second.page.context().close();
+  }
+}
+
 const chromiumAvailable = built && available(chromium.executablePath());
 const firefoxAvailable = built && available(firefox.executablePath());
 
 describe.skipIf(!chromiumAvailable)('meeting browser check: Chromium', () => {
   let run: BrowserRun;
+  let pairServer: BrowserFakeMeetingServer;
 
   beforeAll(async () => {
     run = await openPage('chromium');
+    pairServer = await new BrowserFakeMeetingServer().start();
   }, 30_000);
 
   afterAll(async () => {
     await run?.browser.close();
     await run?.server.stop();
+    await pairServer?.stop();
   });
 
   it('connects the bundle, captures fake camera and microphone, applies controls and leaves', async () => {
     await exerciseMeeting(run);
   }, 30_000);
+
+  it('relays two preview publishers and renders each other remote video', async () => {
+    await exercisePair(run.browser, pairServer);
+  }, 60_000);
 });
 
 describe.skipIf(!firefoxAvailable)('meeting browser check: Firefox', () => {
   let run: BrowserRun;
+  let pairServer: BrowserFakeMeetingServer;
 
   beforeAll(async () => {
     run = await openPage('firefox');
+    pairServer = await new BrowserFakeMeetingServer().start();
   }, 30_000);
 
   afterAll(async () => {
     await run?.browser.close();
     await run?.server.stop();
+    await pairServer?.stop();
   });
 
   it('connects the bundle, captures fake camera and microphone, applies controls and leaves', async () => {
     await exerciseMeeting(run);
   }, 30_000);
+
+  it('relays two preview publishers and renders each other remote video', async () => {
+    await exercisePair(run.browser, pairServer);
+  }, 60_000);
 });
