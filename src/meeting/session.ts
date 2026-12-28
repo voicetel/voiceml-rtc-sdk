@@ -895,6 +895,11 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     attempt(() => this.subscriber?.destroy());
     attempt(() => this.playback?.destroy());
     this.playback = undefined;
+    // Tracks removed while reconnecting were held back for possible
+    // replacement. Closing now must still announce each one before the list vanishes.
+    for (const track of [...this.remoteTracksMap.values()]) {
+      attempt(() => this.removeRemoteTrack(track));
+    }
     this.remoteTracksMap.clear();
     this.pendingRemoteRemovals.clear();
     attempt(() => this.recovery?.destroy());
