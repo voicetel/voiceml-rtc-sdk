@@ -296,6 +296,29 @@ are `{ onToggleMute?(muted), onHangUp?() }`, `setMuted(muted)`, and `clear()`.
 `{ status, mediaSession, actions, unsupported }`, where `actions` are
 `'togglemicrophone'` and `'hangup'`.
 
+## `Meeting` and `MeetingSession`
+
+See [Meetings](meetings.md).
+
+| Member | Kind | Summary |
+| --- | --- | --- |
+| `Meeting.connect(options)` | static method | Opens a `MeetingSession`; options include `url`, `token`, `audio`, `video`, `playAudio` (default true) and `preview` |
+| `Meeting.createPreview()` | static method | Creates a pre-join `MeetingPreview` (microphone/camera capture, level and device events) |
+| `Meeting.listDevices(kind?)` | static method | Lists `audioinput`, `videoinput` and `audiooutput` devices |
+| `Meeting.State` / `MeetingState` | static | `idle`, `connecting`, `connected`, `reconnecting`, `closed` |
+| `MeetingSession.state`, `policy`, `local`, `participants`, `remoteTracks` | accessor | Session state, frozen policy/local snapshots, frozen room view, and frozen received remote tracks |
+| `setMicrophoneEnabled()`, `startVideo()`, `stopVideo()`, `startScreenShare()`, `stopScreenShare()` | method | Capture and publish media; return `MeetingActionResult` |
+| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose/swap devices; output selection delegates to `MeetingPlayback` (`ok`, `unsupported`, `failed`) |
+| `setLayer(trackId, layer)`, `setHand(raised)`, `sendChat(text, id?)`, `sendReaction(emoji)` | method | Layers, hand, chat and reactions |
+| `createRecorder()` | method | Returns `MeetingRecorder` (`state`, `mimeType`, `start()`, `stop()`, `data` Blob parts) |
+| `leave()`, `destroy()` | method | Leave through the service or close locally |
+| `state`, `participants`, `track`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Typed session events; `lobby` carries `MeetingLobbyEntry[]`, `notice` carries `MeetingNotice` |
+
+Public meeting types include `MeetingRemoteTrack`, `MeetingPreview`,
+`MeetingDeviceInfo`, `MeetingLobbyEntry`, `MeetingNotice`,
+`MeetingConnectOptions`, `MeetingError`, `MeetingErrorCode` and
+`MeetingSessionEvents`.
+
 ## `device.meeting` (`MeetingMedia`)
 
 See [Meeting media](meeting-media.md).
@@ -656,6 +679,10 @@ are thrown or rejected rather than emitted as `VoiceMLError`.
 - `MeetingCapabilities`, `MeetingCapability`, `MeetingMedia`,
   `MeetingMediaEvents`, `MeetingMediaStatus`, `MeetingResult`,
   `MeetingResultStatus`.
+- `MeetingActionResult`, `MeetingBudgetMode`, `MeetingConnectOptions`,
+  `MeetingDeviceInfo`, `MeetingErrorCode`, `MeetingLobbyEntry`, `MeetingNotice`,
+  `MeetingPolicy`, `MeetingPreview`, `MeetingRecorder`, `MeetingRemoteTrack`,
+  `MeetingSessionEvents`, `MeetingSnapshot`, `MeetingTrack`.
 - `Messages`, `MessagesEvents`, `SendTextOptions`, `SentTextMessage`,
   `TextMessage`, `TextMessageHandler`, `TextReceipt`, `TextMedia`,
   `TextReceiptStatus`.
