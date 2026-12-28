@@ -29,6 +29,7 @@ const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
   'locked',
   'budget_blocked',
   'not_allowed',
+  'not_configured',
 ]);
 
 export interface MeetingRecoveryContext {
