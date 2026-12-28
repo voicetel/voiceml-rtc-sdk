@@ -8,42 +8,52 @@ handles room events, and can record the meeting in the browser. `Device`,
 `Call` and the rest of the calling surface are unchanged.
 
 The client is vendor-neutral: it knows only a base URL and an opaque
-participant token. The meeting service supplies ICE servers, the media policy
-and all signaling operations.
+participant token. The meeting service is the VoiceML dashboard: it owns rooms,
+lobby, participant tokens and `/meet/v1` signaling. The account supplies its own
+media service keys in the [VoiceML portal](https://dash.voiceml.com/portal/meetings);
+VoiceML never hosts a media server or relay for meetings, and the keys never
+reach the browser. The meeting service supplies ICE servers, the media policy
+and all signaling operations. Media travels directly between the browser and
+the account's own media service; the dashboard carries signaling only and
+never receives, mixes or stores media.
+
+All capture, device listing and media connections belong to this SDK. A
+meeting application does not call `navigator.mediaDevices` or create peer
+connections itself.
 
 ## Quick start
 
 The dashboard's join page issues the participant token after it has checked
-access to the room. Create the session from a user gesture when microphone or
-camera capture is wanted:
+access to the room. Capture a preview and create the session from a user
+gesture when microphone or camera capture is wanted:
 
 ```ts
 import { Meeting, MeetingError, MeetingState } from '@voicetel.com/voiceml-rtc';
 
+// Pre-join capture through the SDK: the application never calls
+// navigator.mediaDevices itself.
+const preview = Meeting.createPreview();
+preview.on('devices', (devices) => console.log('devices', devices));
+const mic = await preview.startMicrophone();
+if (mic.status !== 'ok') console.warn('microphone:', mic.status, mic.reason);
+const camera = await preview.startCamera();
+if (camera.status !== 'ok') console.warn('camera:', camera.status, camera.reason);
+// preview.stream can show a muted <video> before joining.
+
 const session = await Meeting.connect({
   url: window.location.origin, // the dashboard serving /meet/v1
   token: participantToken,
-  audio: false,
-  video: false,
+  preview, // the session adopts the live preview tracks with no second prompt
 });
 
-session.on('state', (state, previous) => {
-  console.log('meeting state', previous, '->', state);
+const remoteVideo = document.querySelector('video#remote')!;
+session.on('trackSubscribed', (track) => {
+  if (track.kind === 'video') remoteVideo.srcObject = track.stream;
 });
-session.on('participants', (view) => {
-  for (const participant of Object.values(view.byId)) {
-    console.log(participant.displayName, participant.role, participant.state);
-  }
-});
-session.on('chat', (message) => console.log(message.participantId, message.text));
+// Remote audio plays by itself unless playAudio: false is passed.
+session.on('lobby', (waiting) => console.log('waiting', waiting));
+session.on('notice', (notice) => console.log(notice.code, notice.message));
 session.on('error', (error: MeetingError) => console.warn(error.code, error.message));
-
-// Capture needs a user gesture. Results distinguish denied, unsupported and failed.
-const mic = await session.setMicrophoneEnabled(true);
-if (mic.status !== 'ok') console.warn('microphone:', mic.status, mic.reason);
-
-const camera = await session.startVideo();
-if (camera.status !== 'ok') console.warn('camera:', camera.status, camera.reason);
 
 // Later, leave the room and release every local resource.
 await session.leave();
@@ -54,10 +64,17 @@ fragment; a path prefix is kept and `/meet/v1` is appended to it. The token is
 the opaque meeting participant token, not a VoiceML access token.
 
 `audio: true` and `video: true` ask the session to start microphone and camera
-capture just after the session opens. The calls are not awaited and their
-results are not emitted as events, so call `setMicrophoneEnabled(true)` and
-`startVideo()` explicitly when the application needs the result or must run
-from a click handler.
+capture just after the session opens. They keep that meaning when no `preview`
+is given. The calls are not awaited and their results are not emitted as
+events, so call `setMicrophoneEnabled(true)` and `startVideo()` explicitly when
+the application needs the result or must run from a click handler. With
+`preview`, the publisher adopts the preview's live tracks after the session
+opens instead of capturing again; ended or missing preview tracks fall back to
+normal capture for the requested sources.
+
+`playAudio` defaults to `true`: the session plays received remote audio through
+hidden audio elements. Pass `playAudio: false` to leave audio playback entirely
+to the application.
 
 ## Session lifecycle
 
@@ -99,10 +116,11 @@ to `reconnecting`. Recovery:
 
 The first retry is immediate. Failed attempts retry with exponential backoff
 from 500 ms up to 10 seconds. A terminal answer (`removed`, `ended`,
-`unauthorized`, `room_full`, `locked`, `budget_blocked` or `not_allowed`)
-ends recovery: the session emits `error` with that code and moves to `closed`.
-Other connection failures keep retrying until the session is destroyed or the
-service answers terminally.
+`unauthorized`, `room_full`, `locked`, `budget_blocked`, `not_allowed` or
+`not_configured`) ends recovery: the session emits `error` with that code and
+moves to `closed`. A `not_configured` answer on the initial open also rejects
+`Meeting.connect()` without retrying. Other connection failures keep retrying
+until the session is destroyed or the service answers terminally.
 
 Terminal events from the service (`removed`, `ended`) emit the corresponding
 `removed`/`ended` event with the optional reason and close the session. A
@@ -124,6 +142,35 @@ missing, and `failed` covers a missing device, a capture/negotiation failure
 or a closed session. A failed capture or publish stops every track acquired
 for that attempt and leaves other active sources unchanged. Calling a media
 method while the session is not `connected` rejects with `InvalidStateError`.
+
+### Pre-join capture
+
+`Meeting.createPreview()` creates a `MeetingPreview` before the session opens:
+
+```ts
+const preview = Meeting.createPreview();
+preview.on('level', (level) => console.log('microphone level', level));
+preview.on('devices', (devices) => console.log(devices));
+const devices = await Meeting.listDevices(); // audioinput, videoinput, audiooutput
+await preview.startMicrophone('mic-device-id');
+await preview.startCamera('camera-device-id');
+// later, unless a session adopted the tracks:
+preview.stop();
+```
+
+- `preview.microphone` and `preview.camera` are the live `MediaStreamTrack`s or
+  `null`; `preview.stream` contains the live preview tracks for a muted
+  `<video>` element.
+- `startMicrophone(deviceId?)` and `startCamera(deviceId?)` capture with the
+  publisher's own constraints (`devices.ts`), open no peer connection and send
+  nothing. Results are `ok`, `denied`, `unsupported` or `failed` like the
+  session's controls.
+- `level` reports the microphone volume from 0 to 1 on the same Web Audio
+  meter the call volume control uses, every 100 ms while the microphone is open.
+- `devices` fires with `MeetingDeviceInfo[]` after a browser `devicechange`.
+- `stopMicrophone()`, `stopCamera()` and `stop()` stop acquired tracks and
+  release the meter and listeners. Once a session adopts a track, `preview.stop()`
+  leaves that track running and the publisher owns it.
 
 ### Microphone
 
@@ -158,7 +205,9 @@ the publisher removes it on its own.
 `selectCamera(deviceId)` verifies and remembers a camera when none is active;
 when a camera is active it captures the chosen device and swaps it on the
 existing sender without renegotiating. An empty device ID returns `failed`.
-Use `navigator.mediaDevices.enumerateDevices()` to list video inputs.
+Use `Meeting.listDevices('videoinput')` (or listen to `MeetingPreview`'s
+`devices` event) to list video inputs; applications do not call
+`navigator.mediaDevices` for a meeting.
 
 ### Screen share
 
@@ -178,9 +227,11 @@ budget mode is not `normal`. A browser that does not provide
   current mute state is kept, the old track is stopped, and the speaking
   detector follows the new track.
 - `selectCamera(deviceId)` is described under Camera.
-- `setOutputDevice(deviceId)` validates the ID and currently returns
-  `unsupported` with a reason, because the session attaches no audio output
-  element. Audio playback is entirely under the application's control.
+- `setOutputDevice(deviceId)` delegates to the session's `MeetingPlayback`: it
+  applies `setSinkId` to current and later hidden audio elements, returns
+  `failed` for an empty or rejected device, and reports `unsupported` where the
+  browser has no output selection. With `playAudio: false` it reports
+  `unsupported` with the playback-disabled reason.
 - Forced mute events from the service (`muted`) mute the local microphone,
   stop the named camera/screen publications, update the room snapshot and emit
   `muted`.
@@ -210,10 +261,18 @@ overrides the choice within those limits:
 The subscriber also answers server subscription offers, reports received
 bytes and elapsed seconds every 10 seconds from `RTCPeerConnection` statistics
 (`POST /meet/v1/usage`), and releases its peer connection and remote tracks
-on reset, leave, removal or destruction. The current release keeps received
-tracks internal to the session and does not yet expose a public accessor for
-attaching remote `MediaStream` objects to page elements; `setOutputDevice()`
-returns `unsupported` for the same reason.
+on reset, leave, removal or destruction.
+
+`session.remoteTracks` is the frozen list of received
+`MeetingRemoteTrack` objects: `trackId`, `participantId`, `source`, `kind`
+(`audio` or `video`), `track`, `stream` (one stream per track, ready for
+`srcObject`) and optional `layer`. `trackSubscribed` fires once per received
+track and `trackUnsubscribed` once when it leaves (unsubscribe, track end,
+mode change, reconnect replacement, leave, removal or destruction). The list
+is empty after close and stays continuous while recovery replaces the
+subscriber. Remote audio is played by the session through hidden audio
+elements unless `playAudio: false`; attach remote video with
+`video.srcObject = track.stream`.
 
 ## In-meeting controls and events
 
@@ -236,10 +295,12 @@ returns `unsupported` for the same reason.
   `micMuted`, `cameraOff`, `hand`, `sharingScreen`). `session.policy` is a
   frozen copy of the server policy and current mode; `session.capabilities()`
   reports which browser meeting features are supported and why not.
-- The event map includes `state`, `participants`, `track`, `speaker`, `chat`,
-  `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended` and
-  `error`. The `notice` and `lobby` server frames are accepted on the wire
-  but are not exposed as SDK events in this release.
+- The event map includes `state`, `participants`, `track`,
+  `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`,
+  `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`
+  and `error`. `lobby` carries the frozen host wait list
+  (`{ id, displayName, kind: 'guest' | 'phone' }[]`); `notice` carries the
+  frozen `{ code, message }` the room interface shows.
 
 ## Recording in the browser
 
@@ -277,13 +338,15 @@ if (recorder.state === 'unsupported') {
 - Parts are delivered as non-empty `Blob` values at a 2000 ms timeslice, with
   bounded encoding rates (800 kbps video and 64 kbps audio). The preferred
   container is WebM with VP8/VP9 and Opus, falling back to WebM or MP4
-  depending on what the browser supports. The recorder object also exposes a
-  runtime `mimeType` property that becomes the selected browser type; it is
-  not yet declared on the TypeScript `MeetingRecorder` interface.
+  depending on what the browser supports. `MeetingRecorder` declares a
+  `readonly mimeType: string` property that becomes the selected browser type.
 - Closing or leaving the session stops an active recorder and delivers its
   final part. Recording continues as audio in `audio_only` mode. A hidden tab
   may freeze the recorded picture while audio continues; recording limits and
-  consent are owned by the dashboard application.
+  consent are owned by the dashboard application. The SDK delivers `Blob`
+  parts for the host's room interface to write into a local file (for example
+  with the File System Access API or a download); no VoiceML server receives
+  or stores the recording in this phase.
 
 ## Signaling contract (`voiceml-meeting/v1`)
 
@@ -291,7 +354,11 @@ All HTTP calls are JSON `POST` requests to the configured base URL with
 `Authorization: Bearer <participant token>`. Errors use
 `{ error: { code, message } }` with stable codes `unauthorized`, `removed`,
 `ended`, `room_full`, `locked`, `budget_audio_only`, `budget_blocked`,
-`not_allowed`, `conflict`, `rate_limited` and `unavailable`.
+`not_allowed`, `not_configured`, `conflict`, `rate_limited` and `unavailable`.
+`not_configured` (HTTP 403) means the tenant has no enabled meeting provider
+keys; it is terminal and never retried. The VoiceML meeting service always
+leaves `policy.budgetMode` at `normal`, never emits a `mode` event or budget
+error, and accepts `POST /meet/v1/usage` with 204 without storing it.
 
 | Operation | Purpose |
 | --- | --- |
@@ -307,6 +374,15 @@ All HTTP calls are JSON `POST` requests to the configured base URL with
 | `POST /meet/v1/chat` | Sends `{ id, text }` |
 | `POST /meet/v1/reaction` | Sends `{ emoji }` |
 | `POST /meet/v1/leave` | Leaves the room |
+| `POST /meet/v1/host/mute` | Host: `{ participantId, mic?, camera?, screen? }` answers 204, emits `muted` and closes named publications |
+| `POST /meet/v1/host/remove` | Host: `{ participantId, reason? }` answers 204, emits `removed` to that participant and `participant.left` |
+| `POST /meet/v1/host/end` | Host: `{ reason? }` answers 204, emits `ended` to everyone |
+| `POST /meet/v1/host/lock` | Host: `{ locked }` answers 204, sends `snapshot` with `locked` |
+| `POST /meet/v1/host/chat` | Host: `{ disabled }` answers 204, sends `snapshot` with `chatDisabled` |
+| `POST /meet/v1/host/recording` | Host: `{ active }` answers 204, emits `recording` notice |
+| `POST /meet/v1/host/admit` | Host: `{ id }` answers 204, admits the lobby entry and emits `lobby` to hosts |
+| `POST /meet/v1/host/deny` | Host: `{ id }` answers 204, refuses the lobby entry and emits `lobby` to hosts |
+| `POST /meet/v1/host/role` | Host: `{ participantId, role: 'host' \| 'member' }` answers 204, emits `participant.updated` |
 
 The event stream is a WebSocket at the session's `eventsUrl` (relative URLs
 are resolved against the base URL; `http`/`https` become `ws`/`wss`). Its
@@ -317,13 +393,17 @@ per room; frames with a sequence number not newer than the last applied one
 are ignored. Supported event types are `snapshot`, `participant.joined`,
 `participant.updated`, `participant.left`, `track.published`,
 `track.unpublished`, `speaker`, `chat`, `reaction`, `hand`, `recording`,
-`mode`, `muted`, `removed`, `ended`, `notice` and `lobby`.
+`mode`, `muted`, `removed`, `ended`, `notice` and `lobby`. A `lobby` event
+carries `{ waiting: [{ id, displayName, kind: 'guest' | 'phone' }] }` (the
+whole current list each time, sent to hosts); a `notice` carries
+`{ code, message }`. Malformed `lobby`/`notice` payloads are ignored.
 
 The session sends its package name, version and detected capabilities in the
 session request. The server's `policy` supplies camera/screen/microphone
 limits, maximum high layers and the current budget mode; the SDK applies those
-limits to its captures and subscriptions. Host moderation routes under
-`/meet/v1/host/...` are called by the dashboard, not by this SDK.
+limits to its captures and subscriptions. Host operations under
+`/meet/v1/host/...` are plain authenticated requests made by the dashboard's
+room interface; the SDK adds no host methods.
 
 ## API reference
 
@@ -332,11 +412,13 @@ limits to its captures and subscriptions. Host moderation routes under
 | Member | Kind | Summary |
 | --- | --- | --- |
 | `Meeting.connect(options)` | static method | Opens a `MeetingSession`; rejects on invalid options or failure to open |
+| `Meeting.createPreview()` | static method | Creates a pre-join `MeetingPreview` captured through the SDK |
+| `Meeting.listDevices(kind?)` | static method | Lists `audioinput`, `videoinput` and `audiooutput` devices |
 | `Meeting.State` | static | The `MeetingState` constants (`Idle`, `Connecting`, `Connected`, `Reconnecting`, `Closed`) |
 
 `MeetingConnectOptions` has `url`, `token`, optional `audio`/`video` booleans
-(default `false`), and optional `fetch`/`webSocket` overrides for tests or
-non-browser hosts.
+(default `false`), `playAudio` (default `true`), a pre-join `preview`, and
+optional `fetch`/`webSocket` overrides for tests or non-browser hosts.
 
 ### `MeetingSession`
 
@@ -346,12 +428,13 @@ non-browser hosts.
 | `policy` | accessor | Frozen server policy with current `budgetMode` |
 | `local` | accessor | Frozen local participant snapshot |
 | `participants` | accessor | Frozen room view by participant, track and source |
+| `remoteTracks` | accessor | Frozen list of received `MeetingRemoteTrack` objects; empty after close |
 | `capabilities()` | method | Audio, video, screen-share and recorder browser capabilities with reasons |
 | `setMicrophoneEnabled(enabled)` | method | Capture/unmute or mute the microphone; returns `MeetingActionResult` |
 | `startVideo()` / `stopVideo()` | method | Publish or remove the camera; returns `MeetingActionResult` |
 | `startScreenShare()` / `stopScreenShare()` | method | Publish or remove the screen (and optional screen audio) |
 | `selectCamera(deviceId)` / `selectMicrophone(deviceId)` | method | Choose or replace a capture device |
-| `setOutputDevice(deviceId)` | method | Validates the ID; currently reports `unsupported` |
+| `setOutputDevice(deviceId)` | method | Delegates to `MeetingPlayback.setSinkId`; reports `ok`, `unsupported` or `failed` |
 | `setLayer(trackId, layer)` | method | Request `high` or `low` for a subscribed video track |
 | `setHand(raised)` | method | Raise or lower the local hand |
 | `sendChat(text, id?)` | method | Send a meeting chat message |
@@ -359,13 +442,24 @@ non-browser hosts.
 | `createRecorder()` | method | Create a `MeetingRecorder` for this session |
 | `leave()` / `destroy()` | method | Leave through the service, or close locally at once |
 | `on`, `off`, `once` | method | Typed event emitter methods |
-| `state`, `participants`, `track`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `error` | event | Session notifications listed above |
+| `state`, `participants`, `track`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Session notifications listed above |
+
+### `MeetingPreview`, `MeetingRemoteTrack` and related types
+
+| Type | Members |
+| --- | --- |
+| `MeetingPreview` | `microphone`, `camera`, `stream`, `startMicrophone(deviceId?)`, `startCamera(deviceId?)`, `stopMicrophone()`, `stopCamera()`, `stop()`, `on('level' \| 'devices', listener)`, `off(...)` |
+| `MeetingDeviceInfo` | `deviceId`, `kind: 'audioinput' \| 'videoinput' \| 'audiooutput'`, `label` |
+| `MeetingRemoteTrack` | `trackId`, `participantId`, `source`, `kind: 'audio' \| 'video'`, `track`, `stream`, optional `layer` |
+| `MeetingLobbyEntry` | `id`, `displayName`, `kind: 'guest' \| 'phone'` |
+| `MeetingNotice` | `code`, `message` |
 
 ### `MeetingRecorder`
 
 | Member | Kind | Summary |
 | --- | --- | --- |
 | `state` | accessor | `idle`, `recording`, `stopped` or `unsupported` |
+| `mimeType` | accessor | Selected container type reported by the browser |
 | `unsupportedReason` | accessor | Reason the browser cannot record, when `state` is `unsupported` |
 | `start()` / `stop()` | method | Begin or finish recording; `stop()` resolves after the final `data` part |
 | `data` | event | Ordered encoded `Blob` parts |
@@ -402,14 +496,16 @@ participants or network loss behavior.
 - **Safari and mobile browsers (iOS/iPadOS, Android WebView) are not verified
   for meetings** in this release. Browser capability checks report missing
   APIs, and test the intended browsers on real devices before deployment.
-- Real SFU media, listener/whisper/barge, host moderation, lobby UI and phone
-  dial-in are dashboard features above this client; the SDK performs only the
-  signaling and media work described here.
-- The public session does not expose received tracks to page elements yet, and
-  `setOutputDevice()` returns `unsupported` because no output element is
-  attached.
+- The meeting service, host moderation UI, lobby UI and phone dial-in are
+  dashboard features above this client; the SDK performs the capture,
+  signaling and media work described here and emits the host `lobby`/`notice`
+  events. Host operations are plain requests by the dashboard.
+- Media and TURN traversal depend on the account's own media service keys and
+  network; VoiceML hosts no media server or relay. Remote audio plays through
+  hidden audio elements and `setOutputDevice()` depends on browser
+  `setSinkId` support.
 - The recorder depends on the browser's `MediaRecorder` implementation; its
   container type and codec support vary by browser. A hidden tab may freeze
   recorded video while audio continues. Server-side recording conversion,
-  transcripts and recording upload UI are not part of this package.
-- `notice` and `lobby` frames are not emitted as SDK events in this release.
+  transcripts and recording upload UI are not part of this package; the host
+  room interface writes the delivered parts to a local file.

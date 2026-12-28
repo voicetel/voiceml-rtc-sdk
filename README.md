@@ -49,7 +49,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 ### 🎧 Audio, Preflight and Push
 - **`device.audio`** — microphones and speakers, input selection retained across calls, output-device routing, input level, local and remote audio processors, and the ringing and call sounds. Device labels without identifiers, microphone permission recovery, input/output self-tests, explicit browser capability flags and Media Session hardware controls with mute synchronization are in [docs/headsets.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/headsets.md).
 - **`device.meeting`** — camera selection and opt-in camera video on an open SIP call. Calls start audio-only; `startVideo(call)` acquires the selected/default camera and adds it with a re-INVITE, while `stopVideo(call)` removes and releases SDK-owned video without replacing call audio. Remote video arrives in `call.getRemoteStream()`. Permission, capture and negotiation failures preserve the audio call. Screen sharing and meeting handoff remain explicitly unsupported. See [docs/meeting-media.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meeting-media.md).
-- **`Meeting` and `MeetingSession`** — standalone multi-party meeting rooms on the vendor-neutral `voiceml-meeting/v1` interface. `Meeting.connect()` opens a session with ordered room events, immutable participant and track snapshots, microphone, simulcast camera and screen-share publishing, automatic or manual layer selection, reconnect and recovery, chat, reactions and hands. `session.createRecorder()` records the meeting in the browser with Web Audio and `MediaRecorder`, delivering encoded parts for the application to upload. See [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
+- **`Meeting` and `MeetingSession`** — standalone multi-party meeting rooms on the vendor-neutral `voiceml-meeting/v1` interface. `Meeting.connect()` opens a session with ordered room events, immutable participant and track snapshots, pre-join preview capture (`Meeting.createPreview()`), microphone, simulcast camera and screen-share publishing, received remote tracks with built-in audio playback and output-device selection, automatic or manual layer selection, reconnect and recovery, lobby/notice events, chat, reactions and hands. `session.createRecorder()` records the meeting in the browser with Web Audio and `MediaRecorder`, delivering encoded parts for the local file the application keeps. See [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
 - **`device.messages`** — text messages at the device's own address: SMS that reach its extension, and messages between extensions, with delivered and read receipts. A text counts as taken only once your handler has finished with it. See [docs/messaging.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md).
 - **`PreflightTest`** — a test call that reports the network and media quality before a real one (`Device.runPreflight(token)`).
 - **Push wake** — hands native push notifications (FCM, APNs, Client Call Notifications) to the SDK for apps that are woken for an incoming call. See [docs/push.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/push.md).
@@ -239,7 +239,7 @@ Runnable examples and focused guides are in [`examples/`](https://github.com/voi
 | [`browser-quickstart`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/browser-quickstart) | Register, call, answer or reject, mute, DTMF, hang up, and safe token renewal from a plain HTML page |
 | [Camera video and in-call messaging](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/examples/media-and-messaging.md) | Local and remote camera video, plus JSON application messages within a call |
 | [Text messages and receipts](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md) | Receive and send SMS or extension texts with `device.messages`, including delivered and read receipts |
-| [Meetings](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md) | Join a meeting room with `Meeting.connect()`, publish capture, handle room events and record in the browser |
+| [Meetings](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md) | Preview and adopt capture, join a room with `Meeting.connect()`, publish and receive media, handle events and record locally |
 | [`twilio-migration`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/twilio-migration) | The same call flow on `@twilio/voice-sdk` and on this SDK, side by side |
 | [`cloudflare-turn`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
 | [`cdn-script-tag`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
@@ -310,16 +310,17 @@ join page, using the vendor-neutral `voiceml-meeting/v1` contract.
 
 | Member | Kind | Summary |
 | --- | --- | --- |
-| `Meeting.connect({ url, token, audio, video, fetch, webSocket })` | static method | Opens a `MeetingSession` and its event WebSocket. Invalid options or a failed open reject. `audio`/`video` start capture just after connecting |
+| `Meeting.connect({ url, token, audio, video, playAudio, preview, fetch, webSocket })` | static method | Opens a `MeetingSession` and its event WebSocket. Invalid options or a failed open reject. `preview` adopts live preview tracks with no second capture; `audio`/`video` start capture just after connecting when no preview track is adopted; `playAudio` defaults to true |
+| `Meeting.createPreview()` / `Meeting.listDevices(kind?)` | static method | Create a pre-join `MeetingPreview` captured through the SDK, or list `audioinput`/`videoinput`/`audiooutput` devices |
 | `Meeting.State` / `MeetingState` | static / enum | `idle`, `connecting`, `connected`, `reconnecting`, `closed` |
-| `session.state`, `session.policy`, `session.local`, `session.participants`, `session.capabilities()` | accessor / method | Session state, frozen policy and local snapshot, frozen room view by participant, track and source, and browser feature capabilities |
+| `session.state`, `session.policy`, `session.local`, `session.participants`, `session.remoteTracks`, `session.capabilities()` | accessor / method | Session state, frozen policy and local snapshot, frozen room view, frozen received remote tracks (empty after close), and browser feature capabilities |
 | `setMicrophoneEnabled()`, `startVideo()`, `stopVideo()`, `startScreenShare()`, `stopScreenShare()` | method | Capture and publish microphone, simulcast camera or screen (+ audio); return `MeetingActionResult` with `ok`, `unsupported`, `denied` or `failed` |
-| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose or swap capture devices; output-device selection currently reports `unsupported` because no audio element is attached |
+| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose or swap capture devices; output-device selection delegates to `MeetingPlayback` and reports `ok`, `unsupported` or `failed` |
 | `setLayer(trackId, layer)` | method | Request `high` or `low` for a subscribed video track within the server policy |
 | `setHand(raised)`, `sendChat(text, id?)`, `sendReaction(emoji)` | method | Raise or lower the local hand, send chat text, or send an emoji reaction |
-| `createRecorder()` | method | Returns a `MeetingRecorder` with `start()`, `stop()`, `state` and ordered `data` Blob parts, or an `unsupported` state with a reason |
+| `createRecorder()` | method | Returns a `MeetingRecorder` with `start()`, `stop()`, `state`, `mimeType` and ordered `data` Blob parts, or an `unsupported` state with a reason |
 | `leave()`, `destroy()` | method | Leave through the service and close, or close locally at once |
-| `state`, `participants`, `track`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `error` | event | Typed session events |
+| `state`, `participants`, `track`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Typed session events |
 | `MeetingError` | class | Stable `code`, optional HTTP `status` and `cause` for meeting-service and signaling errors |
 
 The session reconnects after an event-socket loss with exponential backoff,
@@ -391,7 +392,7 @@ The additive multi-call surface is capability-detected: read `device.capabilitie
 | `startVideo(call)` / `stopVideo(call)` | method | Add the selected/default camera to an open call with a re-INVITE, or remove SDK-owned video and stop its tracks. Start is idempotent; stop also accepts no call to stop all video owned by this device |
 | `startScreenShare(call)` / `stopScreenShare(call)` | method | Screen-share control; reports `unsupported` and never calls `getDisplayMedia` |
 | `getVideoTracks(call)` / `getScreenShareTracks(call)` | method | Local camera video tracks on the call, or an empty screen-share list while screen sharing is unsupported |
-| `handoff(call)` | method | Meeting handoff; reports `unsupported` because the SDK has no meeting service interface |
+| `handoff(call)` | method | Meeting handoff; reports `unsupported`; use `Meeting` for multi-party rooms |
 | `deviceChange` | event | The camera list changed; the argument carries a selected camera that was taken out, if any |
 
 ### `PreflightTest`
