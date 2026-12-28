@@ -342,6 +342,44 @@ describe('meeting preview level, devices and adoption', () => {
     preview.stop();
   });
 
+  it('hands the chosen capture device id to the publisher on adoption and leaves it unset when unspecified', async () => {
+    const { media, preview } = rig();
+    media.queueAudio(audioReply('chosen-mic').stream);
+    media.queueVideo(videoReply('chosen-camera').stream);
+    await preview.startMicrophone('mic-2');
+    await preview.startCamera('cam-2');
+    expect(adoptPreviewTrack(preview, 'mic')?.deviceId).toBe('mic-2');
+    expect(adoptPreviewTrack(preview, 'camera')?.deviceId).toBe('cam-2');
+
+    const defaultPreview = rig();
+    defaultPreview.media.queueAudio(audioReply('default-mic').stream);
+    defaultPreview.media.queueVideo(videoReply('default-camera').stream);
+    await defaultPreview.preview.startMicrophone();
+    await defaultPreview.preview.startCamera('');
+    expect(adoptPreviewTrack(defaultPreview.preview, 'mic')).not.toHaveProperty('deviceId');
+    expect(adoptPreviewTrack(defaultPreview.preview, 'camera')).not.toHaveProperty('deviceId');
+  });
+
+  it('reads the device id from track settings for a preview from another implementation', () => {
+    const track = Object.assign(new FakeMediaTrack('audio', 'custom-device-track'), {
+      getSettings: () => ({ deviceId: 'custom-mic' }),
+    });
+    const stream = new FakeMediaStream([track]);
+    const custom = {
+      microphone: track as unknown as MediaStreamTrack,
+      camera: null,
+      stream: stream as unknown as MediaStream,
+      startMicrophone: async () => ({ status: 'ok' as const }),
+      startCamera: async () => ({ status: 'ok' as const }),
+      stopMicrophone: () => undefined,
+      stopCamera: () => undefined,
+      stop: () => undefined,
+      on: function () { return this; },
+      off: function () { return this; },
+    } as unknown as MeetingPreview;
+    expect(adoptPreviewTrack(custom, 'mic')?.deviceId).toBe('custom-mic');
+  });
+
   it('hands adopted live tracks to the session and stops only unadopted tracks', async () => {
     const { media, preview } = rig();
     const microphone = audioReply('adopt-mic');
