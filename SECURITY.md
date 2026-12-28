@@ -64,6 +64,14 @@ responsibility:
 - **Push.** Push registration tokens and Client Call Notification
   payloads identify a user's device. Pass them to the SDK unchanged and
   keep them out of analytics and logs.
+- **Meetings.** The meeting service is the VoiceML dashboard and the account's
+  own media service keys stay in the platform's tenant configuration; no media
+  service key reaches the browser or the published package. The SDK receives
+  only a base URL, an opaque participant token, ICE servers and a room policy.
+  Media travels directly between the browser and the account's own media
+  service, never through the dashboard, its tunnel or a VoiceML server; the
+  dashboard carries signaling only. Treat the participant token as a bearer
+  credential and do not log it.
 - **Content security policy.** The SDK loads no remote code. Its own
   sounds are `data:` URLs (`media-src data:`); the signalling needs
   `connect-src wss:` for the edge.
