@@ -2,6 +2,23 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Meeting remote tracks, audio output, lobby/notice and pre-join preview.**
+  `MeetingSession.remoteTracks` exposes frozen `MeetingRemoteTrack` objects
+  with one stream per track and emits `trackSubscribed`/`trackUnsubscribed`;
+  remote audio plays automatically through `MeetingPlayback` unless
+  `playAudio: false`, and `setOutputDevice()` applies `setSinkId` to current
+  and later output elements. The session emits `lobby` and `notice` events,
+  treats `not_configured` as terminal, and supports `Meeting.createPreview()`,
+  `Meeting.listDevices(kind?)` and the `preview` connect option so a session
+  adopts live pre-join tracks without a second capture prompt. `MeetingRecorder`
+  declares `mimeType`, and the new public types are exported. Host moderation
+  endpoints are documented as plain dashboard requests. See
+  [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
+
 ## [0.9.0] - 2026-12-28
 
 ### Added

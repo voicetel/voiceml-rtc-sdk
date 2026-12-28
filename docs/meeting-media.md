@@ -111,7 +111,7 @@ localVideo.srcObject = null;
 
 `startScreenShare(call)` and `handoff(call)` report `unsupported` and leave the call unchanged. Screen-share controls never call `getDisplayMedia()` and show no capture prompt. `stopScreenShare(call)` is an idempotent no-op.
 
-Handing a call to a meeting service needs a meeting service interface that the platform does not provide. Do not emulate it by moving a call token to another device: `call.connectToken` is a manual reconnect of the same call to another `Device`, not a meeting handoff. Applications that need screen sharing or a multi-party meeting can use a reviewed meeting/media service alongside this SDK.
+Handing a call to a meeting service is not supported by `device.meeting`. Do not emulate it by moving a call token to another device: `call.connectToken` is a manual reconnect of the same call to another `Device`, not a meeting handoff. For screen sharing or a multi-party room, use the SDK's separate `Meeting` client ([Meetings](meetings.md)); `device.meeting` continues to manage camera video on an open SIP call. Meeting media goes directly from the browser to the account's own media service through `Meeting`, never through the page's own server or `device.meeting`.
 
 ## Supported browsers
 
