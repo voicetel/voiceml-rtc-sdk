@@ -81,10 +81,18 @@ describe('URL and event parsing', () => {
   it('parses only valid contract event frames', () => {
     const event = parseMeetingServerEvent({ seq: 1, type: 'chat', data: { id: 'c', participantId: 'p', text: 'hi' } });
     expect(event).toMatchObject({ seq: 1, type: 'chat' });
+    expect(parseMeetingServerEvent({
+      seq: 2, type: 'lobby', data: { waiting: [{ id: 'w1', displayName: 'Guest', kind: 'guest' }] },
+    })).toMatchObject({ seq: 2, type: 'lobby' });
+    expect(parseMeetingServerEvent({ seq: 3, type: 'notice', data: { code: 'recording', message: 'Recording started' } }))
+      .toMatchObject({ seq: 3, type: 'notice' });
     for (const bad of [
       null, [], {}, { seq: 1, type: 'unknown', data: {} }, { seq: -1, type: 'chat', data: {} },
       { seq: 1.5, type: 'chat', data: {} }, { seq: '1', type: 'chat', data: {} },
       { seq: 1, type: 'chat', data: null }, { seq: 1, type: 'chat', data: [] },
+      { seq: 1, type: 'lobby', data: {} }, { seq: 1, type: 'lobby', data: { waiting: [{}] } },
+      { seq: 1, type: 'lobby', data: { waiting: [{ id: 'w', displayName: 'G', kind: 'other' }] } },
+      { seq: 1, type: 'notice', data: { code: 'x' } }, { seq: 1, type: 'notice', data: { code: 1, message: 'm' } },
     ]) {
       expect(parseMeetingServerEvent(bad)).toBeNull();
     }
@@ -148,6 +156,36 @@ describe('the signaling client operations', () => {
     }
   });
 
+  it('scripts not_configured and accepts the host operations', async () => {
+    const server = await startServer();
+    const signaling = signalingFor(server);
+    server.failNext('session', 403, 'not_configured', 'Meetings are not configured.');
+    await expect(signaling.createSession()).rejects.toMatchObject({
+      code: 'not_configured', status: 403, message: 'Meetings are not configured.',
+    });
+
+    const operations: Array<[string, unknown]> = [
+      ['mute', { participantId: 'p2', mic: true }],
+      ['remove', { participantId: 'p2', reason: 'removed by host' }],
+      ['end', { reason: 'done' }],
+      ['lock', { locked: true }],
+      ['chat', { disabled: true }],
+      ['recording', { active: true }],
+      ['admit', { id: 'w1' }],
+      ['deny', { id: 'w2' }],
+      ['role', { participantId: 'p2', role: 'host' }],
+    ];
+    for (const [operation, body] of operations) {
+      const response = await fetch(`${server.url}/meet/v1/host/${operation}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.status, operation).toBe(204);
+      expect(server.lastRequest(`/meet/v1/host/${operation}`)?.body).toEqual(body);
+    }
+  });
+
   it('maps HTTP errors to stable codes and preserves the server message', async () => {
     const server = await startServer();
     const signaling = signalingFor(server);
@@ -155,6 +193,7 @@ describe('the signaling client operations', () => {
     const cases: Array<[number, string | undefined, string, string]> = [
       [401, 'unauthorized', 'unauthorized', 'No token.'],
       [403, 'not_allowed', 'not_allowed', 'Not allowed.'],
+      [403, 'not_configured', 'not_configured', 'Meetings are not configured.'],
       [404, 'ended', 'ended', 'Meeting ended.'],
       [409, 'conflict', 'conflict', 'Conflict.'],
       [423, 'locked', 'locked', 'Locked.'],

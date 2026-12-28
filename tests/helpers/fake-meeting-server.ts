@@ -7,7 +7,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 // @ts-expect-error: ws has no bundled type declarations in this package.
 import { WebSocketServer } from 'ws';
-import type { MeetingErrorCode, MeetingIceServer, MeetingPolicy, MeetingRole, MeetingSnapshot } from '../../src/meeting/types.js';
+import type {
+  MeetingErrorCode,
+  MeetingIceServer,
+  MeetingLobbyEntry,
+  MeetingNotice,
+  MeetingPolicy,
+  MeetingRole,
+  MeetingSnapshot,
+} from '../../src/meeting/types.js';
 
 interface WsSocket {
   readyState: number;
@@ -278,6 +286,16 @@ export class FakeMeetingServer {
     return this.seq;
   }
 
+  /** Sends a lobby event to every ready event socket. */
+  sendLobby(waiting: readonly MeetingLobbyEntry[]): number {
+    return this.sendEvent('lobby', { waiting: [...waiting] });
+  }
+
+  /** Sends a notice event to every ready event socket. */
+  sendNotice(notice: MeetingNotice): number {
+    return this.sendEvent('notice', { ...notice });
+  }
+
   /** Sends a raw text frame to every ready event socket. */
   sendRaw(frame: string): void {
     for (const ws of this.readySockets) {
@@ -371,6 +389,17 @@ export class FakeMeetingServer {
       case '/meet/v1/reaction':
       case '/meet/v1/leave':
         this.respondJson(response, 200, {});
+        return;
+      case '/meet/v1/host/mute':
+      case '/meet/v1/host/remove':
+      case '/meet/v1/host/end':
+      case '/meet/v1/host/lock':
+      case '/meet/v1/host/chat':
+      case '/meet/v1/host/recording':
+      case '/meet/v1/host/admit':
+      case '/meet/v1/host/deny':
+      case '/meet/v1/host/role':
+        this.respondJson(response, 204, undefined);
         return;
       default:
         this.respondJson(response, 404, { error: { code: 'ended', message: 'No such operation.' } });
