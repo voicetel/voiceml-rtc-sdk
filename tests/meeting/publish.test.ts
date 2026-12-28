@@ -619,6 +619,8 @@ describe('adopting pre-join preview tracks', () => {
     vi.stubGlobal('navigator', { mediaDevices: previewMedia });
     const microphone = audioStream('preview-default-mic');
     const camera = videoStream('preview-default-camera');
+    expect(microphone.track.getSettings().deviceId).toBe('preview-default-mic');
+    expect(camera.track.getSettings().deviceId).toBe('preview-default-camera');
     previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
     const preview = createMeetingPreview();
     await preview.startMicrophone();

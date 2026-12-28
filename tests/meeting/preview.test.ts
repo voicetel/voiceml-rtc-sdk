@@ -352,12 +352,17 @@ describe('meeting preview level, devices and adoption', () => {
     expect(adoptPreviewTrack(preview, 'camera')?.deviceId).toBe('cam-2');
 
     const defaultPreview = rig();
-    defaultPreview.media.queueAudio(audioReply('default-mic').stream);
-    defaultPreview.media.queueVideo(videoReply('default-camera').stream);
+    const defaultMicrophone = audioReply('default-mic');
+    const defaultCamera = videoReply('default-camera');
+    expect(defaultMicrophone.track.getSettings().deviceId).toBe('default-mic');
+    defaultPreview.media.queueAudio(defaultMicrophone.stream);
+    defaultPreview.media.queueVideo(defaultCamera.stream);
     await defaultPreview.preview.startMicrophone();
     await defaultPreview.preview.startCamera('');
-    expect(adoptPreviewTrack(defaultPreview.preview, 'mic')).not.toHaveProperty('deviceId');
-    expect(adoptPreviewTrack(defaultPreview.preview, 'camera')).not.toHaveProperty('deviceId');
+    const adoptedDefaultMic = adoptPreviewTrack(defaultPreview.preview, 'mic');
+    const adoptedDefaultCamera = adoptPreviewTrack(defaultPreview.preview, 'camera');
+    expect(adoptedDefaultMic).not.toHaveProperty('deviceId');
+    expect(adoptedDefaultCamera).not.toHaveProperty('deviceId');
   });
 
   it('reads the device id from track settings for a preview from another implementation', () => {
