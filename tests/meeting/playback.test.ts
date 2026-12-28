@@ -169,11 +169,18 @@ describe('meeting playback', () => {
     await expect(playback.setOutputDevice('speaker-2')).resolves.toMatchObject({
       status: 'failed', reason: 'The audio output device could not be selected.', originalError: failure,
     });
-    expect(first.setSinkCalls).toEqual(['speaker-1', 'speaker-2']);
+    // The first element moved, then rolled back to the previous device; the
+    // refused device is not remembered for later tracks.
+    expect(first.setSinkCalls).toEqual(['speaker-1', 'speaker-2', 'speaker-1']);
+    playback.add(playbackTrack('a3').input);
+    const third = document.created[2]!;
+    expect(third.setSinkCalls).toEqual(['speaker-1']);
 
     second.sinkFailure = undefined;
     second.setSinkId = undefined;
     await expect(playback.setOutputDevice('speaker-3')).resolves.toMatchObject({ status: 'unsupported' });
+    expect(first.setSinkCalls).toEqual(['speaker-1', 'speaker-2', 'speaker-1']);
+    expect(third.setSinkCalls).toEqual(['speaker-1']);
 
     const emptyDocument = new FakeDocument();
     const originalEmptyCreate = emptyDocument.createElement.bind(emptyDocument);

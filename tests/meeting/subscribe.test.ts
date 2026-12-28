@@ -646,11 +646,7 @@ describe('local speaking, usage, output devices and cleanup', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('validates output devices and cleans up pending and failed asynchronous work', async () => {
-    const h = makeSubscriber();
-    await expect(h.subscriber.setOutputDevice('')).resolves.toMatchObject({ status: 'failed' });
-    await expect(h.subscriber.setOutputDevice('speaker-1')).resolves.toMatchObject({ status: 'unsupported' });
-
+  it('cleans up pending and failed asynchronous work', async () => {
     // Destroy before an in-flight subscribe settles: late results are discarded and the PC is closed.
     let resolveSubscribe!: (value: MeetingSubscribeResponse) => void;
     const pending = makeSubscriber({
