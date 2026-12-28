@@ -2,15 +2,7 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- **`call.hold()` asked for while the platform is changing the call's media now waits for its turn.** The platform sends both ends a re-INVITE as it connects them, and a hold or resume in that moment was refused at once with `A re-INVITE is already in flight; try again.` It now goes out when that exchange is over, and is offered again up to twice when the two offers cross (`491`). It is still refused, with the call left as it was, when the exchange does not end within 3 seconds. Camera changes wait the same way.
-
-- **A hold offer the platform refused is taken back.** It stayed in the browser's connection as a standing local offer, in the way of the next hold, resume or camera change.
-
-## [0.9.0] - 2026-12-26
+## [0.9.0] - 2026-12-28
 
 ### Added
 
@@ -21,6 +13,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **In-browser meeting recorder.** `session.createRecorder()` returns a `MeetingRecorder` that mixes the local microphone and every received audio track through Web Audio, draws the shared screen or active-speaker camera at 640x360, and encodes both with bounded-bitrate `MediaRecorder` parts delivered in order every 2 seconds as `data` Blob events. `start()` and `stop()` are idempotent, `stop()` delivers the final part and cleans up all nodes/tracks/canvas/timers, session close stops an active recorder, and a browser missing `MediaRecorder`, Web Audio, `MediaStream` or canvas gets an `unsupported` recorder with a reason.
 
 - **Meeting documentation and real-browser checks.** Added `docs/meetings.md` with a usage guide, signaling contract summary, API reference and known limits; updated README features, API overview, examples and documentation links. Added headless Chromium and Firefox checks using fake cameras/microphones against the fake meeting server, covering session open, capture publish/unpublish, device selection, state/chat/reactions, room events and leave; Safari and mobile browsers remain unverified. Package, declaration and browser-bundle export checks cover the meeting surface.
+
+### Fixed
+
+- **`call.hold()` asked for while the platform is changing the call's media now waits for its turn.** The platform sends both ends a re-INVITE as it connects them, and a hold or resume in that moment was refused at once with `A re-INVITE is already in flight; try again.` It now goes out when that exchange is over, and is offered again up to twice when the two offers cross (`491`). It is still refused, with the call left as it was, when the exchange does not end within 3 seconds. Camera changes wait the same way.
+
+- **A hold offer the platform refused is taken back.** It stayed in the browser's connection as a standing local offer, in the way of the next hold, resume or camera change.
 
 ## [0.8.1] - 2026-12-26
 
