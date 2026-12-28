@@ -11,6 +11,7 @@ import {
   screenConstraints,
   unsupportedCaptureResult,
 } from './devices.js';
+import { adoptPreviewTrack } from './preview.js';
 import {
   MeetingState,
   type MeetingActionResult,
@@ -21,6 +22,7 @@ import {
   type MeetingMutedEvent,
   type MeetingParticipantsView,
   type MeetingPolicy,
+  type MeetingPreview,
   type MeetingPublishRequest,
   type MeetingPublishResponse,
   type MeetingSource,
@@ -59,6 +61,7 @@ export interface MeetingPublisher {
   selectCamera(deviceId: string): Promise<MeetingActionResult>;
   selectMicrophone(deviceId: string): Promise<MeetingActionResult>;
   getLocalAudioTrack(): MediaStreamTrack | undefined;
+  adopt(preview: MeetingPreview): Promise<MeetingActionResult>;
   restore(): Promise<MeetingActionResult>;
   onPolicy(policy: MeetingPolicy): void;
   onMode(mode: MeetingBudgetMode): void;
@@ -229,6 +232,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private micMuted = false;
   private selectedCameraId: string | undefined;
   private selectedMicrophoneId: string | undefined;
+  private adoptRequested = false;
   private chain: Promise<void> = Promise.resolve();
 
   constructor(context: MeetingPublishContext) {
@@ -606,23 +610,25 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   startVideo(): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      if (!this.videoAllowed()) {
-        return failed('Video is unavailable while the meeting is in audio-only mode.');
-      }
-      if (this.managed.has('camera')) return ok();
-      const outcome = await this.captureVideo(this.selectedCameraId);
-      if (outcome.ok && outcome.stream !== undefined && !this.videoAllowed()) {
-        stopStream(outcome.stream);
-        this.context.onLocalPatch({ cameraOff: true });
-        return failed('Video is unavailable while the meeting is in audio-only mode.');
-      }
-      const entries = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
-        ? [{ source: 'camera' as const, track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'camera', outcome.stream) }]
-        : [];
-      return this.activateSource(outcome, entries, { cameraOff: true }, { cameraOff: false }, { cameraOff: false });
-    });
+    return this.run(() => this.startVideoUnlocked());
+  }
+
+  private async startVideoUnlocked(): Promise<MeetingActionResult> {
+    if (this.isClosed()) return closedFailure();
+    if (!this.videoAllowed()) {
+      return failed('Video is unavailable while the meeting is in audio-only mode.');
+    }
+    if (this.managed.has('camera')) return ok();
+    const outcome = await this.captureVideo(this.selectedCameraId);
+    if (outcome.ok && outcome.stream !== undefined && !this.videoAllowed()) {
+      stopStream(outcome.stream);
+      this.context.onLocalPatch({ cameraOff: true });
+      return failed('Video is unavailable while the meeting is in audio-only mode.');
+    }
+    const entries = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
+      ? [{ source: 'camera' as const, track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'camera', outcome.stream) }]
+      : [];
+    return this.activateSource(outcome, entries, { cameraOff: true }, { cameraOff: false }, { cameraOff: false });
   }
 
   stopVideo(): Promise<MeetingActionResult> {
@@ -781,6 +787,73 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return this.managed.get('mic')?.track;
   }
 
+  adopt(preview: MeetingPreview): Promise<MeetingActionResult> {
+    // If createPublisher queued automatic capture in this same turn, adopt
+    // takes its place rather than letting that capture race the preview.
+    this.adoptRequested = true;
+    return this.run(() => this.adoptUnlocked(preview));
+  }
+
+  /** createPublisher's automatic-capture microtask yields to an adopt() from the same turn. */
+  consumeAdoptRequest(): boolean {
+    const requested = this.adoptRequested;
+    this.adoptRequested = false;
+    return requested;
+  }
+
+  private collectAdoptEntries(preview: MeetingPreview): TrackEntry[] {
+    const entries: TrackEntry[] = [];
+    if (!this.managed.has('mic')) {
+      const microphone = adoptPreviewTrack(preview, 'mic');
+      if (microphone !== undefined) {
+        microphone.track.enabled = !this.micMuted;
+        entries.push({
+          source: 'mic', track: microphone.track, stream: microphone.stream,
+          init: transceiverInit(this.policy, 'mic', microphone.stream),
+        });
+      }
+    }
+    if (this.videoAllowed() && !this.managed.has('camera')) {
+      const camera = adoptPreviewTrack(preview, 'camera');
+      if (camera !== undefined) {
+        entries.push({
+          source: 'camera', track: camera.track, stream: camera.stream,
+          init: transceiverInit(this.policy, 'camera', camera.stream),
+        });
+      }
+    }
+    return entries;
+  }
+
+  private async publishAdopted(entries: TrackEntry[]): Promise<MeetingActionResult> {
+    if (entries.length === 0) return ok();
+    const added = await this.addTracks(entries);
+    if (added.status !== 'ok') {
+      for (const entry of entries) stopStream(entry.stream);
+      return added;
+    }
+    const patch: MeetingLocalPatch = {};
+    if (entries.some((entry) => entry.source === 'mic')) patch.micMuted = this.micMuted;
+    if (entries.some((entry) => entry.source === 'camera')) patch.cameraOff = false;
+    if (Object.keys(patch).length > 0) this.context.onLocalPatch(patch);
+    return ok();
+  }
+
+  private async adoptUnlocked(preview: MeetingPreview): Promise<MeetingActionResult> {
+    if (this.isClosed()) return closedFailure();
+    const result = await this.publishAdopted(this.collectAdoptEntries(preview));
+    if (result.status !== 'ok') return result;
+    if (!this.managed.has('mic') && this.context.audio) {
+      const microphone = await this.startOrUnmuteMicrophone();
+      if (microphone.status !== 'ok') return microphone;
+    }
+    if (!this.managed.has('camera') && this.context.video && this.videoAllowed()) {
+      const camera = await this.startVideoUnlocked();
+      if (camera.status !== 'ok') return camera;
+    }
+    return result;
+  }
+
   restore(): Promise<MeetingActionResult> {
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
@@ -903,14 +976,11 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 /** Builds the publisher used by a meeting session. */
 export function createPublisher(context: MeetingPublishContext): MeetingPublisher {
   const publisher = new BrowserMeetingPublisher(context);
-  if (context.audio) {
+  if (context.audio || context.video) {
     queueMicrotask(() => {
-      void publisher.setMicrophoneEnabled(true);
-    });
-  }
-  if (context.video) {
-    queueMicrotask(() => {
-      void publisher.startVideo();
+      if (publisher.consumeAdoptRequest()) return;
+      if (context.audio) void publisher.setMicrophoneEnabled(true);
+      if (context.video) void publisher.startVideo();
     });
   }
   return publisher;
