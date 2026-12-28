@@ -273,9 +273,10 @@ class BrowserMeetingPreview implements MeetingPreview {
     const track = source === 'mic' ? this.microphoneTrack : this.cameraTrack;
     if (!isLive(track)) return undefined;
     const stream = streamForTrack(track);
-    const deviceId = source === 'mic'
-      ? this.microphoneDeviceId ?? deviceIdFromTrack(track)
-      : this.cameraDeviceId ?? deviceIdFromTrack(track);
+    // Only an explicitly remembered device id is handed over. A default
+    // capture must leave selection unset so later captures follow the current
+    // system default; getSettings() is only a fallback for foreign previews.
+    const deviceId = source === 'mic' ? this.microphoneDeviceId : this.cameraDeviceId;
     if (source === 'mic') {
       this.microphoneTrack = null;
       this.microphoneDeviceId = undefined;
