@@ -806,6 +806,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (!this.managed.has('mic')) {
       const microphone = adoptPreviewTrack(preview, 'mic');
       if (microphone !== undefined) {
+        if (microphone.deviceId !== undefined) this.selectedMicrophoneId = microphone.deviceId;
         microphone.track.enabled = !this.micMuted;
         entries.push({
           source: 'mic', track: microphone.track, stream: microphone.stream,
@@ -816,6 +817,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (this.videoAllowed() && !this.managed.has('camera')) {
       const camera = adoptPreviewTrack(preview, 'camera');
       if (camera !== undefined) {
+        if (camera.deviceId !== undefined) this.selectedCameraId = camera.deviceId;
         entries.push({
           source: 'camera', track: camera.track, stream: camera.stream,
           init: transceiverInit(this.policy, 'camera', camera.stream),
