@@ -24,6 +24,21 @@ export const PREVIEW_LEVEL_INTERVAL_MS = 100;
 export interface AdoptedPreviewTrack {
   track: MediaStreamTrack;
   stream: MediaStream;
+  /** The device the preview captured this track from, when known. */
+  deviceId?: string;
+}
+
+function deviceIdFromTrack(track: MediaStreamTrack): string | undefined {
+  try {
+    const settings = typeof track.getSettings === 'function' ? track.getSettings() : undefined;
+    return typeof settings?.deviceId === 'string' && settings.deviceId !== '' ? settings.deviceId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function previewDeviceId(deviceId: string | undefined): string | undefined {
+  return typeof deviceId === 'string' && deviceId !== '' ? deviceId : undefined;
 }
 
 interface PreviewListenerState {
@@ -114,6 +129,8 @@ class BrowserMeetingPreview implements MeetingPreview {
   private deviceMedia: Partial<MediaDevices> | undefined;
   private microphoneGeneration = 0;
   private cameraGeneration = 0;
+  private microphoneDeviceId: string | undefined;
+  private cameraDeviceId: string | undefined;
   private readonly listeners: PreviewListenerState = { level: [], devices: [] };
 
   constructor() {
@@ -178,6 +195,7 @@ class BrowserMeetingPreview implements MeetingPreview {
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
       this.microphoneTrack = track;
+      this.microphoneDeviceId = previewDeviceId(deviceId);
       this.refreshStream();
       this.startLevelMeter(track);
       return { status: 'ok' };
@@ -214,6 +232,7 @@ class BrowserMeetingPreview implements MeetingPreview {
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
       this.cameraTrack = track;
+      this.cameraDeviceId = previewDeviceId(deviceId);
       this.refreshStream();
       return { status: 'ok' };
     } catch (error) {
@@ -224,6 +243,7 @@ class BrowserMeetingPreview implements MeetingPreview {
 
   stopMicrophone(): void {
     this.microphoneGeneration += 1;
+    this.microphoneDeviceId = undefined;
     if (this.microphoneTrack !== null) {
       stopTrack(this.microphoneTrack);
       this.microphoneTrack = null;
@@ -234,6 +254,7 @@ class BrowserMeetingPreview implements MeetingPreview {
 
   stopCamera(): void {
     this.cameraGeneration += 1;
+    this.cameraDeviceId = undefined;
     if (this.cameraTrack !== null) {
       stopTrack(this.cameraTrack);
       this.cameraTrack = null;
@@ -252,14 +273,19 @@ class BrowserMeetingPreview implements MeetingPreview {
     const track = source === 'mic' ? this.microphoneTrack : this.cameraTrack;
     if (!isLive(track)) return undefined;
     const stream = streamForTrack(track);
+    const deviceId = source === 'mic'
+      ? this.microphoneDeviceId ?? deviceIdFromTrack(track)
+      : this.cameraDeviceId ?? deviceIdFromTrack(track);
     if (source === 'mic') {
       this.microphoneTrack = null;
+      this.microphoneDeviceId = undefined;
       this.stopLevelMeter();
     } else {
       this.cameraTrack = null;
+      this.cameraDeviceId = undefined;
     }
     this.refreshStream();
-    return { track, stream };
+    return deviceId !== undefined ? { track, stream, deviceId } : { track, stream };
   }
 
   private clearEndedSource(source: 'mic' | 'camera'): void {
@@ -337,7 +363,10 @@ export function adoptPreviewTrack(preview: MeetingPreview, source: 'mic' | 'came
   if (state !== undefined) return state.adoptTrack(source);
   const track = source === 'mic' ? preview.microphone : preview.camera;
   if (!isLive(track)) return undefined;
-  return { track, stream: streamForTrack(track) };
+  const deviceId = deviceIdFromTrack(track);
+  return deviceId !== undefined
+    ? { track, stream: streamForTrack(track), deviceId }
+    : { track, stream: streamForTrack(track) };
 }
 
 
