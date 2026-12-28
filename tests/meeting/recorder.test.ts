@@ -311,6 +311,7 @@ function audioReceived(id: string, participantId = 'p2'): { received: ReceivedMe
     track,
     received: {
       trackId: id, mid: `mid-${id}`, participantId, source: 'mic', track: track as unknown as MediaStreamTrack,
+      stream: new FakeMediaStream([track]) as unknown as MediaStream,
     },
   };
 }
@@ -324,6 +325,7 @@ function videoReceived(id: string, participantId: string, source: 'camera' | 'sc
     track,
     received: {
       trackId: id, mid: `mid-${id}`, participantId, source, track: track as unknown as MediaStreamTrack,
+      stream: new FakeMediaStream([track]) as unknown as MediaStream,
     },
   };
 }
