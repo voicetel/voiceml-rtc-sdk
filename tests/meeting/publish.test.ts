@@ -7,6 +7,7 @@ import {
   screenConstraints,
   unsupportedCaptureResult,
 } from '../../src/meeting/devices.js';
+import { createMeetingPreview } from '../../src/meeting/preview.js';
 import { createPublisher } from '../../src/meeting/publish.js';
 import type { MeetingPublishContext, MeetingPublisher } from '../../src/meeting/publish.js';
 import type {
@@ -153,15 +154,17 @@ afterEach(() => {
 });
 
 describe('capture devices', () => {
-  it('lists microphones and cameras and ignores an unreadable device list', async () => {
+  it('lists microphones, cameras and audio outputs and ignores an unreadable device list', async () => {
     expect(await listMeetingDevices()).toEqual([]);
     const media = new FakeMediaDevices();
     vi.stubGlobal('navigator', { mediaDevices: media });
     const all = await listMeetingDevices();
-    expect(all.map((device) => device.kind)).toEqual(['audioinput', 'audioinput', 'videoinput', 'videoinput']);
+    expect(all.map((device) => device.kind)).toEqual(['audioinput', 'audioinput', 'videoinput', 'videoinput', 'audiooutput']);
     expect(all[1]).toMatchObject({ deviceId: 'mic-2', label: 'USB mic', groupId: 'g2' });
     const microphones = await listMeetingDevices('audioinput');
     expect(microphones).toHaveLength(2);
+    const outputs = await listMeetingDevices('audiooutput');
+    expect(outputs).toHaveLength(1);
     media.enumerateFailure = new Error('denied');
     expect(await listMeetingDevices()).toEqual([]);
   });
@@ -523,6 +526,104 @@ describe('camera and screen publishing', () => {
     expect(await sharing).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
     expect(screen.video.stopCount).toBe(1);
     expect(late.publishRequests).toEqual([]);
+  });
+});
+
+describe('adopting pre-join preview tracks', () => {
+  it('publishes live preview tracks without a new capture, applies mute state and encodings, and owns them', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const microphone = audioStream('preview-mic');
+    const camera = videoStream('preview-camera');
+    previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone('mic-2');
+    await preview.startCamera('cam-1');
+
+    const h = harness({ audio: true, video: true });
+    h.publisher.onMuted({ participantId: 'p1', mic: true });
+    const adopted = await h.publisher.adopt(preview);
+    expect(adopted).toEqual({ status: 'ok' });
+    expect(h.media.calls).toHaveLength(0);
+    expect(h.publishRequests).toHaveLength(1);
+    expect(h.publishRequests[0]?.tracks.map((item) => item.source)).toEqual(['mic', 'camera']);
+    expect(microphone.track.enabled).toBe(false);
+    expect(preview.microphone).toBeNull();
+    expect(preview.camera).toBeNull();
+
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers).toHaveLength(2);
+    expect(pc.transceivers[0]!.init?.sendEncodings?.[0]?.maxBitrate).toBe(32_000);
+    expect(pc.transceivers[1]!.init?.sendEncodings?.map((encoding) => encoding.rid)).toEqual(['h', 'l']);
+
+    // The preview no longer stops adopted tracks; the publisher does.
+    preview.stop();
+    expect(microphone.track.stopCount).toBe(0);
+    expect(camera.track.stopCount).toBe(0);
+    await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
+    expect(camera.track.stopCount).toBe(1);
+    h.publisher.destroy();
+    expect(microphone.track.stopCount).toBe(1);
+  });
+
+  it('falls back to normal capture for ended or missing preview tracks', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const previewTrack = audioStream('preview-ended');
+    previewMedia.queueAudio(previewTrack.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone();
+    (preview.microphone as unknown as FakeMediaTrack).end();
+    await expect(preview.startCamera()).resolves.toMatchObject({ status: 'failed' });
+    expect(preview.microphone).not.toBeNull();
+    expect((preview.microphone as unknown as FakeMediaTrack).readyState).toBe('ended');
+
+    const h = harness({ audio: true, video: true });
+    const fallbackAudio = audioStream('fallback-mic');
+    const fallbackVideo = videoStream('fallback-camera');
+    h.media.queueAudio(fallbackAudio.stream).queueVideo(fallbackVideo.stream);
+    const adopted = await h.publisher.adopt(preview);
+    expect(adopted).toEqual({ status: 'ok' });
+    expect(h.media.calls.map((call) => call.constraints)).toEqual([
+      { audio: microphoneConstraints(), video: false },
+      { audio: false, video: cameraConstraints(policy(), undefined) },
+    ]);
+    expect(h.publishRequests.at(-1)?.tracks.map((item) => item.source)).toEqual(['mic', 'camera']);
+    expect(h.audioCallbacks.at(-1)).toBe(fallbackAudio.track);
+    preview.stop();
+  });
+
+  it('skips camera in audio-only mode and stops failed adopted streams', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const microphone = audioStream('audio-only-mic');
+    const camera = videoStream('audio-only-camera');
+    previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone();
+    await preview.startCamera();
+
+    const h = harness({ audio: true, video: true, policy: policy({ budgetMode: 'audio_only' }) });
+    await expect(h.publisher.adopt(preview)).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls).toHaveLength(0);
+    expect(h.publishRequests[0]?.tracks.map((item) => item.source)).toEqual(['mic']);
+    expect(preview.camera).toBe(camera.track);
+    preview.stop();
+    expect(camera.track.stopCount).toBe(1);
+
+    const secondMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: secondMedia });
+    const failedMic = audioStream('no-rtc-mic');
+    secondMedia.queueAudio(failedMic.stream);
+    const second = createMeetingPreview();
+    await second.startMicrophone();
+    const noRtc = harness({ audio: true, video: false, withRtc: false });
+    await expect(noRtc.publisher.adopt(second)).resolves.toMatchObject({ status: 'unsupported' });
+    expect(failedMic.track.stopCount).toBe(1);
+    second.stop();
   });
 });
 
