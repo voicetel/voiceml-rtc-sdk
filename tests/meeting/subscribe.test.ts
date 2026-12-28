@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { Meeting } from '../../src/meeting/session.js';
 import { createSubscriber } from '../../src/meeting/subscribe.js';
-import type { MeetingSubscriber, MeetingSubscribeContext } from '../../src/meeting/subscribe.js';
+import type { MeetingSubscriber, MeetingSubscribeContext, ReceivedMeetingTrack } from '../../src/meeting/subscribe.js';
 import type {
   MeetingAnswerRequest,
   MeetingBudgetMode,
@@ -89,6 +89,8 @@ interface Harness {
   unsubscribeRequests: MeetingUnsubscribeRequest[];
   usageRequests: MeetingUsageRequest[];
   stateRequests: MeetingStateRequest[];
+  receivedTracks: ReceivedMeetingTrack[];
+  removedTracks: ReceivedMeetingTrack[];
   setView(view: MeetingParticipantsView): void;
   setClosed(closed: boolean): void;
   setPolicy(policy: MeetingPolicy): void;
@@ -113,6 +115,8 @@ function makeSubscriber(options: {
   const unsubscribeRequests: MeetingUnsubscribeRequest[] = [];
   const usageRequests: MeetingUsageRequest[] = [];
   const stateRequests: MeetingStateRequest[] = [];
+  const receivedTracks: ReceivedMeetingTrack[] = [];
+  const removedTracks: ReceivedMeetingTrack[] = [];
   const signaling = {
     subscribe: vi.fn(async (request: MeetingSubscribeRequest) => {
       subscribeRequests.push(request);
@@ -146,6 +150,8 @@ function makeSubscriber(options: {
     }),
     getView: () => currentView,
     getLocalAudioTrack: () => undefined,
+    onTrackReceived: (received) => { receivedTracks.push(received); },
+    onTrackRemoved: (received) => { removedTracks.push(received); },
   };
   const subscriber = createSubscriber(context);
   return {
@@ -157,6 +163,8 @@ function makeSubscriber(options: {
     unsubscribeRequests,
     usageRequests,
     stateRequests,
+    receivedTracks,
+    removedTracks,
     setView: (next) => { currentView = next; },
     setClosed: (next) => { closed = next; },
     setPolicy: (next) => { context.policy = next; },
@@ -464,6 +472,103 @@ describe('modes, layers and policy', () => {
     expect(h.subscribeRequests[0]?.tracks).toEqual([{ trackId: 's1', layer: 'low' }]);
     // A policy with zero screen slots gives no high screen layer and refuses setLayer high.
     await expect(h.subscriber.setLayer('s1', 'high')).resolves.toMatchObject({ status: 'failed' });
+  });
+});
+
+describe('received track callbacks and streams', () => {
+  it('reports each received track once with a single-track stream and removes it on unsubscribe, end, mode, reset, terminal and destroy', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')]));
+    await waitFor(() => h.answerRequests.length === 1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+
+    const camera = new FakeMediaTrack('video', 'remote-camera');
+    const mixed = new FakeMediaStream([camera, new FakeMediaTrack('audio', 'extra')]);
+    pc.emitTrack('rmid-1', camera, mixed);
+    expect(h.receivedTracks).toHaveLength(1);
+    expect(h.receivedTracks[0]?.stream).not.toBe(mixed);
+    expect(h.receivedTracks[0]?.stream.getTracks()).toEqual([camera]);
+
+    const microphone = new FakeMediaTrack('audio', 'remote-mic');
+    pc.emitTrack('rmid-2', microphone);
+    expect(h.receivedTracks).toHaveLength(2);
+    expect(h.receivedTracks[1]?.stream.getTracks()).toEqual([microphone]);
+
+    microphone.end();
+    expect(h.removedTracks.map((item) => item.trackId)).toEqual(['m1']);
+    expect(h.removedTracks[0]).toBe(h.receivedTracks[1]);
+
+    h.subscriber.onTrackUnpublished(track('c1', 'p2', 'camera'));
+    await waitFor(() => h.unsubscribeRequests.length === 1);
+    expect(h.removedTracks.map((item) => item.trackId)).toEqual(['m1', 'c1']);
+
+    h.subscriber.onTrackPublished(track('m2', 'p3', 'mic'));
+    await waitFor(() => h.answerRequests.length === 2);
+    const mic2 = new FakeMediaTrack('audio', 'remote-mic-2');
+    pc.emitTrack('rmid-3', mic2);
+    expect(h.receivedTracks).toHaveLength(3);
+    h.subscriber.reset();
+    expect(h.removedTracks.map((item) => item.trackId)).toEqual(['m1', 'c1', 'm2']);
+    expect(h.subscriber.getReceivedTracks()).toEqual([]);
+    h.subscriber.reset();
+    expect(h.removedTracks).toHaveLength(3);
+
+    // A reconnect (reset + fresh subscribe) reports the new received track once.
+    h.subscriber.onTrackPublished(track('m3', 'p3', 'mic'));
+    await waitFor(() => h.answerRequests.length === 3);
+    const reconnectedPc = FakeReceivePeerConnection.instances.at(-1)!;
+    const mic3 = new FakeMediaTrack('audio', 'remote-mic-3');
+    reconnectedPc.emitTrack('rmid-4', mic3);
+    expect(h.receivedTracks).toHaveLength(4);
+    expect(h.removedTracks).toHaveLength(3);
+    h.subscriber.reset();
+    expect(h.removedTracks.map((item) => item.trackId)).toEqual(['m1', 'c1', 'm2', 'm3']);
+
+    const second = makeSubscriber();
+    second.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
+    await waitFor(() => second.answerRequests.length === 1);
+    const secondPc = FakeReceivePeerConnection.instances.at(-1)!;
+    const secondCamera = new FakeMediaTrack('video', 'second-camera');
+    secondPc.emitTrack('rmid-1', secondCamera);
+    second.subscriber.onMode('audio_only');
+    await waitFor(() => second.unsubscribeRequests.length === 1);
+    expect(second.removedTracks.map((item) => item.trackId)).toEqual(['c1']);
+
+    second.subscriber.onTrackPublished(track('m1', 'p3', 'mic'));
+    await waitFor(() => second.answerRequests.length === 2);
+    const secondMic = new FakeMediaTrack('audio', 'second-mic');
+    secondPc.emitTrack('rmid-2', secondMic);
+    second.subscriber.onTerminal();
+    expect(second.removedTracks.map((item) => item.trackId)).toEqual(['c1', 'm1']);
+    second.subscriber.onTerminal();
+    expect(second.removedTracks).toHaveLength(2);
+
+    const third = makeSubscriber();
+    third.subscriber.onSnapshot(view([track('m1', 'p3', 'mic')]));
+    await waitFor(() => third.answerRequests.length === 1);
+    const thirdPc = FakeReceivePeerConnection.instances.at(-1)!;
+    thirdPc.emitTrack('rmid-1', new FakeMediaTrack('audio', 'third-mic'));
+    third.subscriber.destroy();
+    expect(third.removedTracks.map((item) => item.trackId)).toEqual(['m1']);
+  });
+
+  it('uses a single-track supplied stream and replaces a duplicate receive in order', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const h = makeSubscriber();
+    h.subscriber.onSnapshot(view([track('m1', 'p3', 'mic')]));
+    await waitFor(() => h.answerRequests.length === 1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    const first = new FakeMediaTrack('audio', 'first');
+    const firstStream = new FakeMediaStream([first]);
+    pc.emitTrack('rmid-1', first, firstStream);
+    expect(h.receivedTracks[0]?.stream).toBe(firstStream);
+
+    const duplicate = new FakeMediaTrack('audio', 'duplicate');
+    pc.emitTrack('rmid-1', duplicate);
+    expect(h.removedTracks.map((item) => item.trackId)).toEqual(['m1']);
+    expect(h.receivedTracks).toHaveLength(2);
+    expect(h.receivedTracks[1]?.track).toBe(duplicate);
   });
 });
 
