@@ -152,7 +152,10 @@ export function isReceipt(contentType: string, content: string): boolean {
 
 /** Reads a report. One that names no message, or a status there is no name for, gives undefined. */
 export function parseReceipt(xml: string): { messageId: string; status: TextReceiptStatus } | undefined {
-  const messageId = /<message-id>\s*([^<]+?)\s*<\/message-id>/i.exec(xml)?.[1];
+  // Capture everything up to '<' and trim in code: the older
+  // \s*([^<]+?)\s* pattern had three adjacent whitespace-capable quantifiers
+  // and backtracked cubically on an unterminated message-id.
+  const messageId = /<message-id>([^<]*)<\/message-id>/i.exec(xml)?.[1].trim();
   const status = /<status>\s*<(displayed|delivered|failed)\s*\/?>/i.exec(xml)?.[1].toLowerCase();
   if (!messageId || !status) {
     return undefined;

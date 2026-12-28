@@ -356,6 +356,27 @@ describe('receipts', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('handles an unterminated message-id without stalling the page', async () => {
+    const huge = `<imdn><message-id>${' '.repeat(50_000)}`;
+
+    const start = performance.now();
+    expect(parseReceipt(huge)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(250);
+
+    const { device, registrar, answersTo } = makeRig();
+    const handler = vi.fn();
+    const gotReceipt = vi.fn();
+    device.messages.setHandler(handler);
+    device.messages.on('receipt', gotReceipt);
+    await device.register();
+
+    registrar.sendText({ from: BOB, callId: 'huge-imdn', contentType: 'message/imdn+xml', body: huge });
+    registrar.sendText({ from: BOB, callId: 'huge-plain', contentType: 'text/plain', body: huge });
+    await vi.waitFor(() => expect(answersTo('huge-imdn')).toEqual([200]));
+    await vi.waitFor(() => expect(answersTo('huge-plain')).toEqual([200]));
+    expect(gotReceipt).not.toHaveBeenCalled();
+  });
+
   it('says a text was read when the application does, once, and only if asked', async () => {
     const { device, receipts } = makeRig();
     await device.register();
