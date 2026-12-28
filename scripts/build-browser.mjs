@@ -57,9 +57,11 @@ export const BUNDLES = Object.freeze({
  * publisher adds the capture and negotiation code; the receiving subscriber
  * adds subscription negotiation, layer choice, speaking detection and usage
  * reporting; the in-browser recorder adds the audio mixing, canvas video and
- * MediaRecorder capture; the limits rise for that surface.
+ * MediaRecorder capture; the bring-your-own-key meeting surface adds remote
+ * track playback, lobby and notice events, and pre-join preview adoption;
+ * the limits rise for that surface.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 610_000, gzipped: 152_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 625_000, gzipped: 156_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
