@@ -62,7 +62,6 @@ export interface ReceivedMeetingTrack {
 
 export interface MeetingSubscriber {
   setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult>;
-  setOutputDevice(deviceId: string): Promise<MeetingActionResult>;
   reset(): void;
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
   onPolicy(policy: MeetingPolicy): void;
@@ -574,12 +573,6 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     return this.applyDesiredLayers();
-  }
-
-  setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
-    return Promise.resolve(deviceId.trim() === ''
-      ? failed('A device id is required.')
-      : { status: 'unsupported', reason: 'No audio output element is attached to the meeting session.' });
   }
 
   reset(): void {

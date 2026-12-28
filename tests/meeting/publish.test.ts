@@ -567,6 +567,84 @@ describe('adopting pre-join preview tracks', () => {
     expect(microphone.track.stopCount).toBe(1);
   });
 
+  it('remembers the adopted preview device ids for later camera and microphone captures', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const microphone = audioStream('preview-chosen-mic');
+    const camera = videoStream('preview-chosen-camera');
+    previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone('mic-2');
+    await preview.startCamera('cam-2');
+
+    const h = harness({ audio: true, video: true });
+    await expect(h.publisher.adopt(preview)).resolves.toEqual({ status: 'ok' });
+
+    h.media.queueVideo(videoStream('camera-after-toggle').stream);
+    await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
+    await expect(h.publisher.startVideo()).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[0]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: false, video: cameraConstraints(policy(), 'cam-2') },
+    });
+
+    h.media.queueAudio(audioStream('mic-after-end').stream);
+    microphone.track.end();
+    await waitFor(() => h.publisher.getLocalAudioTrack() === undefined);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[1]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: microphoneConstraints('mic-2'), video: false },
+    });
+
+    h.media.queueAudio(audioStream('mic-override').stream);
+    await expect(h.publisher.selectMicrophone('mic-default')).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[2]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: microphoneConstraints('mic-default'), video: false },
+    });
+
+    h.media.queueVideo(videoStream('camera-override').stream);
+    await expect(h.publisher.selectCamera('cam-1')).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[3]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: false, video: cameraConstraints(policy(), 'cam-1') },
+    });
+  });
+
+  it('leaves device selection unset when an adopted preview was captured without a device id', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const microphone = audioStream('preview-default-mic');
+    const camera = videoStream('preview-default-camera');
+    previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone();
+    await preview.startCamera();
+
+    const h = harness({ audio: true, video: true });
+    await expect(h.publisher.adopt(preview)).resolves.toEqual({ status: 'ok' });
+
+    h.media.queueVideo(videoStream('camera-unset').stream);
+    await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
+    await expect(h.publisher.startVideo()).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[0]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: false, video: cameraConstraints(policy(), undefined) },
+    });
+
+    h.media.queueAudio(audioStream('mic-unset').stream);
+    microphone.track.end();
+    await waitFor(() => h.publisher.getLocalAudioTrack() === undefined);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    expect(h.media.calls[1]).toEqual({
+      method: 'getUserMedia',
+      constraints: { audio: microphoneConstraints(undefined), video: false },
+    });
+  });
+
   it('falls back to normal capture for ended or missing preview tracks', async () => {
     vi.stubGlobal('MediaStream', FakeMediaStream);
     const previewMedia = new FakeMediaDevices();

@@ -107,11 +107,13 @@ When the event socket closes while the session is `connected` or
 `reconnecting`, the session emits `error` with code `unavailable` and moves
 to `reconnecting`. Recovery:
 
-1. resets the receiving connection and its subscriptions;
+1. resets the receiving connection and its subscriptions (keeping the old
+   remote tracks listed for replacement);
 2. opens a fresh session through `POST /meet/v1/session` and connects a new
    event socket;
-3. applies the fresh snapshot and restores active publications on a new
-   publish connection without duplicating tracks;
+3. applies the fresh snapshot, announces the held remote tracks with
+   `trackUnsubscribed`, and restores active publications on a new publish
+   connection without duplicating tracks;
 4. re-applies forced local mute/camera/screen state.
 
 The first retry is immediate. Failed attempts retry with exponential backoff
@@ -164,13 +166,19 @@ preview.stop();
 - `startMicrophone(deviceId?)` and `startCamera(deviceId?)` capture with the
   publisher's own constraints (`devices.ts`), open no peer connection and send
   nothing. Results are `ok`, `denied`, `unsupported` or `failed` like the
-  session's controls.
+  session's controls. Microphone and camera capture have independent
+  cancellation state, so both may be started together (for example with
+  `Promise.all`) and both succeed; a newer call for the same source replaces
+  the older pending one.
 - `level` reports the microphone volume from 0 to 1 on the same Web Audio
   meter the call volume control uses, every 100 ms while the microphone is open.
 - `devices` fires with `MeetingDeviceInfo[]` after a browser `devicechange`.
 - `stopMicrophone()`, `stopCamera()` and `stop()` stop acquired tracks and
-  release the meter and listeners. Once a session adopts a track, `preview.stop()`
-  leaves that track running and the publisher owns it.
+  cancel a capture of that source that is still pending, and release the meter
+  and listeners. `stop()` detaches the `devicechange` listener; calling
+  `startMicrophone()` or `startCamera()` again afterwards re-attaches it, so a
+  preview may be reused after `stop()`. Once a session adopts a track,
+  `preview.stop()` leaves that track running and the publisher owns it.
 
 ### Microphone
 
@@ -268,11 +276,20 @@ on reset, leave, removal or destruction.
 (`audio` or `video`), `track`, `stream` (one stream per track, ready for
 `srcObject`) and optional `layer`. `trackSubscribed` fires once per received
 track and `trackUnsubscribed` once when it leaves (unsubscribe, track end,
-mode change, reconnect replacement, leave, removal or destruction). The list
-is empty after close and stays continuous while recovery replaces the
-subscriber. Remote audio is played by the session through hidden audio
-elements unless `playAudio: false`; attach remote video with
-`video.srcObject = track.stream`.
+mode change, reconnect replacement, leave, removal or destruction). Remote
+audio is played by the session through hidden audio elements unless
+`playAudio: false`; attach remote video with `video.srcObject = track.stream`.
+
+While the session is `reconnecting`, `remoteTracks` still lists the tracks
+received before the socket closed, but the reset receiving connection has
+already stopped their media tracks; playback elements are removed as each
+track is held for replacement. When recovery reaches `connected`, every held
+track gets `trackUnsubscribed` before the fresh snapshot's replacements get
+`trackSubscribed` (one event each, never twice; a replacement audio track gets
+a new playback element). Closing the session while reconnecting — `leave()`,
+`destroy()`, removal, or a terminal recovery answer — emits
+`trackUnsubscribed` once for every track still listed, and `remoteTracks` is
+empty after close.
 
 ## In-meeting controls and events
 
