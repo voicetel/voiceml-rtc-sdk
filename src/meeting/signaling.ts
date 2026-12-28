@@ -176,12 +176,30 @@ const SERVER_EVENT_TYPES = new Set([
   'recording', 'mode', 'muted', 'removed', 'ended', 'notice', 'lobby',
 ]);
 
+function validLobbyEntry(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.displayName === 'string' &&
+    (value.kind === 'guest' || value.kind === 'phone');
+}
+
+function validServerEventData(type: string, data: Record<string, unknown>): boolean {
+  if (type === 'notice') {
+    return typeof data.code === 'string' && typeof data.message === 'string';
+  }
+  if (type === 'lobby') {
+    return Array.isArray(data.waiting) && data.waiting.every(validLobbyEntry);
+  }
+  return true;
+}
+
 /** Validates one event frame; unknown types and malformed frames are ignored. */
 export function parseMeetingServerEvent(raw: unknown): MeetingServerEvent | null {
   if (!isRecord(raw) || typeof raw.type !== 'string' || !SERVER_EVENT_TYPES.has(raw.type)) {
     return null;
   }
   if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0 || !isRecord(raw.data)) {
+    return null;
+  }
+  if (!validServerEventData(raw.type, raw.data)) {
     return null;
   }
   return raw as unknown as MeetingServerEvent;
