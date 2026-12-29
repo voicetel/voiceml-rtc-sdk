@@ -519,8 +519,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   readonly blf: Blf;
 
   /**
-   * Voicemail waiting for this device's own address. This transport reports
-   * it unsupported; the presence feature tasks fill it in.
+   * Voicemail waiting for this device's own address: whether messages wait,
+   * and how many. A VoiceML extension. Nothing is subscribed until
+   * `device.voicemail.watch()` is called.
    */
   readonly voicemail: Voicemail;
 

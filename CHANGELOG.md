@@ -15,8 +15,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   them, and one without them reports the feature unsupported; a subscription
   manager caps the watches and asks for an ended one again with a back-off.
   The first notification of a dialog, also of one made again, carries
-  `initial: true`. The `device.voicemail` and `device.presence` surfaces arrive
-  with the following tasks.
+  `initial: true`. The `device.presence` surface arrives with a following
+  task.
 
 - **Busy lamp field: `device.blf`.** `watch(['1001', '1002'])` follows
   extensions in the device's own domain, `lines` holds each one as `idle`,
@@ -25,6 +25,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   said, and while its subscription is over; an ended subscription is asked for
   again by itself. The `maxSubscriptions` option, 50 by default, now caps the
   watches, and `updateOptions` changes it.
+
+- **Voicemail waiting: `device.voicemail`.** `watch()` follows the device's own
+  address, `state` says whether messages are waiting with the counts the
+  platform gives, new, old and urgent, and `change` is raised when that differs.
+  The state is kept while the subscription is made again. A device that takes
+  another identity forgets the state and watches its new address.
 
 ### Fixed
 
