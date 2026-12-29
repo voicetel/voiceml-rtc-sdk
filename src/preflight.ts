@@ -112,8 +112,10 @@ export interface PreflightTestOptions {
   /** How loudly the test logs: one of the SDK's levels. Defaults to the Device default, 'error'. */
   logLevel?: LogLevel;
   /**
-   * How long the test waits for its registration to take, in milliseconds.
-   * The test fails with a connection error when it passes. Default 10,000.
+   * How long the test waits for its registration and call placement to take,
+   * in milliseconds, not counting time spent waiting for the microphone
+   * permission prompt. The test fails with a connection error when it passes.
+   * Default 10,000.
    */
   signalingTimeoutMs?: number;
   /** What the Device the test drives is created with, besides the token and the options above. */
@@ -267,7 +269,10 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
   private currentState: PreflightTestStatus = PreflightTestStatus.Connecting;
   private call?: Call;
   private deviceError?: VoiceMLError;
-  private signalingTimer?: ReturnType<typeof setTimeout>;
+  private signalingTimer: ReturnType<typeof setTimeout> | undefined;
+  private signalingDeadline: number | undefined;
+  private signalingRemainingMs: number | undefined;
+  private microphonePrompts = 0;
   private echoTimer?: ReturnType<typeof setTimeout>;
   private tone: FakeMic | undefined;
   private wakeTone: AbortController | undefined;
@@ -324,6 +329,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     if (this.options.logLevel !== undefined) deviceOptions.logLevel = this.options.logLevel;
     if (this.options.codecPreferences) deviceOptions.codecPreferences = this.options.codecPreferences;
     if (this.options.iceServers) deviceOptions.sip = { ...deviceOptions.sip, iceServers: this.options.iceServers };
+    this.pauseSignalingDuringCapture(deviceOptions);
 
     const factory = this.options.deviceFactory ?? ((value: string, opts: DeviceOptions) => new DefaultDevice(value, opts));
     let made: Device;
@@ -347,12 +353,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     this.device.once('registered', () => void this.onRegistered());
     this.device.on('unregistered', () => this.onUnregistered());
 
-    this.signalingTimer = setTimeout(() => {
-      // The registration is given up on: its settling no longer gates the
-      // verdict, which a gated transport would hold back forever.
-      this.registerSettled = true;
-      detached(() => this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionError, 'WebSocket Connection Timeout')));
-    }, this.options.signalingTimeoutMs);
+    this.armSignalingTimer(this.options.signalingTimeoutMs);
 
     // What a listener throws from a verdict raised here is reported as
     // uncaught, rather than left in a promise nobody holds.
@@ -371,6 +372,81 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
         detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       },
     );
+  }
+
+  /**
+   * Wraps the device's capture so the signaling deadline is paused while the
+   * browser's microphone permission prompt is pending. The prompt can stay
+   * open indefinitely, and its wait is not time spent registering or placing
+   * the call.
+   */
+  private pauseSignalingDuringCapture(options: DeviceOptions): void {
+    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    const nativeCapture = devices && typeof devices.getUserMedia === 'function' ? devices.getUserMedia.bind(devices) : undefined;
+    const capture = options.getUserMedia ?? nativeCapture;
+    if (capture === undefined) {
+      return;
+    }
+    options.getUserMedia = constraints => {
+      this.pauseSignalingTimer();
+      try {
+        return Promise.resolve(capture(constraints)).finally(() => this.resumeSignalingTimer());
+      } catch (error) {
+        this.resumeSignalingTimer();
+        return Promise.reject(error);
+      }
+    };
+  }
+
+  private armSignalingTimer(delay: number): void {
+    this.signalingDeadline = Date.now() + delay;
+    this.signalingTimer = setTimeout(() => {
+      this.signalingTimer = undefined;
+      this.signalingDeadline = undefined;
+      // The registration is given up on: its settling no longer gates the
+      // verdict, which a gated transport would hold back forever.
+      this.registerSettled = true;
+      detached(() => this.onDeviceError(voiceMLError(ErrorCode.SignalingConnectionError, 'WebSocket Connection Timeout')));
+    }, delay);
+  }
+
+  private clearSignalingTimer(): void {
+    if (this.signalingTimer !== undefined) {
+      clearTimeout(this.signalingTimer);
+      this.signalingTimer = undefined;
+    }
+    this.signalingDeadline = undefined;
+    this.signalingRemainingMs = undefined;
+  }
+
+  private pauseSignalingTimer(): void {
+    this.microphonePrompts += 1;
+    if (this.microphonePrompts > 1 || this.signalingDeadline === undefined) {
+      return;
+    }
+    if (this.signalingTimer !== undefined) {
+      clearTimeout(this.signalingTimer);
+      this.signalingTimer = undefined;
+    }
+    this.signalingRemainingMs = Math.max(0, this.signalingDeadline - Date.now());
+    this.signalingDeadline = undefined;
+  }
+
+  private resumeSignalingTimer(): void {
+    if (this.microphonePrompts === 0) {
+      return;
+    }
+    this.microphonePrompts -= 1;
+    if (this.microphonePrompts > 0) {
+      return;
+    }
+    const remaining = this.signalingRemainingMs;
+    this.signalingRemainingMs = undefined;
+    if (remaining === undefined || this.deviceError !== undefined ||
+      this.currentState === PreflightTestStatus.Completed || this.currentState === PreflightTestStatus.Failed) {
+      return;
+    }
+    this.armSignalingTimer(remaining);
   }
 
   /**
@@ -460,7 +536,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
       detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       return;
     }
-    clearTimeout(this.signalingTimer);
+    this.clearSignalingTimer();
     if (this.call === undefined || this.deviceError !== undefined) {
       return;
     }
@@ -684,7 +760,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     if (this.currentState === PreflightTestStatus.Failed || this.currentState === PreflightTestStatus.Completed) {
       return;
     }
-    clearTimeout(this.signalingTimer);
+    this.clearSignalingTimer();
     clearTimeout(this.echoTimer);
     this.ended = Date.now();
     this.currentState = PreflightTestStatus.Failed;
@@ -695,7 +771,7 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     if (this.currentState === PreflightTestStatus.Failed || this.currentState === PreflightTestStatus.Completed) {
       return;
     }
-    clearTimeout(this.signalingTimer);
+    this.clearSignalingTimer();
     clearTimeout(this.echoTimer);
     this.ended = Date.now();
     this.currentState = PreflightTestStatus.Completed;
