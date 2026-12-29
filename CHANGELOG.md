@@ -27,6 +27,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Meeting signaling requests, event-socket opening and `leave()` are bounded.** Every `/meet/v1` request now has a 10-second deadline through an `AbortSignal` and fails as `unavailable` when it does not settle, so recovery's exponential backoff takes over instead of waiting forever. Opening the event WebSocket has a 10-second deadline, `leave()` stops waiting after 2 seconds and closes locally, a receiver reset releases the old subscription chain immediately, and destroying a session aborts its pending requests and clears their timers. A missing `pong` is documented as relying on the browser's close event until the specification requires one.
 
+- **Failed meeting subscriptions now retry and report instead of leaving a participant unheard.** Reconciles retry retryable failures with exponential backoff from 500 ms to 10 seconds, emit one session `error` with the service's code after two consecutive failures, and reset on success, `reset()`, terminal state or `destroy()`. A failed answer unsubscribes its staged media identifiers before retrying, a failed unsubscribe is resent, and a subscribe response missing one media identifier keeps the valid tracks and retries only the missing one.
+
 - **A received delivery receipt can no longer stall the page.** `parseReceipt`
   parsed its `message-id` with ambiguous nested whitespace quantifiers that
   backtracked cubically on an unterminated element; it now captures the value

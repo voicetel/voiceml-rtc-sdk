@@ -465,6 +465,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         getLocalAudioTrack: () => this.publisher?.getLocalAudioTrack(),
         onTrackReceived: (received) => this.trackReceived(received),
         onTrackRemoved: (received) => this.trackRemoved(received),
+        onError: (error) => this.emitError(error),
       });
       this.subscriber.onSnapshot(this.model.view());
       this.recovery = createRecovery({
