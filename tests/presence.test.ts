@@ -175,9 +175,6 @@ describe('a publication on the platform', () => {
     await leaving;
     expect(removals(registrar).length).toBe(1);
     expect(presence.published).toBeNull();
-    // The edge takes a removal only from a registered device.
-    const last = registrar.received.filter((message) => headerOf(message, 'expires') === '0' || message.raw.includes('expires=0'));
-    expect(last.map(({ method }) => method).filter((method, index, all) => method !== all[index - 1])).toEqual(['PUBLISH', 'REGISTER']);
 
     void presence.publish({ status: 'available' });
     await tick(10);
@@ -201,15 +198,19 @@ describe('a publication on the platform', () => {
     expect(device.state).toBe('unregistered');
   });
 
-  it('does not keep a device that is destroyed meanwhile', async () => {
+  it('is removed before the device unregisters, as the edge asks, unless the device is destroyed meanwhile', async () => {
     const { registrar, device, presence } = live();
     void device.register();
     await tick(10);
     void presence.publish({ status: 'available' });
     await tick(10);
     registrar.script.publishSilent = true;
+    const registers = registrar.received.filter(({ method }) => method === 'REGISTER').length;
     const leaving = device.unregister();
     await tick(10);
+    // The removal is out and not answered yet.
+    expect(removals(registrar).length).toBe(1);
+    expect(registrar.received.filter(({ method }) => method === 'REGISTER')).toHaveLength(registers);
     device.destroy();
     await tick(20_000);
     await expect(leaving).resolves.toBeUndefined();
