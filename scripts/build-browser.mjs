@@ -94,8 +94,11 @@ export const BUNDLES = Object.freeze({
  *
  * Presence adds the document it reads and writes, with the activities it
  * knows, and the publication it keeps; both limits rise for those.
+ *
+ * Making those changes one at a time, and giving up a watch that cannot be
+ * made again, adds about 700 bytes minified; that limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 664_000, gzipped: 169_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 666_000, gzipped: 169_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

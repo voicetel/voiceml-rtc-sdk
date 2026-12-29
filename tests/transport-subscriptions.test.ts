@@ -537,11 +537,12 @@ describe('a watch that ended', () => {
     const seam = transport.subscriptions;
     transport.subscriptions = undefined as unknown as FakeSubscriptions;
     seam.state(address('1001'), 'dialog', 'terminated', { reason: 'deactivated' });
-    await tick(2_000);
-    expect(over.at('1001', 'dialog')?.state).toBe('terminated');
+    // It has not been active since: the wait goes on doubling.
+    await tick(8_000);
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'terminated', attempts: 4 });
     expect(vi.getTimerCount()).toBe(1);
     transport.subscriptions = seam;
-    await tick(4_000);
+    await tick(16_000);
     expect(seam.made).toHaveLength(3);
 
     // Active again after it ended: the retry that was due is called off.
@@ -550,6 +551,48 @@ describe('a watch that ended', () => {
     expect(over.at('1001', 'dialog')?.state).toBe('active');
     await tick(600_000);
     expect(seam.made).toHaveLength(3);
+  });
+
+  it('doubles its wait while the transport cannot take it, up to five minutes', async () => {
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    await over.watch(['1001'], watchOptions(surface()));
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'deactivated' });
+    const asked: number[] = [];
+    transport.subscriptions.subscribe = () => {
+      asked.push(Date.now());
+      throw new InvalidStateError('No connection.');
+    };
+    const started = Date.now();
+    await tick(1_800_000);
+    const waits = asked.map((at, index) => at - (asked[index - 1] ?? started));
+    expect(waits.slice(0, 10)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, RETRY_MAX_MS, RETRY_MAX_MS]);
+    expect(over.at('1001', 'dialog')?.attempts).toBe(asked.length + 1);
+  });
+
+  it('is refused for good when the device has moved to another domain, and gives way to a new watch of the target', async () => {
+    const transport = new PresenceTransport();
+    let own = OWN;
+    const over = new SubscriptionManager(transport, { ownAddress: () => own });
+    const seen = surface();
+    await over.watch(['1001', '1002'], watchOptions(seen));
+    own = 'sip:bob@other.vml.voice.tel';
+    for (const target of ['1001', '1002']) {
+      transport.subscriptions.state(address(target), 'dialog', 'terminated', { reason: 'identity' });
+    }
+    transport.subscriptions.subscribeError = new InvalidArgumentError('Another domain.');
+    await tick(2_000);
+    expect(over.all('dialog')[0]).toMatchObject({ target: '1001', state: 'refused', detail: { reason: 'target' } });
+    expect(seen.onState).toHaveBeenLastCalledWith('refused', { reason: 'target' }, address('1002'));
+    expect(vi.getTimerCount()).toBe(0);
+
+    transport.subscriptions.subscribeError = undefined;
+    await expect(over.watch(['1001'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    // The other target is left as it is.
+    expect(over.all('dialog').map((watch) => [watch.address, watch.state])).toEqual([
+      [address('1002'), 'refused'], ['sip:1001@other.vml.voice.tel', 'pending'],
+    ]);
+    over.release();
   });
 
   it('is asked for again no more once the device is destroyed', async () => {
@@ -669,6 +712,50 @@ describe('publishing', () => {
 
     await expect(over.publish('application/pidf+xml', '<presence>open</presence>', 300)).resolves.toEqual({ status: 'ok' });
     expect(transport.subscriptions.publications[1].request).toEqual({ event: 'presence', contentType: 'application/pidf+xml', body: '<presence>open</presence>', expires: 300 });
+  });
+
+  it('is one, whatever is asked for before the platform answered', async () => {
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    const answers: Array<() => void> = [];
+    const seam = transport.subscriptions;
+    const publish = seam.publish.bind(seam);
+    seam.publish = async (request) => {
+      await new Promise<void>((resolve) => {
+        answers.push(resolve);
+      });
+      return publish(request);
+    };
+    const type = 'application/pidf+xml';
+    const first = over.publish(type, '<one/>');
+    const second = over.publish(type, '<two/>');
+    await tick();
+    expect(answers).toHaveLength(1);
+    answers[0]();
+    await expect(Promise.all([first, second])).resolves.toEqual([{ status: 'ok' }, { status: 'ok' }]);
+    expect(seam.publications.map(({ updates }) => updates)).toEqual([['<two/>']]);
+    expect(over.published).toBe('<two/>');
+    await over.unpublish();
+
+    // Removed while it is being made.
+    const third = over.publish(type, '<three/>');
+    const removed = over.unpublish();
+    await tick();
+    answers[1]();
+    await expect(Promise.all([third, removed])).resolves.toEqual([{ status: 'ok' }, { status: 'ok' }]);
+    expect(seam.publications.map(({ closed }) => closed)).toEqual([1, 1]);
+    expect(over.published).toBeUndefined();
+
+    // Destroyed while it is being made, with another change waiting.
+    const fourth = over.publish(type, '<four/>');
+    const fifth = over.publish(type, '<five/>');
+    await tick();
+    over.release();
+    answers[2]();
+    await expect(fourth).resolves.toMatchObject({ status: 'failed', reason: expect.stringContaining('destroyed') });
+    await expect(fifth).resolves.toMatchObject({ status: 'failed' });
+    expect(seam.publications.map(({ closed }) => closed)).toEqual([1, 1, 1]);
+    expect(over.published).toBeUndefined();
   });
 
   it('needs a content type and a document', async () => {

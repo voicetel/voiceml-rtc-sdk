@@ -110,7 +110,7 @@ A notification that cannot be read, or is over 64 KB, changes nothing and is log
 
 - When the signalling connection is replaced, the device registers again, and then its subscriptions and its publication are made again. Lamps and entries keep their last state meanwhile, so for as long as the connection is down they can be out of date.
 - `updateToken()` for the same user makes them again with the new token. No event is raised unless a state differs.
-- With a token for another user, subscriptions are made again as that user.
+- With a token for another user, subscriptions are made again as that user. When that user is in another domain, lamps and entries of the old domain become `refused`: call `watch()` for those you want in the new one.
 - A page in the back/forward cache holds no subscriptions; they are made again when it is shown.
 
 ## Custom transports
