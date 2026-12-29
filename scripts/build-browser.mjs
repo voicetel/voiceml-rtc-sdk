@@ -68,8 +68,13 @@ export const BUNDLES = Object.freeze({
  * forced removal or a newer device choice superseded the start meanwhile, so
  * a permission prompt no longer holds the queue; the minified limit rises for
  * that.
+ *
+ * The close of a session can land while a publish or an unpublish negotiation
+ * waits for ICE gathering, so that wait can be ended at once and every awaited
+ * step of a negotiation is followed by a check that the session is still open
+ * on the connection it started on; both limits rise for those checks.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 628_000, gzipped: 157_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 629_000, gzipped: 158_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

@@ -11,13 +11,16 @@ import { createMeetingPreview } from '../../src/meeting/preview.js';
 import { createPublisher } from '../../src/meeting/publish.js';
 import type { MeetingPublishContext, MeetingPublisher } from '../../src/meeting/publish.js';
 import type {
+  MeetingActionResult,
   MeetingIceServer,
   MeetingParticipantsView,
   MeetingPolicy,
   MeetingPublishRequest,
+  MeetingPublishResponse,
   MeetingState,
   MeetingStateRequest,
   MeetingUnpublishRequest,
+  MeetingUnpublishResponse,
 } from '../../src/meeting/types.js';
 import {
   FakeMediaDevices,
@@ -67,9 +70,17 @@ interface Harness {
   setState(state: MeetingState): void;
 }
 
-function harness(options: { audio?: boolean; video?: boolean; policy?: MeetingPolicy; withRtc?: boolean; withMedia?: boolean } = {}): Harness {
+function harness(options: {
+  audio?: boolean;
+  video?: boolean;
+  policy?: MeetingPolicy;
+  withRtc?: boolean;
+  withMedia?: boolean;
+  /** The connection class to construct in place of the default fake. */
+  connection?: new (configuration?: RTCConfiguration) => FakeRTCPeerConnection;
+} = {}): Harness {
   const media = new FakeMediaDevices();
-  vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : FakeRTCPeerConnection);
+  vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : options.connection ?? FakeRTCPeerConnection);
   vi.stubGlobal('navigator', options.withMedia === false ? undefined : { mediaDevices: media });
   const publishRequests: MeetingPublishRequest[] = [];
   const unpublishRequests: MeetingUnpublishRequest[] = [];
@@ -166,7 +177,92 @@ async function settles<T>(promise: Promise<T>, timeoutMs = 300): Promise<
   }
 }
 
+/**
+ * A connection whose ICE gathering waits for the test after every local
+ * description, as it does behind a slow relay: the gathering event or the
+ * publisher's limit ends the wait.
+ */
+class SlowGatheringConnection extends FakeRTCPeerConnection {
+  private readonly gatheringListeners = new Set<() => void>();
+
+  override async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    await super.setLocalDescription(description);
+    this.iceGatheringState = 'gathering';
+  }
+
+  override addEventListener(type?: string, listener?: () => void): void {
+    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.add(listener);
+  }
+
+  override removeEventListener(type?: string, listener?: () => void): void {
+    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.delete(listener);
+  }
+
+  get gatheringListenerCount(): number {
+    return this.gatheringListeners.size;
+  }
+
+  /** The browser's event once every candidate is in. */
+  completeGathering(): void {
+    this.iceGatheringState = 'complete';
+    for (const listener of [...this.gatheringListeners]) listener();
+  }
+}
+
+/** The limit the publisher puts on one ICE gathering wait, in milliseconds. */
+const GATHER_LIMIT_MS = 5000;
+
+/** Runs the pending promise steps until the condition holds, without advancing the fake clock. */
+async function settleUntil(condition: () => boolean): Promise<void> {
+  for (let ticks = 0; !condition() && ticks < 500; ticks++) {
+    await Promise.resolve();
+  }
+  expect(condition(), 'the publisher did not reach the expected step').toBe(true);
+}
+
+/** Lets every pending promise step run, without advancing the fake clock. */
+async function drain(): Promise<void> {
+  for (let ticks = 0; ticks < 200; ticks++) {
+    await Promise.resolve();
+  }
+}
+
+/** A start or a stop parked in the ICE gathering wait of its negotiation. */
+interface Parked {
+  pc: SlowGatheringConnection;
+  result: Promise<MeetingActionResult>;
+}
+
+/** Runs the action until its negotiation waits for ICE gathering, which then only the test can end. */
+async function parkInGathering(action: () => Promise<MeetingActionResult>): Promise<Parked> {
+  const result = action();
+  await settleUntil(() => vi.getTimerCount() === 1);
+  const pc = FakeRTCPeerConnection.instances.at(-1) as SlowGatheringConnection;
+  expect(pc.iceGatheringState).toBe('gathering');
+  return { pc, result };
+}
+
+/** Lets a gathering wait that survived a close run to its limit, so the test sees what follows it. */
+async function passGatheringLimit(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS);
+}
+
+const CLOSED: MeetingActionResult = { status: 'failed', reason: 'The meeting session is closed.' };
+
+/** What closes a session, from the publisher's point of view. */
+type Close = 'destroy()' | 'leave()';
+
+const CLOSERS: Record<Close, (h: Harness) => void> = {
+  'destroy()': (h) => h.publisher.destroy(),
+  // MeetingSession.leave() ends the publisher the way its finish() does: onTerminal('left'), then the closed state.
+  'leave()': (h) => {
+    h.publisher.onTerminal('left');
+    h.setState('closed');
+  },
+};
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   FakeRTCPeerConnection.reset();
 });
@@ -1313,5 +1409,271 @@ describe('a capture that waits on the user', () => {
     expect(h.patches.slice(mutedAt)).toEqual([{ cameraOff: false }]);
     expect(h.publisher.getLocalAudioTrack()).toBe(microphone.track);
     preview.stop();
+  });
+});
+
+// A negotiation waits for ICE gathering behind a slow relay; a close does not
+// wait for it. The fake clock shows whether its five-second timer survives.
+
+describe.each(['destroy()', 'leave()'] as const)('a publish negotiation in flight when %s closes the session', (close) => {
+  it('leaves no ICE gathering timer behind', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('parked-camera').stream);
+    const { result } = await parkInGathering(() => h.publisher.startVideo());
+
+    CLOSERS[close](h);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await result).toEqual(CLOSED);
+  });
+
+  it('sends no publish afterwards', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('parked-camera').stream);
+    const { result } = await parkInGathering(() => h.publisher.startVideo());
+
+    CLOSERS[close](h);
+    await passGatheringLimit();
+    await result;
+    expect(h.publishRequests).toEqual([]);
+    expect(h.stateRequests).toEqual([]);
+  });
+
+  it('applies nothing to the closed connection', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('parked-camera').stream);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+    const offer = pc.localDescription;
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription');
+
+    CLOSERS[close](h);
+    expect(pc.closeCalls).toBe(1);
+    await passGatheringLimit();
+    await result;
+    expect(setRemote).not.toHaveBeenCalled();
+    expect(pc.remoteDescription).toBeNull();
+    expect(pc.localDescription).toBe(offer);
+    expect(pc.gatheringListenerCount).toBe(0);
+  });
+
+  it('stops the track, reports the closed failure and emits no local patch after the close', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    const camera = videoStream('parked-camera');
+    h.media.queueVideo(camera.stream);
+    const { result } = await parkInGathering(() => h.publisher.startVideo());
+
+    CLOSERS[close](h);
+    expect(camera.track.stopCount).toBe(1);
+    expect(camera.track.readyState).toBe('ended');
+    await passGatheringLimit();
+    await result;
+    expect(h.patches).toEqual([]);
+    expect(h.stateRequests).toEqual([]);
+    expect(await result).toEqual(CLOSED);
+  });
+});
+
+describe('a publish negotiation still awaiting a step when destroy() closes the session', () => {
+  it('applies nothing when the close lands while the offer is created', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    const camera = videoStream('offer-pending');
+    h.media.queueVideo(camera.stream);
+    const offer = deferred<RTCSessionDescriptionInit>();
+    vi.spyOn(SlowGatheringConnection.prototype, 'createOffer').mockImplementationOnce(() => offer.promise);
+    const starting = h.publisher.startVideo();
+    await settleUntil(() => FakeRTCPeerConnection.instances.length === 1);
+    const pc = FakeRTCPeerConnection.instances[0] as SlowGatheringConnection;
+
+    h.publisher.destroy();
+    offer.resolve({ type: 'offer', sdp: 'offer:late' });
+    await drain();
+    expect(pc.localDescription).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.publishRequests).toEqual([]);
+    expect(h.patches).toEqual([]);
+    expect(await starting).toEqual(CLOSED);
+  });
+
+  it('starts no gathering wait when the close lands while the local description is set', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('description-pending').stream);
+    const described = deferred<void>();
+    // Gathering starts with the local description, which the test holds back.
+    vi.spyOn(SlowGatheringConnection.prototype, 'setLocalDescription').mockImplementationOnce(async function (this: SlowGatheringConnection, description) {
+      this.iceGatheringState = 'gathering';
+      await described.promise;
+      await FakeRTCPeerConnection.prototype.setLocalDescription.call(this, description);
+    });
+    const starting = h.publisher.startVideo();
+    await settleUntil(() => FakeRTCPeerConnection.instances[0]?.offers.length === 1);
+    const pc = FakeRTCPeerConnection.instances[0] as SlowGatheringConnection;
+
+    h.publisher.destroy();
+    described.resolve();
+    await drain();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pc.gatheringListenerCount).toBe(0);
+    expect(h.publishRequests).toEqual([]);
+    expect(h.patches).toEqual([]);
+    expect(await starting).toEqual(CLOSED);
+  });
+
+  it('applies no answer and emits no patch when the publish answer arrives after the close', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('answer-late').stream);
+    const answer = deferred<MeetingPublishResponse>();
+    h.signaling.publish.mockImplementationOnce(() => answer.promise);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+    pc.completeGathering();
+    await settleUntil(() => h.signaling.publish.mock.calls.length === 1);
+    expect(h.signaling.publish.mock.calls[0]?.[0]).toEqual({
+      sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'camera' }],
+    });
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription');
+
+    h.publisher.destroy();
+    answer.resolve({ sdp: 'answer:late', tracks: [{ mid: 'mid-1', trackId: 'trk-late' }] });
+    expect(await result).toEqual(CLOSED);
+    expect(setRemote).not.toHaveBeenCalled();
+    expect(pc.remoteDescription).toBeNull();
+    expect(h.patches).toEqual([]);
+    expect(h.stateRequests).toEqual([]);
+  });
+
+  it('reports the closed failure when the close lands while the answer is applied', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('answer-applied').stream);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+    const applied = deferred<void>();
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription').mockImplementationOnce(() => applied.promise);
+    pc.completeGathering();
+    await settleUntil(() => setRemote.mock.calls.length === 1);
+
+    h.publisher.destroy();
+    applied.resolve();
+    expect(await result).toEqual(CLOSED);
+    expect(h.patches).toEqual([]);
+    expect(h.stateRequests).toEqual([]);
+  });
+});
+
+describe('an unpublish negotiation in flight when destroy() closes the session', () => {
+  /** Publishes the camera through a completed gathering wait, so a later stop has something to unpublish. */
+  async function publishedCamera(h: Harness, track: FakeMediaTrack): Promise<void> {
+    h.media.queueVideo(new FakeMediaStream([track]));
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+    pc.completeGathering();
+    expect(await result).toEqual({ status: 'ok' });
+  }
+
+  it('leaves no ICE gathering timer behind', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    await publishedCamera(h, videoStream('unpublish-parked').track);
+    const { result } = await parkInGathering(() => h.publisher.stopVideo());
+
+    h.publisher.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await result).toEqual(CLOSED);
+  });
+
+  it('applies no answer when the unpublish answer arrives after the close', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    await publishedCamera(h, videoStream('unpublish-answered').track);
+    const answer = deferred<MeetingUnpublishResponse>();
+    h.signaling.unpublish.mockImplementationOnce(() => answer.promise);
+    const { pc, result } = await parkInGathering(() => h.publisher.stopVideo());
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription');
+    pc.completeGathering();
+    await settleUntil(() => h.signaling.unpublish.mock.calls.length === 1);
+
+    h.publisher.destroy();
+    answer.resolve({ sdp: 'unpublish-answer-late' });
+    expect(await result).toEqual(CLOSED);
+    expect(setRemote).not.toHaveBeenCalled();
+    expect(h.patches).toEqual([{ cameraOff: false }, { cameraOff: true }]);
+  });
+
+  it('reports the closed failure when the close lands while the unpublish answer is applied', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    await publishedCamera(h, videoStream('unpublish-applying').track);
+    const { pc, result } = await parkInGathering(() => h.publisher.stopVideo());
+    const applied = deferred<void>();
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription').mockImplementationOnce(() => applied.promise);
+    pc.completeGathering();
+    await settleUntil(() => setRemote.mock.calls.length === 1);
+
+    h.publisher.destroy();
+    applied.resolve();
+    expect(await result).toEqual(CLOSED);
+    expect(h.patches).toEqual([{ cameraOff: false }, { cameraOff: true }]);
+  });
+
+  it('sends no unpublish afterwards and reports the closed failure', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    const camera = videoStream('unpublish-parked');
+    await publishedCamera(h, camera.track);
+    const { pc, result } = await parkInGathering(() => h.publisher.stopVideo());
+    const setRemote = vi.spyOn(pc, 'setRemoteDescription');
+    // The removal itself is reported before its negotiation.
+    expect(camera.track.stopCount).toBe(1);
+    const patches = [...h.patches];
+
+    h.publisher.destroy();
+    await passGatheringLimit();
+    await result;
+    expect(h.unpublishRequests).toEqual([]);
+    expect(setRemote).not.toHaveBeenCalled();
+    expect(pc.remoteDescription).toEqual({ type: 'answer', sdp: 'answer:offer:mid-1' });
+    expect(h.patches).toEqual(patches);
+    expect(await result).toEqual(CLOSED);
+  });
+});
+
+describe('ICE gathering before a publish', () => {
+  it('publishes once the gathering event reports completion, and keeps no timer or listener', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('slow-camera').stream);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+
+    await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS - 1);
+    expect(h.publishRequests).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+    pc.completeGathering();
+    expect(await result).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toEqual([{ sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'camera' }] }]);
+    expect(pc.remoteDescription).toEqual({ type: 'answer', sdp: 'answer:offer:mid-1' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pc.gatheringListenerCount).toBe(0);
+    expect(h.patches).toEqual([{ cameraOff: false }]);
+  });
+
+  it('publishes at the five-second limit when gathering never reports completion', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('slower-camera').stream);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+
+    await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS - 1);
+    expect(h.publishRequests).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toEqual([{ sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'camera' }] }]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pc.gatheringListenerCount).toBe(0);
+    // A late event reaches no listener and publishes nothing more.
+    pc.completeGathering();
+    expect(h.publishRequests).toHaveLength(1);
   });
 });
