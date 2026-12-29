@@ -32,7 +32,13 @@ import { BridgeClaimQueue, captureBridgeClaim } from '../push/bridge-claims.js';
 import { PushWakeController, parsePushNotification } from '../push/wake-controller.js';
 import type { PushAdapter, PushNotification, PushRegistration } from '../push/types.js';
 import type { AcceptOptions } from '../types.js';
-import type { Transport, TransportCapabilities, TransportEvents, TransportTexting, TransportUpdateOptions } from '../transport.js';
+import type {
+  Transport,
+  TransportCapabilities,
+  TransportEvents,
+  TransportTexting,
+  TransportUpdateOptions,
+} from '../transport.js';
 import { VERSION } from '../version.js';
 import {
   installTokenAuthentication,
@@ -55,6 +61,7 @@ import type { ConnectTokenEnvelope } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
 import { RuntimeSessionDescriptionHandler } from './runtime-session-description-handler.js';
+import { SipSubscriptions } from './subscriptions.js';
 
 type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' } });
 let cachedSipModule: Promise<SipModule> | undefined;
@@ -530,13 +537,15 @@ async function releaseRegistration(registerer: Registerer): Promise<void> {
 }
 
 export class SipTransport extends Emitter<TransportEvents> implements Transport {
-  /** The platform's SIP signalling supports camera video, hold re-INVITEs, concurrent dialogs and take-over handoff. */
+  /** The platform's SIP signalling supports camera video, hold re-INVITEs, concurrent dialogs, take-over handoff, event subscriptions and publishing. */
   readonly capabilities: TransportCapabilities = Object.freeze({
     video: true,
     hold: true,
     multiCall: true,
     mediaHandoff: true,
     deviceHandoff: true,
+    subscriptions: true,
+    publish: true,
   });
 
   private readonly server: string;
@@ -649,6 +658,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private registeredDomain: string | undefined;
   /** Text messages outside a call. */
   readonly texting: TransportTexting = this.createTexting();
+  /** Event subscriptions and the publication, each on the connection and with the token in force. */
+  readonly subscriptions: SipSubscriptions;
   private registeredAt = 0;
   /** The lifetime the registrar granted the latest registration, when its answer said one. */
   private grantedExpires: number | undefined;
@@ -727,6 +738,14 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       options.endpointEventsUrl,
       { appName: options.appName, appVersion: options.appVersion, dscp: () => this.dscp },
     );
+    this.subscriptions = new SipSubscriptions({
+      agent: () => (this.sip && this.userAgent ? { sip: this.sip, ua: this.userAgent } : undefined),
+      connect: () => this.connectPatiently(),
+      ownAddress: () => this.textAddress(),
+      log: () => this.log.named('Subscriptions'),
+      suspended: () => this.suspended,
+      destroyed: () => this.destroyed,
+    });
     if (options.push) {
       this.ensurePushController(options.push);
     }
@@ -985,6 +1004,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     if (next.identity === current.identity && next.domain === current.domain) {
       const resume = this.registrationPolicy.paused;
       this.adoptToken(token, next);
+      // Each subscription dialog is made again, so the platform challenges it with this token.
+      this.subscriptions.tokenChanged();
       this.registerAgain(this.userAgent, resume);
     } else if (this.hasTiedCall() || this.registerPromise) {
       this.waitingToken = token;
@@ -1061,6 +1082,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.log.debug('Another identity: giving the old registration up');
     const { registerer, contact } = this;
     this.retired.set(ua, old);
+    // The subscriptions were made as the old address: each ends, and the
+    // new identity's are asked for by whoever watches.
+    this.subscriptions.agentRetired(ua);
     this.userAgent = undefined;
     this.registerer = undefined;
     this.contact = undefined;
@@ -1689,6 +1713,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
     this.log.debug('The page may be cached: closing the connection');
     this.suspended = true;
+    // Nothing can be unsubscribed on a socket that is closing: the dialogs
+    // are dropped here and made again when the page is shown.
+    this.subscriptions.socketLost();
     // A held lock can keep a page out of the cache. The address is taken
     // again when the page is shown: it is in the tab's storage still.
     this.releaseContact();
@@ -1735,6 +1762,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     }
     this.calls.clear();
     this.unsent = [];
+    this.subscriptions.closing();
     this.endRetirements();
     this.waitingToken = undefined;
     this.wantRegistered = false;
@@ -1761,6 +1789,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       if (reg) {
         abandonRegistration(reg);
       }
+      // The page is going away: nothing more is sent on its socket.
+      this.subscriptions.forget(ua);
       void ua.stop().catch(() => undefined);
     } else if (ua) {
       void this.shutDown(ua, reg, contact);
@@ -1776,25 +1806,40 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // challenge answered, so the socket cannot close behind the request.
   // destroy() does not wait for this: the transport is over for its caller.
   private async shutDown(ua: UserAgent, reg: Registerer | undefined, contact: PushContact | undefined): Promise<void> {
+    const replaced = this.replacedBindings(contact);
+    if (ua.isConnected() && (reg || replaced.length > 0 || this.subscriptions.pendingRelease(ua))) {
+      await this.withinDeadline([
+        reg && releaseRegistration(reg).catch(() => undefined),
+        contact && this.removeBindings(ua, contact, replaced),
+        this.subscriptions.release(ua),
+      ]);
+    }
+
+    this.subscriptions.forget(ua);
+    // One that could not be given up has its refresh timer running still.
+    void reg?.dispose().catch(() => undefined);
+    await ua.stop().catch(() => undefined);
+  }
+
+  /** Puts the contact up for the removal, and names the bindings it replaces. */
+  private replacedBindings(contact: PushContact | undefined): string[] {
     contact?.offer();
-    const replaced = contact?.unbind() ?? [];
-    if (ua.isConnected() && (reg || replaced.length > 0)) {
-      let deadline: ReturnType<typeof setTimeout> | undefined;
+    return contact?.unbind() ?? [];
+  }
+
+  /** Waits for each of the given, or for the deadline when one keeps silent. */
+  private async withinDeadline(waits: Array<Promise<unknown> | false | undefined>): Promise<void> {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
       await Promise.race([
-        Promise.all([
-          reg && releaseRegistration(reg).catch(() => undefined),
-          contact && this.removeBindings(ua, contact, replaced),
-        ]),
+        Promise.all(waits),
         new Promise<void>((resolve) => {
           deadline = setTimeout(resolve, UNREGISTER_DEADLINE_MS);
         }),
       ]);
+    } finally {
       clearTimeout(deadline);
     }
-
-    // One that could not be given up has its refresh timer running still.
-    void reg?.dispose().catch(() => undefined);
-    await ua.stop().catch(() => undefined);
   }
 
   /**
@@ -2052,6 +2097,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     for (const call of [...this.calls]) {
       call.signallingReopened();
     }
+    // The dialogs made on the old socket died with it.
+    this.subscriptions.socketRestored();
   }
 
   /**
@@ -2675,6 +2722,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private endCachedConnection(): void {
     this.socketFault = undefined;
     this.liveness.stop();
+    this.subscriptions.socketLost();
     this.giveUpRegister(voiceMLError(ErrorCode.SignalingConnectionClosed, 'The cached page closed its connection.'));
     this.registered = false;
     this.restoring = false;
@@ -2698,6 +2746,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.liveness.stop();
     this.lostAt ??= Date.now();
     this.log.warn(`Disconnected${error ? `: ${error.message}` : ''}`);
+    this.subscriptions.socketLost();
     const abandoned = this.registerPromise;
     this.giveUpRegister(error);
     // register() fails with the same error, for its caller to report.
@@ -2759,6 +2808,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private callsNeedSocket(): boolean {
     const now = Date.now();
     if (this.calls.size > 0 || this.unsent.some(({ until }) => until > now)) {
+      return true;
+    }
+    // A subscription is kept by the NOTIFYs the platform sends on it.
+    if (this.subscriptions.live) {
       return true;
     }
     for (const entries of this.retiringTerminations.values()) {

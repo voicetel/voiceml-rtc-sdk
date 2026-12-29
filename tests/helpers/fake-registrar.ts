@@ -425,7 +425,112 @@ export interface RegistrarScript {
   route?: { edge?: string; home?: string } | undefined;
   /** The answer to a text, a MESSAGE outside a call (default 202); undefined leaves it unanswered. */
   textStatus?: number | undefined;
+  /** Require a digest auth challenge on SUBSCRIBE and PUBLISH (default true). */
+  challengeEvents: boolean;
+  /** The status of the challenge on SUBSCRIBE and PUBLISH (default 401, as on a text). */
+  eventChallenge?: 401 | 407 | undefined;
+  /** If set, refuse an authenticated initial SUBSCRIBE with this status/reason, and Retry-After when given. */
+  subscribeReject?: { status: number; reason: string; retryAfter?: number } | undefined;
+  /** If set, refuse the next authenticated initial SUBSCRIBE once as too brief (423) with this Min-Expires. */
+  subscribeTooBrief?: string | undefined;
+  /** If set, refuse every authenticated initial SUBSCRIBE as too brief (423) with this Min-Expires. */
+  subscribeAlwaysTooBrief?: string | undefined;
+  /** If set, refuse an authenticated refresh SUBSCRIBE, one inside a dialog, with this status/reason. */
+  refreshReject?: { status: number; reason: string } | undefined;
+  /** The expiry granted to a subscription, whatever the request asked for. */
+  subscribeExpires?: string | undefined;
+  /** The Subscription-State of the NOTIFY that answers a SUBSCRIBE or a refresh (default active). */
+  subscribeState?: 'pending' | 'active' | 'terminated' | undefined;
+  /** When false, a SUBSCRIBE is answered 200 and no NOTIFY follows (default true). */
+  subscribeNotify?: boolean | undefined;
+  /** The documents sent in NOTIFY requests, by event package; a sample of each when not given. */
+  notifyBodies?: Partial<Record<'dialog' | 'message-summary' | 'presence', string>> | undefined;
+  /** If set, refuse an authenticated PUBLISH with this status/reason. */
+  publishReject?: { status: number; reason: string } | undefined;
+  /** If set, refuse the next authenticated PUBLISH that is not a removal once as too brief (423) with this Min-Expires. */
+  publishTooBrief?: string | undefined;
+  /** The expiry granted to a publication, whatever the request asked for. */
+  publishExpires?: string | undefined;
+  /** Whether a change to a publication grants a new entity tag (default false: it keeps the one it had). */
+  publishRotatesEtag?: boolean | undefined;
+  /** When true, the answer to a PUBLISH names no entity tag, which a presence server never does. */
+  publishWithoutEtag?: boolean | undefined;
+  /** When true, an authenticated PUBLISH is never answered, as a presence server that went silent would not. */
+  publishSilent?: boolean | undefined;
 }
+
+/** A subscription the client holds, as the notifier keeps it. */
+export interface FakeSubscription {
+  readonly callId: string;
+  readonly event: string;
+  /** The address watched. */
+  readonly target: string;
+  /** The subscriber's From header, with its tag: the To of each NOTIFY. */
+  readonly subscriber: string;
+  /** The notifier's From header, with its tag: the To of each request in the dialog. */
+  readonly notifier: string;
+  /** Where NOTIFY requests go: the Contact of the SUBSCRIBE. */
+  readonly requestUri: string;
+  /** The last CSeq number of a NOTIFY sent. */
+  cseq: number;
+  /** The lifetime granted, in seconds. */
+  expires: number;
+}
+
+/** What a NOTIFY says. */
+export interface FakeNotify {
+  /** The subscription's dialog, by the Call-ID of its SUBSCRIBE; the latest when omitted. */
+  callId?: string | undefined;
+  /** The CSeq to send it with; the next one when omitted. A lower or repeated one is out of order or a duplicate. */
+  cseq?: number | undefined;
+  /** The Subscription-State value (default active, or the script's). */
+  state?: string | undefined;
+  /** The reason parameter of a terminated state. */
+  reason?: string | undefined;
+  /** The retry-after parameter. */
+  retryAfter?: number | undefined;
+  /** The document; the script's or a sample when omitted, and none when empty. */
+  body?: string | undefined;
+  contentType?: string | undefined;
+  /** The Event header, when it is to name another event package than the subscription's. */
+  event?: string | undefined;
+}
+
+/** A publication the client holds, as the presence server keeps it. */
+export interface FakePublication {
+  readonly target: string;
+  readonly event: string;
+  readonly contentType: string;
+  readonly body: string;
+  /** The lifetime granted, in seconds. */
+  expires: number;
+}
+
+/** The content type of each event package's document. */
+export const EVENT_CONTENT_TYPES: Readonly<Record<'dialog' | 'message-summary' | 'presence', string>> = {
+  dialog: 'application/dialog-info+xml',
+  'message-summary': 'application/simple-message-summary',
+  presence: 'application/pidf+xml',
+};
+
+/** A document of each event package, as a notifier sends a first one. */
+export const SAMPLE_NOTIFY_BODY: Readonly<Record<'dialog' | 'message-summary' | 'presence', string>> = {
+  dialog: [
+    '<?xml version="1.0"?>',
+    '<dialog-info xmlns="urn:ietf:params:xml:ns:dialog-info" version="1" state="full" entity="sip:watched@example.invalid">',
+    '  <dialog id="d-1" call-id="ca-1" direction="recipients"><state>confirmed</state></dialog>',
+    '</dialog-info>',
+    '',
+  ].join('\r\n'),
+  'message-summary': 'Messages-Waiting: yes\r\nVoice-Message: 2/1 (0/0)\r\n',
+  presence: [
+    '<?xml version="1.0"?>',
+    '<presence xmlns="urn:ietf:params:xml:ns:pidf" entity="sip:watched@example.invalid">',
+    '  <tuple id="t-1"><status><basic>open</basic></status></tuple>',
+    '</presence>',
+    '',
+  ].join('\r\n'),
+};
 
 export class FakeRegistrar {
   readonly domain: string;
@@ -467,6 +572,7 @@ export class FakeRegistrar {
   script: RegistrarScript = {
     challengeRegister: true,
     challengeInvite: true,
+    challengeEvents: true,
     inviteBehavior: {
       mode: 'answer',
       ringCode: 180,
@@ -481,6 +587,15 @@ export class FakeRegistrar {
 
   /** The texts taken or refused, once authenticated. */
   readonly texts: ParsedSipMessage[] = [];
+
+  /** The subscriptions the client holds, by the Call-ID of the SUBSCRIBE that made each. */
+  readonly subscriptions = new Map<string, FakeSubscription>();
+  /** The publications the client holds, by entity tag. */
+  readonly publications = new Map<string, FakePublication>();
+  /** The PUBLISH requests taken, once authenticated, in order. */
+  readonly publishes: ParsedSipMessage[] = [];
+  private publishCount = 0;
+  private lastSubscription: FakeSubscription | undefined;
 
   activeTransport: InMemorySipTransport | undefined;
   connectCount = 0;
@@ -888,10 +1003,267 @@ export class FakeRegistrar {
         break;
       case 'ACK':
         break;
+      case 'SUBSCRIBE':
+        this.handleSubscribe(msg);
+        break;
+      case 'PUBLISH':
+        this.handlePublish(msg);
+        break;
       default:
         this.reply(msg, 200, 'OK');
         break;
     }
+  }
+
+  /** The subscription a SUBSCRIBE made or refreshed last. */
+  get lastSubscriptionMade(): FakeSubscription | undefined {
+    return this.lastSubscription;
+  }
+
+  /**
+   * Sends a NOTIFY on a subscription, as the presence server does when the
+   * state it watches changes. A `cseq` lower than the last one sent, or the
+   * same, is out of order or a duplicate.
+   */
+  sendNotify(options: FakeNotify = {}): void {
+    // A dialog the registrar let go can still be sent on, as a notifier that
+    // has not heard of the un-subscribe would.
+    const record = options.callId === undefined ? this.lastSubscription : this.subscriptions.get(options.callId) ?? this.lastSubscription;
+    if (!record || (options.callId !== undefined && record.callId !== options.callId)) {
+      throw new Error('No subscription to send a NOTIFY on');
+    }
+    const request = this.notifyRequest(record, options);
+    // As the platform would: after the answer to the request, never inside it.
+    queueMicrotask(() => this.deliverToClient(request));
+  }
+
+  /** The NOTIFY request itself: in the dialog, with its state and its document. */
+  private notifyRequest(record: FakeSubscription, options: FakeNotify): string {
+    // The sequence counts on from the highest number sent, as a notifier's does.
+    const cseq = options.cseq ?? record.cseq + 1;
+    record.cseq = Math.max(record.cseq, cseq);
+    // A NOTIFY sent out of order or twice is its own transaction, as a broken
+    // or retransmitted one would be: with the same branch it would only be
+    // absorbed as a retransmission and answered with the answer given before.
+    const own = options.cseq === undefined ? '' : `x${Math.random().toString(16).slice(2, 8)}`;
+    const event = record.event as 'dialog' | 'message-summary' | 'presence';
+    const body = options.body ?? this.script.notifyBodies?.[event] ?? SAMPLE_NOTIFY_BODY[event];
+    const contentType = options.contentType ?? EVENT_CONTENT_TYPES[event];
+    return [
+      `NOTIFY ${record.requestUri} SIP/2.0`,
+      `Via: SIP/2.0/WSS ${this.domain};branch=z9hG4bKnotify${record.callId}${cseq}${own}`,
+      'Max-Forwards: 70',
+      `To: ${record.subscriber}`,
+      `From: ${record.notifier}`,
+      `Call-ID: ${record.callId}`,
+      `CSeq: ${cseq} NOTIFY`,
+      `Contact: <sip:edge@${this.domain};transport=ws>`,
+      `Event: ${options.event ?? record.event}`,
+      this.subscriptionStateLine(record, options),
+      ...(body === '' ? [] : [`Content-Type: ${contentType}`]),
+      `Content-Length: ${Buffer.byteLength(body)}`,
+      '',
+      body,
+    ].join('\r\n');
+  }
+
+  private subscriptionStateLine(record: FakeSubscription, options: FakeNotify): string {
+    const state = options.state ?? this.script.subscribeState ?? 'active';
+    return `Subscription-State: ${state}`
+      + (state === 'terminated' ? '' : `;expires=${record.expires}`)
+      + (options.reason ? `;reason=${options.reason}` : '')
+      + (options.retryAfter === undefined ? '' : `;retry-after=${options.retryAfter}`);
+  }
+
+  /** Ends every subscription, as a notifier does when the subscriber did not refresh in time. */
+  expireSubscriptions(reason = 'timeout', retryAfter?: number): void {
+    for (const callId of [...this.subscriptions.keys()]) {
+      this.terminateSubscription(callId, reason, retryAfter);
+    }
+  }
+
+  /** Ends one subscription with a terminating NOTIFY. */
+  terminateSubscription(callId: string, reason?: string, retryAfter?: number): void {
+    if (!this.subscriptions.has(callId)) {
+      throw new Error(`No subscription ${callId} to terminate`);
+    }
+    this.subscriptions.delete(callId);
+    this.sendNotify({ callId, state: 'terminated', reason, retryAfter });
+  }
+
+  /** Forgets every publication, as the presence server does when they expire: the next change is answered 412. */
+  expirePublications(): void {
+    this.publications.clear();
+  }
+
+  private handleSubscribe(msg: ParsedSipMessage): void {
+    const status = this.script.eventChallenge ?? 401;
+    if (this.script.challengeEvents && !this.authenticate(msg, this.eventAuthorization(msg, status), 'SUBSCRIBE', status)) {
+      return;
+    }
+    const { callId, record, inDialog, asked } = this.subscribeFacts(msg);
+    if (inDialog && !record) {
+      this.reply(msg, 481, 'Call/Transaction Does Not Exist');
+      return;
+    }
+    if (asked === 0) {
+      this.removeSubscription(msg, record, callId);
+    } else if (record) {
+      this.refreshSubscription(msg, record, asked);
+    } else if (!this.refuseSubscription(msg)) {
+      this.makeSubscription(msg, callId, asked);
+    }
+  }
+
+  /** What a SUBSCRIBE names: its dialog, whether it is inside one, and the lifetime it asks for. */
+  private subscribeFacts(msg: ParsedSipMessage): { callId: string; record: FakeSubscription | undefined; inDialog: boolean; asked: number } {
+    const callId = headerOf(msg, 'call-id') ?? '';
+    return {
+      callId,
+      record: this.subscriptions.get(callId),
+      inDialog: /;tag=/i.test(headerOf(msg, 'to') ?? ''),
+      asked: Number(headerOf(msg, 'expires') ?? '3600'),
+    };
+  }
+
+  /** The un-subscribe: its 200, and a NOTIFY that says the subscription is terminated. */
+  private removeSubscription(msg: ParsedSipMessage, record: FakeSubscription | undefined, callId: string): void {
+    this.subscriptions.delete(callId);
+    this.reply(msg, 200, 'OK', ['Expires: 0']);
+    if (record) {
+      this.sendNotify({ callId, state: 'terminated' });
+    }
+  }
+
+  private eventAuthorization(msg: ParsedSipMessage, status: 401 | 407): string | undefined {
+    return headerOf(msg, status === 401 ? 'authorization' : 'proxy-authorization');
+  }
+
+  private grantedSubscription(asked: number): number {
+    return Number(this.script.subscribeExpires ?? asked);
+  }
+
+  /** A refusal the script asks for on an initial SUBSCRIBE; whether it gave one. */
+  private refuseSubscription(msg: ParsedSipMessage): boolean {
+    const refusal = this.script.subscribeReject;
+    if (refusal) {
+      this.reply(msg, refusal.status, refusal.reason, refusal.retryAfter === undefined ? [] : [`Retry-After: ${refusal.retryAfter}`]);
+      return true;
+    }
+    const minimum = this.script.subscribeAlwaysTooBrief ?? this.script.subscribeTooBrief;
+    if (minimum !== undefined) {
+      this.script.subscribeTooBrief = undefined;
+      this.reply(msg, 423, 'Interval Too Brief', [`Min-Expires: ${minimum}`]);
+      return true;
+    }
+    return false;
+  }
+
+  /** A subscription made: its dialog kept, its 200 sent, and the NOTIFY that makes it. */
+  private makeSubscription(msg: ParsedSipMessage, callId: string, asked: number): void {
+    const target = uriUser(headerOf(msg, 'to')) ?? 'watched';
+    const contact = /<([^>]+)>/.exec(headerOf(msg, 'contact') ?? '')?.[1] ?? this.lastContact;
+    const made: FakeSubscription = {
+      callId,
+      event: headerOf(msg, 'event')?.split(';')[0].trim() ?? '',
+      target: `${target}@${this.domain}`,
+      subscriber: headerOf(msg, 'from') ?? '',
+      notifier: `<sip:${target}@${this.domain}>;tag=nt-${Math.random().toString(16).slice(2, 8)}`,
+      requestUri: contact,
+      cseq: 0,
+      expires: this.grantedSubscription(asked),
+    };
+    this.subscriptions.set(callId, made);
+    this.lastSubscription = made;
+    this.reply(msg, 200, 'OK', [`Expires: ${made.expires}`]);
+    if (this.script.subscribeNotify !== false) {
+      this.sendNotify({ callId });
+    }
+  }
+
+  /** A refresh inside the dialog: the lifetime is granted again, and a NOTIFY follows. */
+  private refreshSubscription(msg: ParsedSipMessage, record: FakeSubscription, asked: number): void {
+    const refusal = this.script.refreshReject;
+    if (refusal) {
+      this.reply(msg, refusal.status, refusal.reason);
+      return;
+    }
+    record.expires = this.grantedSubscription(asked);
+    this.lastSubscription = record;
+    this.reply(msg, 200, 'OK', [`Expires: ${record.expires}`]);
+    if (this.script.subscribeNotify !== false) {
+      this.sendNotify({ callId: record.callId });
+    }
+  }
+
+  private handlePublish(msg: ParsedSipMessage): void {
+    const status = this.script.eventChallenge ?? 401;
+    if (this.script.challengeEvents && !this.authenticate(msg, this.eventAuthorization(msg, status), 'PUBLISH', status)) {
+      return;
+    }
+    if (this.tooBriefPublish(msg) || this.refusingPublish(msg)) {
+      return;
+    }
+    const etag = headerOf(msg, 'sip-if-match');
+    if (etag !== undefined && !this.publications.has(etag)) {
+      // No publication has that entity tag: it expired, or there never was one.
+      this.reply(msg, 412, 'Conditional Request Failed');
+      return;
+    }
+    const asked = Number(headerOf(msg, 'expires') ?? '3600');
+    if (asked === 0) {
+      this.removePublication(etag, msg);
+    } else {
+      this.keepPublication(msg, etag, asked);
+    }
+  }
+
+  /** Whether the platform says nothing, or refuses, as the script asks it to. */
+  private refusingPublish(msg: ParsedSipMessage): boolean {
+    const refusal = this.script.publishReject;
+    if (refusal) {
+      this.reply(msg, refusal.status, refusal.reason);
+    }
+    return this.script.publishSilent === true || refusal !== undefined;
+  }
+
+  /** A 423 the script asks for once on a publication that is not a removal, naming its Min-Expires; whether it gave one. */
+  private tooBriefPublish(msg: ParsedSipMessage): boolean {
+    const minimum = this.script.publishTooBrief;
+    const asked = Number(headerOf(msg, 'expires') ?? '3600');
+    if (minimum === undefined || asked === 0) {
+      return false;
+    }
+    this.script.publishTooBrief = undefined;
+    this.reply(msg, 423, 'Interval Too Brief', [`Min-Expires: ${minimum}`]);
+    return true;
+  }
+
+  private removePublication(etag: string | undefined, msg: ParsedSipMessage): void {
+    this.publications.delete(etag ?? '');
+    this.reply(msg, 200, 'OK', ['Expires: 0']);
+  }
+
+  /** A publication taken: kept under its entity tag, a new one for a new publication or when the script rotates it. */
+  private keepPublication(msg: ParsedSipMessage, etag: string | undefined, asked: number): void {
+    this.publishes.push(msg);
+    const granted = Number(this.script.publishExpires ?? asked);
+    const rotated = !etag || this.script.publishRotatesEtag === true;
+    if (etag && rotated) {
+      this.publications.delete(etag);
+    }
+    const tag = rotated ? `etag-${(this.publishCount += 1)}` : etag!;
+    this.publications.set(tag, {
+      target: msg.requestUri ?? '',
+      event: headerOf(msg, 'event') ?? '',
+      contentType: headerOf(msg, 'content-type') ?? '',
+      body: msg.body,
+      expires: granted,
+    });
+    this.reply(msg, 200, 'OK', [
+      ...(this.script.publishWithoutEtag ? [] : [`SIP-ETag: ${tag}`]),
+      `Expires: ${granted}`,
+    ]);
   }
 
   /** A MESSAGE outside a dialog: a text, which the edge challenges and then takes or refuses. */
@@ -1120,7 +1492,7 @@ export class FakeRegistrar {
    * unused since, and the digest username must be the user the request
    * speaks for (its To on a REGISTER, its From on an INVITE).
    */
-  private authenticate(msg: ParsedSipMessage, auth: string | undefined, method: 'REGISTER' | 'INVITE' | 'MESSAGE', status: 401 | 407): boolean {
+  private authenticate(msg: ParsedSipMessage, auth: string | undefined, method: 'REGISTER' | 'INVITE' | 'MESSAGE' | 'SUBSCRIBE' | 'PUBLISH', status: 401 | 407): boolean {
     if (!auth) {
       this.issueChallenge(msg, status);
       return false;
