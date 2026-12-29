@@ -203,6 +203,8 @@ class SipPublication {
   etag: string | undefined = undefined;
   /** The lifetime the platform granted, in seconds, once it granted one. */
   granted: number | undefined = undefined;
+  /** Whether the platform was asked to remove it. That is asked once. */
+  removed = false;
   /** The document published, for the next change and the next attempt. */
   body: string | undefined = undefined;
   /** The request under way, when there is one. */
@@ -895,9 +897,11 @@ export class SipSubscriptions implements TransportSubscriptions {
     const { agent, etag } = publication;
     this.halt(publication);
     this.publications.delete(publication);
-    if (!etag || !agent?.ua.isConnected()) {
+    if (!etag || publication.removed || !agent?.ua.isConnected()) {
       return;
     }
+    // Its holder and the closing transport may both let it go.
+    publication.removed = true;
     try {
       await this.exchange(publication, agent, undefined, 0, false);
     } catch (error) {
