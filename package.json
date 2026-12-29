@@ -49,6 +49,8 @@
     "test:scripts": "npm run build:esm && node --test scripts/*.test.mjs scripts/live/*.test.mjs",
     "live:setup": "node scripts/live/setup.mjs",
     "test:live": "node scripts/live/run.mjs",
+    "test:call": "node tests/call/run.mjs",
+    "test:call-docker": "docker build -f tests/call/Dockerfile -t voiceml-rtc-mock-calls . && docker run --rm --network none voiceml-rtc-mock-calls",
     "test:meeting-browser": "npm run build && vitest run tests/meeting/browser.test.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
