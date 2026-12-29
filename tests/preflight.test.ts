@@ -677,6 +677,51 @@ describe('a preflight test', () => {
     expect(transport.destroyed).toBe(true);
   });
 
+  it('pauses the signaling deadline while the microphone prompt is pending', async () => {
+    const base = new FakeTransport();
+    const token = tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
+    let capture: DeviceOptions['getUserMedia'];
+    let resolveMic: (stream: MediaStream) => void = () => undefined;
+    const pending = new Promise<MediaStream>((resolve) => {
+      resolveMic = resolve;
+    });
+    let placed: FakeTransportCall | undefined;
+    vi.spyOn(base, 'connect').mockImplementation(async (params: Record<string, string>) => {
+      await capture!({ audio: true });
+      placed = new FakeTransportCall({}, params);
+      base.calls.push(placed);
+      return placed;
+    });
+    const factory = (value: string, options: DeviceOptions): DeviceLike => {
+      capture = options.getUserMedia;
+      return new Device(value, { ...options, transport: base });
+    };
+    const failures: VoiceMLError[] = [];
+    const test = Device.runPreflight(token, {
+      deviceFactory: factory,
+      signalingTimeoutMs: 50,
+      deviceOptions: { getUserMedia: () => pending },
+    });
+    test.on('failed', error => failures.push(error));
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(capture).toBeDefined();
+    const waiting = capture!({ audio: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(test.status).toBe('connecting');
+    expect(failures).toEqual([]);
+
+    resolveMic({} as MediaStream);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(placed).toBeDefined();
+    placed!.answer();
+    expect(test.status).toBe('connected');
+
+    test.stop();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it('makes the fake microphone itself, before the call, and fetches nothing', async () => {
     const audio = stubAudioContext();
     const page = stubFetch();
