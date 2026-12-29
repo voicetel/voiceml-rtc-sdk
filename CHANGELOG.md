@@ -21,6 +21,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Preflight reports a refused microphone as failed.** When the built-in transport resolves `connect()` with a call that then ends with microphone error 31401 or 31402, `runPreflight()` now records that error and raises `failed` with it instead of `completed` with an empty report.
+
 - **A received delivery receipt can no longer stall the page.** `parseReceipt`
   parsed its `message-id` with ambiguous nested whitespace quantifiers that
   backtracked cubically on an unterminated element; it now captures the value
