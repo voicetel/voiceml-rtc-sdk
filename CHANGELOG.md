@@ -43,6 +43,14 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A participant muted by a host is heard again after unmuting.**
+  The service closes the publication of a microphone a host mutes, but unmuting
+  only enabled the local track, so the participant looked unmuted and stayed
+  silent. The capture is now kept and the next `setMicrophoneEnabled(true)`
+  publishes it again; `micMuted: false` is reported only when that worked.
+  Another source that starts meanwhile does not publish the microphone, and a
+  reconnect brings it back muted.
+
 - **A publish or unpublish negotiation in flight when the meeting closes sends nothing afterwards.**
   The close ends its wait for ICE gathering at once, so the timer no longer
   outlives `destroy()`, and each awaited step is followed by a check that the

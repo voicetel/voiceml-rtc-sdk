@@ -90,10 +90,12 @@ interface ManagedTrack {
   source: MeetingSource;
   track: MediaStreamTrack;
   stream: MediaStream;
-  transceiver?: RTCRtpTransceiver;
-  sender?: RTCRtpSender;
+  transceiver?: RTCRtpTransceiver | undefined;
+  sender?: RTCRtpSender | undefined;
   mid: string;
   trackId?: string;
+  /** The service closed this publication: the capture is kept, and has to be published again to be received. */
+  closed?: boolean;
   onEnded?: (() => void) | undefined;
 }
 
@@ -279,6 +281,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private pc: RTCPeerConnection | undefined;
   private destroyed = false;
   private micMuted = false;
+  /** Counts a host's microphone mutes, so an unmute can tell one that arrived while it published. */
+  private forcedMicrophoneMutes = 0;
   private selectedCameraId: string | undefined;
   private selectedMicrophoneId: string | undefined;
   private adoptRequested = false;
@@ -420,9 +424,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     });
   }
 
+  /** The tracks an offer carries: every managed one but those whose publication the service closed. */
+  private offeredTracks(): ManagedTrack[] {
+    return [...this.managed.values()].filter((managed) => managed.closed !== true);
+  }
+
   private refreshMids(): boolean {
     let complete = true;
-    for (const managed of this.managed.values()) {
+    for (const managed of this.offeredTracks()) {
       const mid = managed.transceiver?.mid ?? managed.mid;
       if (mid === undefined || mid === null || mid === '') {
         complete = false;
@@ -467,7 +476,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       await this.gather(pc);
       this.requireLive(pc);
       const sdp = negotiatedSdp(pc, offer);
-      const tracks = [...this.managed.values()].map((managed) => ({ mid: managed.mid, source: managed.source }));
+      const tracks = this.offeredTracks().map((managed) => ({ mid: managed.mid, source: managed.source }));
       const response = await this.context.signaling.publish({ sdp, tracks });
       this.requireLive(pc);
       await pc.setRemoteDescription({ type: 'answer', sdp: response.sdp });
@@ -773,11 +782,52 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   private async unmuteMicrophone(managed: ManagedTrack): Promise<MeetingActionResult> {
+    if (managed.closed === true) {
+      const published = await this.republishMicrophone(managed);
+      if (published.status !== 'ok') return published;
+    }
     managed.track.enabled = true;
     this.micMuted = false;
     this.context.onLocalPatch({ micMuted: false });
     await this.reportState({ micMuted: false });
     return ok();
+  }
+
+  /** On the queue: publishes a kept microphone the service had closed. It stays muted when that fails. */
+  private async republishMicrophone(kept: ManagedTrack): Promise<MeetingActionResult> {
+    this.detachEnded(kept);
+    const mutes = this.forcedMicrophoneMutes;
+    const published = await this.addTracks([{
+      source: 'mic', track: kept.track, stream: kept.stream,
+      init: transceiverInit(this.policy, 'mic', kept.stream),
+    }]);
+    if (published.status !== 'ok') {
+      if (!this.isClosed()) {
+        this.attachEnded(kept);
+        this.managed.set('mic', kept);
+      }
+      return published;
+    }
+    if (mutes !== this.forcedMicrophoneMutes) return failed('The microphone was muted by a host.');
+    return published;
+  }
+
+  /**
+   * On the queue: a host's mute closed the microphone's publication. The capture
+   * is kept, muted, so an unmute asks for no permission again. Only the
+   * publication the mute was about is given up, not one made since.
+   */
+  private closeMicrophonePublication(mic: ManagedTrack): void {
+    if (this.isClosed() || this.managed.get('mic') !== mic) return;
+    this.stopTransceiver(mic);
+    mic.closed = true;
+    mic.transceiver = undefined;
+    mic.sender = undefined;
+    mic.mid = '';
+    // An unmute that was already waiting on the queue ran before this step.
+    mic.track.enabled = false;
+    this.micMuted = true;
+    this.context.onLocalPatch({ micMuted: true });
   }
 
   startVideo(): Promise<MeetingActionResult> {
@@ -872,6 +922,11 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (this.isClosed()) {
       stopStream(outcome.stream);
       return closedFailure();
+    }
+    if (current.closed === true) {
+      // Nothing is sent until the microphone is published again: the kept capture is replaced.
+      this.commitReplacement(current, outcome, deviceId);
+      return ok();
     }
     const sender = current.sender;
     if (sender === undefined || typeof sender.replaceTrack !== 'function') {
@@ -1108,9 +1163,13 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     if (event.mic === true) {
       const mic = this.managed.get('mic');
-      if (mic !== undefined) mic.track.enabled = false;
+      this.forcedMicrophoneMutes++;
       this.micMuted = true;
       this.context.onLocalPatch({ micMuted: true });
+      if (mic !== undefined) {
+        mic.track.enabled = false;
+        void this.run(async () => this.closeMicrophonePublication(mic));
+      }
     }
     if (event.camera === true || event.screen === true) {
       this.forceRemoveVideo(event.camera === true, event.screen === true);
