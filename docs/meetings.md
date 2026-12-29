@@ -98,8 +98,14 @@ unknown or additional event types are ignored.
 `session.leave()` tells the service this participant left, then closes the
 session, tracks, peer connections, event socket and timers. If the leave
 request itself fails, the session still closes locally and the promise
-rejects. `session.destroy()` closes everything immediately without waiting on
-the service. Both are idempotent.
+rejects; if it has not answered within 2 seconds, the SDK stops waiting and
+closes locally. `session.destroy()` closes everything immediately without
+waiting on the service. Both are idempotent.
+
+Every meeting signaling request has a 10-second deadline. A request that does
+not answer is aborted and fails with `unavailable`, so recovery treats it as
+a failed attempt; `leave()` uses the shorter 2-second deadline. Opening the
+event socket has a 10-second deadline.
 
 ### Reconnection and terminal states
 
@@ -405,7 +411,10 @@ The event stream is a WebSocket at the session's `eventsUrl` (relative URLs
 are resolved against the base URL; `http`/`https` become `ws`/`wss`). Its
 first client message is `{ type: 'hello', token }`; the token is never put in
 the URL. The client sends `{ type: 'ping' }` every `heartbeatSeconds` and
-accepts `{ type: 'pong' }`. Server events are `{ seq, type, data }` ordered
+accepts `{ type: 'pong' }`. A missing `pong` is not treated as a dead socket
+yet: the specification does not require the service to answer every ping, so
+the SDK relies on the browser's socket `close` event until that rule is
+specified. Server events are `{ seq, type, data }` ordered
 per room; frames with a sequence number not newer than the last applied one
 are ignored. Supported event types are `snapshot`, `participant.joined`,
 `participant.updated`, `participant.left`, `track.published`,

@@ -4,6 +4,11 @@ import WebSocket from 'ws';
 import { VERSION } from '../../src/index.js';
 import { InvalidArgumentError, InvalidStateError } from '../../src/errors.js';
 import { detectMeetingCapabilities, Meeting, MeetingSession } from '../../src/meeting/session.js';
+import {
+  MEETING_LEAVE_TIMEOUT_MS,
+  MEETING_REQUEST_TIMEOUT_MESSAGE,
+  MEETING_REQUEST_TIMEOUT_MS,
+} from '../../src/meeting/signaling.js';
 import { MeetingError, MeetingState } from '../../src/meeting/types.js';
 import type {
   MeetingActionResult,
@@ -17,7 +22,11 @@ import type {
   MeetingRemoteTrack,
   MeetingTrackEvent,
 } from '../../src/meeting/types.js';
-import { FakeMeetingServer, type FakeMeetingServerOptions } from '../helpers/fake-meeting-server.js';
+import {
+  FAKE_MEETING_POLICY,
+  FakeMeetingServer,
+  type FakeMeetingServerOptions,
+} from '../helpers/fake-meeting-server.js';
 import { FakeMediaDevices, FakeMediaStream, FakeMediaTrack, FakeRTCPeerConnection } from '../helpers/fake-meeting-media.js';
 import { FakeReceivePeerConnection } from '../helpers/fake-meeting-receive.js';
 
@@ -65,10 +74,70 @@ afterEach(async () => {
   for (const server of servers.splice(0)) {
     await server.stop();
   }
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   FakeRTCPeerConnection.reset();
   FakeReceivePeerConnection.reset();
 });
+
+function meetingSessionResponse(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    participantId: 'p1',
+    role: 'member',
+    iceServers: [{ urls: 'stun:stun.example.invalid:3478' }],
+    policy: FAKE_MEETING_POLICY,
+    snapshot: {
+      roomId: 'room-1',
+      code: 'abc',
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [],
+    },
+    eventsUrl: '/meet/v1/events',
+    heartbeatSeconds: 0,
+    ...overrides,
+  };
+}
+
+class OpenMeetingSocket extends EventTarget {
+  readyState = 0;
+  closedWith: number | undefined;
+  readonly sent: string[] = [];
+
+  constructor(readonly url: string) {
+    super();
+    queueMicrotask(() => {
+      if (this.readyState === 0) {
+        this.readyState = 1;
+        this.dispatchEvent(new Event('open'));
+      }
+    });
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(code = 1000): void {
+    this.closedWith = code;
+    this.readyState = 3;
+    const event = new Event('close') as Event & { code: number; reason: string };
+    event.code = code;
+    event.reason = '';
+    queueMicrotask(() => this.dispatchEvent(event));
+  }
+}
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 12; index++) {
+    await Promise.resolve();
+  }
+}
 
 describe('Meeting.connect and the room model', () => {
   it('opens /meet/v1/session, sends the token only in auth and hello, and exposes frozen snapshots', async () => {
@@ -731,6 +800,119 @@ describe('media seams, leaving and failure paths', () => {
     server.failNext('leave', 503, 'unavailable', 'Try later.');
     await expect(session.leave()).rejects.toMatchObject({ code: 'unavailable', status: 503 });
     expect(session.state).toBe(MeetingState.Closed);
+  });
+
+  it('bounds leave when the leave request never settles, stops local tracks and resolves', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const media = new FakeMediaDevices();
+    const track = new FakeMediaTrack('audio', 'preview-mic');
+    media.queueAudio(new FakeMediaStream([track]));
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    let leaveSignal: AbortSignal | undefined;
+    const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/meet/v1/leave') {
+        leaveSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => undefined);
+      }
+      if (path === '/meet/v1/session') return Promise.resolve(jsonResponse(meetingSessionResponse()));
+      if (path === '/meet/v1/publish') return Promise.resolve(jsonResponse({ sdp: 'answer', tracks: [] }));
+      return Promise.resolve(jsonResponse({}));
+    }) as typeof fetch;
+    const preview = Meeting.createPreview();
+    await expect(preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+    const session = await Meeting.connect({
+      url: 'https://meet.example',
+      token: 't',
+      audio: true,
+      preview,
+      fetch: fetchImpl,
+      webSocket: OpenMeetingSocket as unknown as typeof WebSocket,
+    });
+    sessions.push(session);
+    await waitFor(() => FakeRTCPeerConnection.instances[0]?.remoteDescription !== null);
+
+    vi.useFakeTimers();
+    let outcome: unknown;
+    const leaving = session.leave().then(
+      () => { outcome = 'resolved'; },
+      (error: unknown) => { outcome = error; },
+    );
+    await vi.advanceTimersByTimeAsync(MEETING_LEAVE_TIMEOUT_MS - 1);
+    await flushMicrotasks();
+    expect(outcome).toBeUndefined();
+    expect(session.state).toBe(MeetingState.Connected);
+    expect(track.stopCount).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await leaving;
+    expect(outcome).toBe('resolved');
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(track.stopCount).toBe(1);
+    expect(leaveSignal?.aborted).toBe(true);
+  });
+
+  it('rejects Meeting.connect when the session request never settles', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>(() => undefined);
+    }) as typeof fetch;
+    const captured = Meeting.connect({
+      url: 'https://meet.example',
+      token: 't',
+      fetch: fetchImpl,
+    }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MEETING_REQUEST_TIMEOUT_MS);
+    await expect(captured).resolves.toMatchObject({
+      name: 'MeetingError', code: 'unavailable', message: MEETING_REQUEST_TIMEOUT_MESSAGE,
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no timers after destroy while a subscribe request is pending', async () => {
+    vi.useFakeTimers();
+    const response = meetingSessionResponse({
+      snapshot: {
+        roomId: 'room-1',
+        code: 'abc',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [{ id: 't1', participantId: 'p2', source: 'mic' }],
+      },
+    });
+    let subscribeCalls = 0;
+    let subscribeSignal: AbortSignal | undefined;
+    const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/meet/v1/session') return Promise.resolve(jsonResponse(response));
+      if (path === '/meet/v1/subscribe') {
+        subscribeCalls += 1;
+        subscribeSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => undefined);
+      }
+      return Promise.resolve(jsonResponse({}));
+    }) as typeof fetch;
+    const session = await Meeting.connect({
+      url: 'https://meet.example',
+      token: 't',
+      fetch: fetchImpl,
+      webSocket: OpenMeetingSocket as unknown as typeof WebSocket,
+    });
+    sessions.push(session);
+    await flushMicrotasks();
+    expect(subscribeCalls).toBe(1);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    session.destroy();
+    await flushMicrotasks();
+    expect(subscribeSignal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('destroy closes locally without a leave request and is idempotent', async () => {
