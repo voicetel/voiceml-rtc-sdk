@@ -59,9 +59,11 @@ export const BUNDLES = Object.freeze({
  * reporting; the in-browser recorder adds the audio mixing, canvas video and
  * MediaRecorder capture; the bring-your-own-key meeting surface adds remote
  * track playback, lobby and notice events, and pre-join preview adoption;
- * the limits rise for that surface.
+ * the limits rise for that surface. The presence namespace wiring adds the
+ * device.blf, device.voicemail and device.presence stubs; the limits rise
+ * slightly for those.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 625_000, gzipped: 156_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 627_000, gzipped: 157_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

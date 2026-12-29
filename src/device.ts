@@ -19,9 +19,12 @@ import { callIsOpen, controlOk, controlUnsupported, controlValue, deviceCallCapa
 import type { CallControlResult, DeviceCallCapabilities } from './multicall.js';
 import { AudioHelper, inInputTurn } from './media/audio-helper.js';
 import type { AudioSink } from './media/audio-helper.js';
+import { Blf } from './blf/index.js';
 import { MeetingMedia } from './media/meeting.js';
 import { MediaRuntime } from './media/runtime.js';
 import { Messages } from './messaging/messages.js';
+import { Presence } from './presence/index.js';
+import { Voicemail } from './voicemail/index.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
 import { PreflightTest } from './preflight.js';
@@ -234,6 +237,12 @@ export interface DeviceOptions {
   tokenRefreshMs?: number;
 
   /**
+   * The most live event subscriptions the device holds across BLF, voicemail
+   * waiting and presence. Default 50.
+   */
+  maxSubscriptions?: number;
+
+  /**
    * What carries the device's signalling and its calls' media. Supply either
    * a custom `transport` or `sip` options to construct a SipTransport.
    */
@@ -256,9 +265,11 @@ export type UpdateDeviceOptions = Omit<DeviceOptions, 'transport' | 'sip' | 'enu
 interface ResolvedOptions {
   allowIncomingWhileBusy: boolean;
   tokenRefreshMs: number;
+  maxSubscriptions: number;
 }
 
 const DEFAULT_TOKEN_REFRESH_MS = 10_000;
+const DEFAULT_MAX_SUBSCRIPTIONS = 50;
 const DEFAULT_CLOSE_PROTECTION_MESSAGE = 'A call is currently in progress. Leaving or reloading the page will end the call.';
 const INVALID_TOKEN_MESSAGE = 'Parameter "token" must be of type "string".';
 
@@ -301,6 +312,16 @@ function isMediaStream(value: unknown): value is MediaStream {
 
 function refreshLead(given: number | undefined): number {
   return typeof given === 'number' && given >= 0 ? given : DEFAULT_TOKEN_REFRESH_MS;
+}
+
+function subscriptionLimit(given: number | undefined): number {
+  if (given === undefined) {
+    return DEFAULT_MAX_SUBSCRIPTIONS;
+  }
+  if (!Number.isInteger(given) || given < 1) {
+    throw new InvalidArgumentError('The maxSubscriptions option must be a positive integer.');
+  }
+  return given;
 }
 
 /** The options of the Device that are the transport's here. */
@@ -489,6 +510,24 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   readonly messages: Messages;
 
+  /**
+   * Busy lamp field: watch extensions and read their line state. This
+   * transport reports it unsupported; the presence feature tasks fill it in.
+   */
+  readonly blf: Blf;
+
+  /**
+   * Voicemail waiting for this device's own address. This transport reports
+   * it unsupported; the presence feature tasks fill it in.
+   */
+  readonly voicemail: Voicemail;
+
+  /**
+   * Presence: watch other users and publish the signed-in user's own. This
+   * transport reports it unsupported; the presence feature tasks fill it in.
+   */
+  readonly presence: Presence;
+
   private readonly sounds: Sounds;
   private readonly callsList = new Set<Call>();
   /** The incoming calls that were neither connected nor ended yet. */
@@ -538,6 +577,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     if (typeof token !== 'string') {
       throw new InvalidArgumentError(INVALID_TOKEN_MESSAGE);
     }
+    const maxSubscriptions = subscriptionLimit(options.maxSubscriptions);
 
     this.mediaRuntime = new MediaRuntime(options);
     this.transport = transportOf(token, options, this.mediaRuntime);
@@ -551,6 +591,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.options = {
       allowIncomingWhileBusy: options.allowIncomingWhileBusy === true,
       tokenRefreshMs: refreshLead(options.tokenRefreshMs),
+      maxSubscriptions,
     };
     this.log = deviceLogger(options.logLevel);
     if (options.appName !== undefined || options.appVersion !== undefined) {
@@ -567,6 +608,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.audio = this.createAudio(Boolean(options.fileInputStream));
     this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
+    this.blf = new Blf(this.transport, this.log);
+    this.voicemail = new Voicemail(this.transport, this.log);
+    this.presence = new Presence(this.transport, this.log);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
@@ -1350,6 +1394,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
         this.audio?.destroy();
         this.meeting.destroy();
         this.messages.destroy();
+        this.blf.destroy();
+        this.voicemail.destroy();
+        this.presence.destroy();
         this.transport.destroy({ pageClosing });
       },
       () => this.setState('destroyed'),
@@ -1420,6 +1467,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     const { fileInputStream } = options;
     this.checkFileInputStream(fileInputStream);
+    this.updateMaxSubscriptions(options.maxSubscriptions);
 
     if (options.allowIncomingWhileBusy !== undefined) {
       this.options.allowIncomingWhileBusy = options.allowIncomingWhileBusy === true;
@@ -1450,6 +1498,13 @@ export class Device extends PublicEmitter<DeviceEvents> {
 
     if (fileInputStream !== undefined) {
       this.useFileInputStream(fileInputStream);
+    }
+  }
+
+  /** Validates and stores a new subscription cap before other options change. */
+  private updateMaxSubscriptions(given: number | undefined): void {
+    if (given !== undefined) {
+      this.options.maxSubscriptions = subscriptionLimit(given);
     }
   }
 
