@@ -88,8 +88,11 @@ export const BUNDLES = Object.freeze({
  * presence surfaces share, an XML reader that needs no DOMParser and takes
  * linear time on hostile input, and the dialog-info document. About 13 KB
  * minified and 4.4 KB gzipped.
+ *
+ * Voicemail waiting adds its message summary and the state it keeps, about
+ * 2 KB minified; both limits rise slightly for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 658_000, gzipped: 166_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 660_000, gzipped: 167_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
