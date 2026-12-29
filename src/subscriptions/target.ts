@@ -49,16 +49,16 @@ function refused(target: unknown): never {
  * Normalizes a target to an address in the device's own domain. A bare user
  * part is completed with that domain; an address that names the domain is
  * kept; an address in another domain, or one that is no address at all, is
- * refused.
+ * refused. `alias` is another name of the same domain, when it has one.
  */
-export function resolveTarget(target: string, ownAddress: TargetAddress | string | undefined): TargetAddress {
+export function resolveTarget(target: string, ownAddress: TargetAddress | string | undefined, alias?: string): TargetAddress {
   const { user, named } = partsOf(target);
   const own = typeof ownAddress === 'string' || ownAddress === undefined ? splitAddress(ownAddress) : ownAddress;
   if (!own) {
     throw new InvalidArgumentError('The device has no address yet, so a target cannot be placed in its domain.');
   }
   const given = (named ?? '').toLowerCase().replace(/\.$/, '');
-  if (given !== '' && given !== own.domain) {
+  if (given !== '' && given !== own.domain && given !== alias) {
     refused(target);
   }
   return { user, domain: own.domain, address: `sip:${user}@${own.domain}` };

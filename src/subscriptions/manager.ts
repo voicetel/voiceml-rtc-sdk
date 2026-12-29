@@ -14,10 +14,12 @@ import type {
   TransportPublication,
   TransportSubscription,
   TransportSubscriptionHandlers,
+  TransportSubscriptions,
 } from '../transport.js';
 import type { SubscriptionResult, SubscriptionState } from '../types.js';
+import type { TargetAddress } from './target.js';
 import { isFinalRefusal, retryDelayMs } from './backoff.js';
-import { isEventPackage, resolveTarget } from './target.js';
+import { isEventPackage, resolveTarget, splitAddress } from './target.js';
 
 // The state of a watch and the result of a control are the public
 // SubscriptionState and SubscriptionResult, so a surface returns what the
@@ -58,7 +60,7 @@ export interface WatchOptions {
 export interface Watch {
   /** The target as the application gave it. */
   readonly target: string;
-  /** The address watched, `sip:user@domain`. */
+  /** The address watched, `sip:user@domain`, by the lasting name of the domain. */
   readonly address: string;
   readonly event: TransportEventPackage;
   readonly state: SubscriptionState;
@@ -83,7 +85,7 @@ export class WatchRecord {
   constructor(
     /** The target as the application gave it. */
     readonly target: string,
-    /** The address watched, `sip:user@domain`. */
+    /** The address watched, `sip:user@domain`, by the lasting name of the domain: it is the watch's key. */
     readonly address: string,
     readonly event: TransportEventPackage,
   ) {}
@@ -125,6 +127,9 @@ function notDone(status: SubscriptionNotDone['status'], reason: string): Subscri
 function reasonOf(error: unknown): string {
   return asVoiceMLError(error).message;
 }
+
+/** A document to publish, or how it is written for the address it is published for. */
+export type PublishedDocument = string | ((address: string) => string);
 
 /** Checks a document to publish, and throws for what cannot be published. */
 function checkDocument(contentType: string, body: string): void {
@@ -190,6 +195,26 @@ export class SubscriptionManager {
   /** The device's own address, `sip:user@domain`, when the transport knows it. */
   address(): string | undefined {
     return this.own();
+  }
+
+  /**
+   * The device's own address by the lasting name of its domain: the same
+   * for as long as the device is the same user of the same domain, also
+   * when a registration tells what the platform calls that domain.
+   */
+  lastingAddress(): string | undefined {
+    return this.home()?.address;
+  }
+
+  private home(): TargetAddress | undefined {
+    const own = splitAddress(this.own());
+    const domain = this.transport.subscriptions?.domain ?? own?.domain;
+    return own && splitAddress(`sip:${own.user}@${domain}`);
+  }
+
+  /** A target's address by the lasting name of the domain. Throws for one that cannot be placed. */
+  private placed(target: string): string {
+    return resolveTarget(target, this.home(), splitAddress(this.own())?.domain).address;
   }
 
   /** Whether the transport can subscribe and publish. */
@@ -266,10 +291,9 @@ export class SubscriptionManager {
     if (!Array.isArray(targets) || targets.length === 0 || targets.some((target) => typeof target !== 'string')) {
       throw new InvalidArgumentError('watch needs the addresses to watch.');
     }
-    const own = this.own();
     const fresh = new Map<string, string>();
     for (const target of targets) {
-      const { address } = resolveTarget(target, own);
+      const address = this.placed(target);
       if (this.isFresh(address, event) && !fresh.has(address)) {
         fresh.set(address, target);
       }
@@ -297,14 +321,17 @@ export class SubscriptionManager {
 
   /**
    * Publishes the document for the device's own address, or replaces what
-   * was published. Resolves once the platform took it.
+   * was published. Resolves once the platform took it. A document that names
+   * the address is given as a function of it, called when it is to be sent.
    */
-  async publish(contentType: string, body: string, expires?: number): Promise<SubscriptionResult> {
-    checkDocument(contentType, body);
+  async publish(contentType: string, body: PublishedDocument, expires?: number): Promise<SubscriptionResult> {
+    if (typeof body !== 'function') {
+      checkDocument(contentType, body);
+    }
     return this.inTurn(() => this.publishNow(contentType, body, expires));
   }
 
-  private async publishNow(contentType: string, body: string, expires: number | undefined): Promise<SubscriptionResult> {
+  private async publishNow(contentType: string, document: PublishedDocument, expires: number | undefined): Promise<SubscriptionResult> {
     if (this.released) {
       return notDone('failed', DESTROYED);
     }
@@ -313,14 +340,9 @@ export class SubscriptionManager {
       return notDone('unsupported', 'This transport cannot publish a presence document.');
     }
 
+    let body: string;
     try {
-      if (this.publication) {
-        await this.publication.update(body);
-      } else {
-        this.publication = await seam.publish(
-          expires === undefined ? { event: 'presence', contentType, body } : { event: 'presence', contentType, body, expires },
-        );
-      }
+      body = await this.send(seam, contentType, document, expires);
     } catch (error) {
       // A publication the transport let go of (another identity took the
       // device) is not published any more: the next call makes a new one.
@@ -337,6 +359,35 @@ export class SubscriptionManager {
     }
     this.publishedBody = body;
     return ok();
+  }
+
+  /** Sends the document, written for the address the device has as it is sent, and gives it back. */
+  private async send(
+    seam: TransportSubscriptions,
+    contentType: string,
+    document: PublishedDocument,
+    expires: number | undefined,
+  ): Promise<string> {
+    const write = (): string => {
+      const body = typeof document === 'function' ? document(this.own() ?? '') : document;
+      checkDocument(contentType, body);
+      return body;
+    };
+    if (this.publication) {
+      const body = write();
+      await this.publication.update(body);
+      return body;
+    }
+
+    const user = this.home()?.user;
+    await seam.ready?.();
+    if (this.home()?.user !== user) {
+      throw new InvalidStateError('The device took another identity before the document was sent.');
+    }
+    const body = write();
+    const request = { event: 'presence' as const, contentType, body };
+    this.publication = await seam.publish(expires === undefined ? request : { ...request, expires });
+    return body;
   }
 
   /** Runs one change of the publication at a time: there is one, and the next change is to the one there is then. */
@@ -425,14 +476,22 @@ export class SubscriptionManager {
       return undefined;
     }
     const { accept, expires } = record.options;
+    const target = this.addressNow(record);
     const request = expires === undefined
-      ? { target: record.address, event: record.event, accept }
-      : { target: record.address, event: record.event, accept, expires };
+      ? { target, event: record.event, accept }
+      : { target, event: record.event, accept, expires };
     record.subscription = seam.subscribe(request, {
       onNotify: (notification) => this.deliver(record, notification),
       onState: (state, detail) => this.heard(record, state, detail),
     });
     return record.subscription;
+  }
+
+  /** The address of a watch as the platform calls it now. One in a domain the device has left stays as it is. */
+  private addressNow({ address }: WatchRecord): string {
+    const own = splitAddress(this.own());
+    const watched = splitAddress(address);
+    return own && watched && watched.domain === this.home()?.domain ? `sip:${watched.user}@${own.domain}` : address;
   }
 
   /** Takes back what a failed call added: a new watch goes, a refused one is refused again. */
@@ -450,23 +509,28 @@ export class SubscriptionManager {
     return [...this.watches.values()].filter((watch) => watch.event === event);
   }
 
-  /** The watches of the given targets; a target there is no watch of is none. */
+  /**
+   * The watches of the given targets; a target there is no watch of is none.
+   * One not found where it is placed now is looked for as it was given: the
+   * device may have left that domain, or not know the name of its own yet.
+   */
   private find(event: TransportEventPackage, targets: readonly string[]): WatchRecord[] {
-    const own = this.own();
-    const records: WatchRecord[] = [];
+    const records = new Set<WatchRecord>();
     for (const target of targets) {
-      let address: string;
-      try {
-        address = resolveTarget(target, own).address;
-      } catch {
-        continue;
-      }
-      const record = this.watches.get(key(address, event));
+      const record = this.foundAt(target, event) ?? this.records(event).find((each) => each.target === target);
       if (record) {
-        records.push(record);
+        records.add(record);
       }
     }
-    return records;
+    return [...records];
+  }
+
+  private foundAt(target: string, event: TransportEventPackage): WatchRecord | undefined {
+    try {
+      return this.watches.get(key(this.placed(target), event));
+    } catch {
+      return undefined;
+    }
   }
 
   /** Takes a watch out, and closes its subscription. */
@@ -530,9 +594,10 @@ export class SubscriptionManager {
     record.subscription = undefined;
     record.detail = detail;
     this.clearRetry(record);
-    if (isFinalRefusal(detail?.status)) {
+    // `target`: the device turned out to be in another domain, so asking again cannot help.
+    if (isFinalRefusal(detail?.status) || detail?.reason === 'target') {
       record.state = 'refused';
-      this.log.debug(`The platform refused ${record.address} ${record.event} for good: SIP ${detail?.status}`);
+      this.log.debug(`${record.address} ${record.event} is refused for good: ${detail?.status ?? detail?.reason}`);
       return;
     }
 

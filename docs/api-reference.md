@@ -616,7 +616,10 @@ happens on the wire.
 `{ from, contentType: string | undefined, body, requestId }`.
 
 `TransportSubscriptions`: `subscribe(request, handlers): TransportSubscription`
-and `publish(request): Promise<TransportPublication>`. The request to subscribe
+and `publish(request): Promise<TransportPublication>`, and optionally
+`domain: string | undefined`, the name that stands for the device's domain also
+when a registration gives it another one, and `ready(): Promise<void>`, which
+resolves once a request would be sent without waiting. The request to subscribe
 is `{ target, event, accept, expires? }` with the event package `dialog`,
 `message-summary` or `presence`; the handlers are
 `onNotify({ body, contentType, initial? })` and
