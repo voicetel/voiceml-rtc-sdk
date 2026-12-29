@@ -2,7 +2,8 @@
 
 This reference lists the public surface exported by `@voicetel.com/voiceml-rtc`
 (and by the browser bundles). `Device`, `Call`, `device.audio`,
-`device.meeting`, `device.messages` and the event seams are also summarized in
+`device.meeting`, `device.messages`, `device.blf`, `device.voicemail`,
+`device.presence` and the event seams are also summarized in
 the [README API overview](../README.md#-api-overview). Guides for specific
 features are linked from the [README API documentation](../README.md#-api-documentation).
 
@@ -67,6 +68,7 @@ output.
 | `logLevel` | `'error'` | `'trace'`, `'debug'`, `'info'`, `'warn'`, `'error'`, `'silent'`, or `0`–`5` |
 | `maxCallSignalingTimeoutMs` | `0` | How long a call retries a dropped signaling connection at least once a second; overridden by `sip.maxCallSignalingTimeoutMs` |
 | `tokenRefreshMs` | `10000` | Lead time in milliseconds before token `exp` for `tokenWillExpire`; non-negative numbers are accepted, other values keep the default |
+| `maxSubscriptions` | `50` | The most subscriptions of `device.blf`, `device.voicemail` and `device.presence` together; a positive integer, or `InvalidArgumentError`. See [presence](presence.md#limits) |
 | `transport` | built-in `SipTransport` | Custom `Transport` implementation; when supplied, the built-in SIP transport and `sip` options are not used |
 | `sip` | none | Options for the built-in SIP transport. `domain` is optional here and derived from the token's account when omitted |
 
@@ -76,7 +78,8 @@ accepts every other `DeviceOptions` field (`UpdateDeviceOptions`):
 `allowIncomingWhileBusy`, `appName`, `appVersion`, `closeProtection`,
 `codecPreferences`, `disableAudioContextSounds`, `dscp`, `edge`,
 `fileInputStream`, `logLevel`, `maxAverageBitrate`,
-`maxCallSignalingTimeoutMs`, `reportEdgeHint`, `sounds`, `tokenRefreshMs`.
+`maxCallSignalingTimeoutMs`, `maxSubscriptions`, `reportEdgeHint`, `sounds`,
+`tokenRefreshMs`.
 
 ### Statics
 
@@ -110,6 +113,9 @@ accepts every other `DeviceOptions` field (`UpdateDeviceOptions`):
 | `audio` | `AudioHelper` or `null` when media devices or the transport's input/output methods are unavailable |
 | `meeting` | `MeetingMedia` controller |
 | `messages` | `Messages` controller |
+| `blf` | `Blf` controller: busy lamps |
+| `voicemail` | `Voicemail` controller: messages waiting |
+| `presence` | `Presence` controller: published status |
 
 ### Methods
 
@@ -363,6 +369,41 @@ Types:
 
 Event: `receipt(receipt: TextReceipt)`.
 
+## `device.blf`, `device.voicemail` and `device.presence`
+
+See [Busy lamps, voicemail waiting and presence](presence.md).
+
+| Member | Meaning |
+| --- | --- |
+| `blf.capabilities()` / `voicemail.capabilities()` | `SubscriptionCapability` |
+| `presence.capabilities()` | `PresenceCapabilities`: `{ watch, publish }`, each a `SubscriptionCapability` |
+| `blf.watch(targets)` / `presence.watch(targets)` | Adds extensions or users of the device's own domain; resolves `SubscriptionResult`. Another domain rejects with `InvalidArgumentError` |
+| `voicemail.watch()` | Watches the device's own address |
+| `blf.unwatch(targets?)` / `presence.unwatch(targets?)` / `voicemail.unwatch()` | Stops watching the given targets, or all |
+| `blf.lines` / `presence.entries` | `ReadonlyMap` of `BlfLine` / `PresenceEntry`, by target as it was given |
+| `voicemail.state` | `VoicemailState`, or `null` before the platform has said |
+| `presence.publish({ status, note? })` | Publishes the signed-in user's status. `unknown`, or a note over 256 characters, rejects with `InvalidArgumentError` |
+| `presence.unpublish()` | Removes it |
+| `presence.published` | `PresencePublished` or `null` |
+
+Types:
+
+| Type | Shape |
+| --- | --- |
+| `SubscriptionCapability` | `{ status: 'supported' } \| { status: 'unsupported', reason }` |
+| `SubscriptionResult` | `{ status: 'ok' } \| { status: 'unsupported' \| 'refused' \| 'failed', reason }` |
+| `SubscriptionState` | `'pending' \| 'active' \| 'refused' \| 'terminated'` |
+| `BlfLine` | `{ target, state: BlfLineState, direction?: 'inbound' \| 'outbound', subscription, updatedAt }` |
+| `BlfLineState` | `'idle' \| 'ringing' \| 'busy' \| 'unknown'` |
+| `VoicemailState` | `{ waiting, newMessages?, oldMessages?, newUrgent?, oldUrgent?, subscription, updatedAt }` |
+| `PresenceEntry` | `{ target, status: PresenceStatus, note?, subscription, updatedAt }` |
+| `PresenceStatus` | `'available' \| 'away' \| 'busy' \| 'dnd' \| 'offline' \| 'unknown'` |
+| `PresencePublished` | `{ status: PresenceStatus, note? }` |
+
+Events: `blf` raises `line(line: BlfLine)`, `voicemail` raises
+`change(state: VoicemailState)` and `presence` raises
+`entry(entry: PresenceEntry)`.
+
 ## Multi-call controls
 
 Capabilities and guides are in [Multi-call controls](multi-call.md).
@@ -546,8 +587,9 @@ happens on the wire.
 
 | Member | Required | Meaning |
 | --- | --- | --- |
-| `capabilities?` | no | `TransportCapabilities`: `video?`, `hold?`, `multiCall?`, `mediaHandoff?`, `deviceHandoff?`. Omitted fields keep single-call/audio-only behavior, except `hold` which defaults supported unless `false` |
+| `capabilities?` | no | `TransportCapabilities`: `video?`, `hold?`, `multiCall?`, `mediaHandoff?`, `deviceHandoff?`, `subscriptions?`, `publish?`. Omitted fields keep single-call/audio-only behavior, except `hold` which defaults supported unless `false` |
 | `texting?` | no | `TransportTexting`; absence makes `device.messages.isSupported` false |
+| `subscriptions?` | no | `TransportSubscriptions`; without it, or without its capability flags, `device.blf`, `device.voicemail` and `device.presence` report `unsupported` |
 | `handlePushNotification?(payload)` | no | Returns normalized `PushNotification` or `null` |
 | `declinePushCall?(callId)` | no | Declines a parked pushed call |
 | `identity?`, `edge?`, `home?` | no | Platform metadata exposed on the device |
@@ -572,6 +614,18 @@ happens on the wire.
 `receiver: ((text: TransportText) => Promise<number>) | undefined`,
 `send(to, body, contentType): Promise<void>`. `TransportText` is
 `{ from, contentType: string | undefined, body, requestId }`.
+
+`TransportSubscriptions`: `subscribe(request, handlers): TransportSubscription`
+and `publish(request): Promise<TransportPublication>`. The request to subscribe
+is `{ target, event, accept, expires? }` with the event package `dialog`,
+`message-summary` or `presence`; the handlers are
+`onNotify({ body, contentType, initial? })` and
+`onState('pending' | 'active' | 'terminated', { reason?, status?, retryAfter? }?)`.
+The transport refreshes a subscription, and makes it again after a reconnect
+or a new token without a change of state; the first notification of each
+dialog then carries `initial: true`. `terminated` is its last word.
+The request to publish is `{ event: 'presence', contentType, body, expires? }`,
+and a publication has `update(body)` and `close()`.
 
 ### `TransportCall` (`Emitter<TransportCallEvents>`)
 
@@ -686,6 +740,10 @@ are thrown or rejected rather than emitted as `VoiceMLError`.
 - `Messages`, `MessagesEvents`, `SendTextOptions`, `SentTextMessage`,
   `TextMessage`, `TextMessageHandler`, `TextReceipt`, `TextMedia`,
   `TextReceiptStatus`.
+- `Blf`, `BlfEvents`, `BlfLine`, `BlfLineState`, `Voicemail`,
+  `VoicemailEvents`, `VoicemailState`, `Presence`, `PresenceCapabilities`,
+  `PresenceEntry`, `PresenceEvents`, `PresencePublished`, `PresenceStatus`,
+  `SubscriptionCapability`, `SubscriptionResult`, `SubscriptionState`.
 - `CallControlCapability`, `CallControlName`, `CallControlResult`,
   `CallControlSuccess`, `CallControlUnsupported`, `DeviceCallCapabilities`.
 - `PushAdapter`, `PushCallEndedNotification`, `PushIncomingCallNotification`,
@@ -697,6 +755,8 @@ are thrown or rejected rather than emitted as `VoiceMLError`.
   `PreflightTestStatus`.
 - `Transport`, `TransportCall`, `TransportCallEnd`, `TransportCallEvents`,
   `TransportCapabilities`, `TransportEvents`, `TransportText`,
-  `TransportTexting`; `CredentialsResolver`, `SipCredentials`,
+  `TransportTexting`, `TransportSubscriptions`, `TransportSubscribeRequest`,
+  `TransportSubscription`, `TransportSubscriptionHandlers`,
+  `TransportPublishRequest`, `TransportPublication`; `CredentialsResolver`, `SipCredentials`,
   `SipTransportOptions`; `Logger`, `LogLevel`, `LogLevelName`,
   `LogLevelNumber`; `TokenClaims`.

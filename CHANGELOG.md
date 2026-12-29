@@ -39,6 +39,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   say who is registered. `publish({ status, note })` publishes the signed-in
   user's own, which `unpublish()`, `unregister()` and `destroy()` remove. A
   published status does not change how calls are delivered.
+  All three are described in [docs/presence.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/presence.md).
 
 ### Fixed
 
