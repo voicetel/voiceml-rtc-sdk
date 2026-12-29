@@ -612,6 +612,138 @@ describe('camera and screen publishing', () => {
   });
 });
 
+describe('a microphone muted by a host', () => {
+  /** The service closes the publication of a microphone a host mutes, and says so with this event. */
+  async function hostMuted(): Promise<{ h: Harness; mic: ReturnType<typeof audioStream>; pc: FakeRTCPeerConnection }> {
+    const h = harness();
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    h.publisher.onMuted({ participantId: 'p1', mic: true });
+    await drain();
+    return { h, mic, pc: FakeRTCPeerConnection.instances[0]! };
+  }
+
+  it('is kept, and published again when the participant unmutes', async () => {
+    const { h, mic, pc } = await hostMuted();
+    expect(mic.track.enabled).toBe(false);
+    expect(mic.track.stopCount).toBe(0);
+    expect(pc.transceivers[0]!.stopped).toBe(1);
+    expect(h.patches.at(-1)).toEqual({ micMuted: true });
+    expect(h.publisher.getLocalAudioTrack()).toBe(mic.track);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.media.calls).toHaveLength(1);
+    expect(h.publishRequests.map((request) => request.tracks)).toEqual([
+      [{ mid: 'mid-1', source: 'mic' }], [{ mid: 'mid-2', source: 'mic' }],
+    ]);
+    expect(mic.track.enabled).toBe(true);
+    expect(h.patches.at(-1)).toEqual({ micMuted: false });
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: false });
+
+    // Published again, it is muted and unmuted in place as before.
+    expect(await h.publisher.setMicrophoneEnabled(false)).toEqual({ status: 'ok' });
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(2);
+  });
+
+  it('stays muted and closed when it cannot be published again, and the next unmute tries again', async () => {
+    const { h, mic } = await hostMuted();
+    h.signaling.publish.mockRejectedValueOnce(new Error('refused'));
+    expect(await h.publisher.setMicrophoneEnabled(true)).toMatchObject({ status: 'failed' });
+    expect(mic.track.enabled).toBe(false);
+    expect(mic.track.stopCount).toBe(0);
+    expect(h.patches.at(-1)).toEqual({ micMuted: true });
+    expect(h.stateRequests).toEqual([{ micMuted: false }]);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.publishRequests.at(-1)?.tracks).toEqual([{ mid: 'mid-3', source: 'mic' }]);
+    expect(mic.track.enabled).toBe(true);
+  });
+
+  it('is not published by another source that starts meanwhile', async () => {
+    const { h, mic } = await hostMuted();
+    h.media.queueVideo(videoStream().stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    expect(h.publishRequests.at(-1)?.tracks.map((track) => track.source)).toEqual(['camera']);
+    expect(mic.track.enabled).toBe(false);
+  });
+
+  it('stays muted when the host mutes again while it is published', async () => {
+    const { h, mic } = await hostMuted();
+    const answer = deferred<MeetingPublishResponse>();
+    h.signaling.publish.mockImplementationOnce(() => answer.promise);
+    const unmuting = h.publisher.setMicrophoneEnabled(true);
+    await waitFor(() => h.signaling.publish.mock.calls.length === 2);
+    h.publisher.onMuted({ participantId: 'p1', mic: true });
+    answer.resolve({ sdp: 'answer', tracks: [{ mid: 'mid-2', trackId: 'trk-mid-2' }] });
+    expect(await unmuting).toEqual({ status: 'failed', reason: 'The microphone was muted by a host.' });
+    await drain();
+    expect(mic.track.enabled).toBe(false);
+    expect(h.patches.at(-1)).toEqual({ micMuted: true });
+    expect(h.stateRequests).toEqual([{ micMuted: false }]);
+
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.signaling.publish).toHaveBeenCalledTimes(3);
+  });
+
+  it('stays muted when the mute overtakes an unmute that was already asked for', async () => {
+    const h = harness();
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    await h.publisher.setMicrophoneEnabled(false);
+    const unmuting = h.publisher.setMicrophoneEnabled(true);
+    h.publisher.onMuted({ participantId: 'p1', mic: true });
+    await unmuting;
+    await drain();
+    expect(mic.track.enabled).toBe(false);
+    expect(h.patches.at(-1)).toEqual({ micMuted: true });
+  });
+
+  it('takes another device while it is closed, and publishes that one', async () => {
+    const { h, mic } = await hostMuted();
+    const usb = audioStream('usb');
+    h.media.queueAudio(usb.stream);
+    expect(await h.publisher.selectMicrophone('mic-2')).toEqual({ status: 'ok' });
+    expect(mic.track.stopCount).toBe(1);
+    expect(usb.track.enabled).toBe(false);
+    expect(h.publishRequests).toHaveLength(1);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(usb.track.enabled).toBe(true);
+    expect(FakeRTCPeerConnection.instances[0]!.transceivers.at(-1)?.sender.track).toBe(usb.track);
+  });
+
+  it('comes back muted after a reconnect, already published', async () => {
+    const { h, mic } = await hostMuted();
+    expect(await h.publisher.restore()).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(2);
+    expect(mic.track.enabled).toBe(false);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(h.publishRequests).toHaveLength(2);
+    expect(mic.track.enabled).toBe(true);
+  });
+
+  it('is left alone when the publication the mute was about is gone, or the session closed', async () => {
+    const restored = harness();
+    const mic = audioStream();
+    restored.media.queueAudio(mic.stream);
+    await restored.publisher.setMicrophoneEnabled(true);
+    const restoring = restored.publisher.restore();
+    restored.publisher.onMuted({ participantId: 'p1', mic: true });
+    await restoring;
+    await drain();
+    expect(mic.track.enabled).toBe(false);
+    expect(await restored.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(restored.publishRequests).toHaveLength(2);
+
+    const { h, mic: kept } = await hostMuted();
+    h.signaling.publish.mockImplementationOnce(async () => { h.setState('closed'); throw new Error('gone'); });
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual(CLOSED);
+    expect(kept.track.enabled).toBe(false);
+  });
+});
+
 describe('adopting pre-join preview tracks', () => {
   it('publishes live preview tracks without a new capture, applies mute state and encodings, and owns them', async () => {
     vi.stubGlobal('MediaStream', FakeMediaStream);

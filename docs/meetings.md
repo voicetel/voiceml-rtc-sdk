@@ -258,7 +258,10 @@ budget mode is not `normal`. A browser that does not provide
   `unsupported` with the playback-disabled reason.
 - Forced mute events from the service (`muted`) mute the local microphone,
   stop the named camera/screen publications, update the room snapshot and emit
-  `muted`.
+  `muted`. The service closes the microphone's publication too, so the session
+  keeps the capture and the next `setMicrophoneEnabled(true)` publishes it
+  again without another permission prompt. If that fails, the call reports it
+  and the microphone stays muted.
 
 ## Receiving media and layers
 
