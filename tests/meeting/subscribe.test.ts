@@ -2,8 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error: ws has no bundled type declarations in this package.
 import WebSocket from 'ws';
 import { Meeting } from '../../src/meeting/session.js';
-import { createSubscriber } from '../../src/meeting/subscribe.js';
+import {
+  createSubscriber,
+  SUBSCRIBE_RETRY_BASE_DELAY_MS,
+  SUBSCRIBE_RETRY_MAX_DELAY_MS,
+} from '../../src/meeting/subscribe.js';
 import type { MeetingSubscriber, MeetingSubscribeContext, ReceivedMeetingTrack } from '../../src/meeting/subscribe.js';
+import { MeetingError } from '../../src/meeting/types.js';
 import type {
   MeetingAnswerRequest,
   MeetingBudgetMode,
@@ -91,6 +96,7 @@ interface Harness {
   stateRequests: MeetingStateRequest[];
   receivedTracks: ReceivedMeetingTrack[];
   removedTracks: ReceivedMeetingTrack[];
+  errors: MeetingError[];
   setView(view: MeetingParticipantsView): void;
   setClosed(closed: boolean): void;
   setPolicy(policy: MeetingPolicy): void;
@@ -117,6 +123,7 @@ function makeSubscriber(options: {
   const stateRequests: MeetingStateRequest[] = [];
   const receivedTracks: ReceivedMeetingTrack[] = [];
   const removedTracks: ReceivedMeetingTrack[] = [];
+  const errors: MeetingError[] = [];
   const signaling = {
     subscribe: vi.fn(async (request: MeetingSubscribeRequest) => {
       subscribeRequests.push(request);
@@ -152,6 +159,7 @@ function makeSubscriber(options: {
     getLocalAudioTrack: () => undefined,
     onTrackReceived: (received) => { receivedTracks.push(received); },
     onTrackRemoved: (received) => { removedTracks.push(received); },
+    onError: (error) => { errors.push(error); },
   };
   const subscriber = createSubscriber(context);
   return {
@@ -165,6 +173,7 @@ function makeSubscriber(options: {
     stateRequests,
     receivedTracks,
     removedTracks,
+    errors,
     setView: (next) => { currentView = next; },
     setClosed: (next) => { closed = next; },
     setPolicy: (next) => { context.policy = next; },
@@ -311,6 +320,7 @@ describe('subscribing and receiving tracks', () => {
     await waitFor(() => noRtc.subscribeRequests.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     await expect(noRtc.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    noRtc.subscriber.destroy();
 
     const missingMid = makeSubscriber({
       subscribe: async () => ({ sdp: 'offer', tracks: [] }),
@@ -319,6 +329,7 @@ describe('subscribing and receiving tracks', () => {
     await waitFor(() => missingMid.subscribeRequests.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     await expect(missingMid.subscriber.setLayer('c1', 'high')).resolves.toMatchObject({ status: 'failed' });
+    missingMid.subscriber.destroy();
 
     const answerFails = makeSubscriber();
     const remoteSpy = vi.spyOn(FakeReceivePeerConnection.prototype, 'setRemoteDescription')
@@ -328,6 +339,7 @@ describe('subscribing and receiving tracks', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     await expect(answerFails.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
     remoteSpy.mockRestore();
+    answerFails.subscriber.destroy();
   });
 
   it('rejects malformed subscribe responses and subscribe errors gracefully', async () => {
@@ -337,6 +349,7 @@ describe('subscribing and receiving tracks', () => {
     failedSubscribe.subscriber.onSnapshot(view([track('c1', 'p2', 'camera')]));
     await waitFor(() => failedSubscribe.subscribeRequests.length === 1);
     await expect(failedSubscribe.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    failedSubscribe.subscriber.destroy();
 
     const missingTracks = makeSubscriber({
       subscribe: async () => ({ sdp: 'offer', tracks: [{ trackId: 'c1', mid: '' }] }),
@@ -345,6 +358,7 @@ describe('subscribing and receiving tracks', () => {
     await waitFor(() => missingTracks.subscribeRequests.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     await expect(missingTracks.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    missingTracks.subscriber.destroy();
 
     const wrongTrack = makeSubscriber({
       subscribe: async () => ({ sdp: 'offer', tracks: [{ trackId: 'other', mid: 'rmid-1' }] }),
@@ -353,6 +367,7 @@ describe('subscribing and receiving tracks', () => {
     await waitFor(() => wrongTrack.subscribeRequests.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     await expect(wrongTrack.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    wrongTrack.subscriber.destroy();
   });
 });
 
@@ -676,6 +691,7 @@ describe('local speaking, usage, output devices and cleanup', () => {
     await waitFor(() => unsubFail.unsubscribeRequests.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     await expect(unsubFail.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+    unsubFail.subscriber.destroy();
 
     // Constructor failure is reported as unsupported/unavailable, and closed session refuses setLayer.
     FakeReceivePeerConnection.createdFailure = new Error('pc unavailable');
@@ -689,6 +705,7 @@ describe('local speaking, usage, output devices and cleanup', () => {
     await expect(pcFail.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({
       status: 'failed', reason: 'The meeting session is closed.',
     });
+    pcFail.subscriber.destroy();
   });
 
   it('resets the receive connection, keeps layer overrides and restarts usage on the new connection', async () => {
@@ -819,6 +836,177 @@ describe('local speaking, usage, output devices and cleanup', () => {
     resolveUnsubscribe({ sdp: 'stale-unsubscribe-offer' });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(unsub.answerRequests).toHaveLength(1);
+  });
+
+  it('retries a rate-limited subscribe after the backoff and receives the track', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const h = makeSubscriber({
+      subscribe: (request) => {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new MeetingError('rate_limited', 'Slow down.', 429));
+        return Promise.resolve({
+          sdp: 'offer-after-retry',
+          tracks: request.tracks.map((item) => ({ trackId: item.trackId, mid: 'rmid-retry' })),
+        });
+      },
+    });
+    h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.subscribeRequests).toHaveLength(1);
+    expect(h.answerRequests).toEqual([]);
+    expect(h.errors).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS - 1);
+    expect(h.subscribeRequests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.answerRequests).toEqual([{ sdp: 'answer:offer-after-retry' }]);
+    expect(h.errors).toEqual([]);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-retry', new FakeMediaTrack('audio', 'remote-mic'));
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({ trackId: 'm1', source: 'mic' });
+    h.subscriber.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('emits one error after repeated subscribe failures and clears its retry timer on reset and destroy', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber({
+      subscribe: () => Promise.reject(new MeetingError('rate_limited', 'Slow down.', 429)),
+    });
+    h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toMatchObject({ code: 'rate_limited', status: 429 });
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS * 2);
+    expect(h.subscribeRequests).toHaveLength(3);
+    expect(h.errors).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    h.subscriber.reset();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_MAX_DELAY_MS * 2);
+    expect(h.subscribeRequests).toHaveLength(3);
+    h.subscriber.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('unsubscribes staged media before retrying after an answer failure', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    h.signaling.answer.mockImplementationOnce(() => Promise.reject(new MeetingError('unavailable', 'answer failed')));
+    h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.subscribeRequests).toHaveLength(1);
+    expect(h.unsubscribeRequests).toEqual([]);
+    expect(h.subscriber.getReceivedTracks()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(h.unsubscribeRequests).toEqual([{ mids: ['rmid-1'] }]);
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.answerRequests).toHaveLength(1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-2', new FakeMediaTrack('audio', 'remote-mic'));
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({ trackId: 'm1', mid: 'rmid-2' });
+    h.subscriber.destroy();
+  });
+
+  it('sends an unsubscribe that failed again on the next reconcile', async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const h = makeSubscriber({
+      unsubscribe: () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(new MeetingError('unavailable', 'unsubscribe failed'));
+        return Promise.resolve({});
+      },
+    });
+    h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.answerRequests).toHaveLength(1);
+
+    h.subscriber.onTrackUnpublished(track('m1', 'p2', 'mic'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.unsubscribeRequests).toEqual([{ mids: ['rmid-1'] }]);
+    expect(h.subscriber.getReceivedTracks()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(h.unsubscribeRequests).toEqual([{ mids: ['rmid-1'] }, { mids: ['rmid-1'] }]);
+    expect(h.subscribeRequests).toHaveLength(1);
+    h.subscriber.destroy();
+  });
+
+  it('keeps valid subscriptions and retries only the track missing a mid', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const h = makeSubscriber({
+      subscribe: (request) => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve({
+            sdp: 'first-offer',
+            tracks: [{ trackId: request.tracks[0]!.trackId, mid: 'rmid-1' }],
+          });
+        }
+        return Promise.resolve({
+          sdp: 'second-offer',
+          tracks: request.tracks.map((item) => ({ trackId: item.trackId, mid: 'rmid-2' })),
+        });
+      },
+    });
+    const tracks = [track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')];
+    h.subscriber.onSnapshot(view(tracks));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.subscribeRequests).toHaveLength(1);
+    expect(h.answerRequests).toHaveLength(1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-1', new FakeMediaTrack('video', 'remote-track-1'));
+    expect(h.subscriber.getReceivedTrack('c1')).toMatchObject({ trackId: 'c1', mid: 'rmid-1' });
+
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'm1' }]);
+    expect(h.answerRequests).toHaveLength(2);
+    pc.emitTrack('rmid-2', new FakeMediaTrack('audio', 'remote-track-2'));
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({ trackId: 'm1', mid: 'rmid-2' });
+    h.subscriber.destroy();
+  });
+
+  it('emits one session error after repeated subscription failures and then receives', async () => {
+    vi.useRealTimers();
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const server = new FakeMeetingServer({
+      snapshot: {
+        roomId: 'room-1',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [{ id: 'r1', participantId: 'p2', source: 'mic' }],
+      },
+    });
+    server.failNext('subscribe', 429, 'rate_limited', 'Slow down.');
+    server.failNext('subscribe', 429, 'rate_limited', 'Slow down.');
+    await server.start();
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor });
+    const errors: MeetingError[] = [];
+    session.on('error', (error) => errors.push(error));
+    try {
+      await waitFor(() => errors.length === 1 && server.requestsFor('answer').length === 1, 5000);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ code: 'rate_limited', status: 429 });
+      expect(server.requestsFor('subscribe')).toHaveLength(3);
+      const pc = FakeReceivePeerConnection.instances[0]!;
+      pc.emitTrack('mid-1', new FakeMediaTrack('audio', 'remote-mic'));
+      expect(session.remoteTracks).toHaveLength(1);
+    } finally {
+      session.destroy();
+      await server.stop();
+    }
   });
 
   it('works through a session and the fake meeting server', async () => {

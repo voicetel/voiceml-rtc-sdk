@@ -3,11 +3,14 @@
 // policy, reports the local speaking transitions and periodic received bytes,
 // and drops video subscriptions cleanly when the room becomes audio-only.
 
+import { reportUncaught } from '../emitter.js';
 import { SpeakingDetector } from './speaking.js';
 import {
+  MeetingError,
   type MeetingActionResult,
   type MeetingAnswerRequest,
   type MeetingBudgetMode,
+  type MeetingErrorCode,
   type MeetingIceServer,
   type MeetingLayer,
   type MeetingLayersRequest,
@@ -24,6 +27,22 @@ import {
   type MeetingUsageRequest,
 } from './types.js';
 import { UsageReporter } from './usage.js';
+
+/** The delay before the first reconcile retry. */
+export const SUBSCRIBE_RETRY_BASE_DELAY_MS = 500;
+/** The longest delay between reconcile retries. */
+export const SUBSCRIBE_RETRY_MAX_DELAY_MS = 10_000;
+const REPORT_AFTER_FAILURES = 2;
+const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
+  'removed',
+  'ended',
+  'unauthorized',
+  'room_full',
+  'locked',
+  'budget_blocked',
+  'not_allowed',
+  'not_configured',
+]);
 
 export interface MeetingSubscribeSignaling {
   subscribe(request: MeetingSubscribeRequest, signal?: AbortSignal): Promise<MeetingSubscribeResponse>;
@@ -47,6 +66,8 @@ export interface MeetingSubscribeContext {
   onTrackReceived?(track: ReceivedMeetingTrack): void;
   /** Called once when a received remote track leaves (unsubscribe, end, mode change, reset, terminal or destroy). */
   onTrackRemoved?(track: ReceivedMeetingTrack): void;
+  /** Called once per persistent reconcile failure with the service's error. */
+  onError?(error: MeetingError): void;
 }
 
 /** One remote media track received and mapped to its participant and source. */
@@ -217,6 +238,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private generation = 0;
   private chain: Promise<void> = Promise.resolve();
   private abortController = new AbortController();
+  private readonly pendingUnsubscribe = new Set<string>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private failureCount = 0;
+  private errorReported = false;
   private speakingTrack: MediaStreamTrack | undefined;
   private speaking: SpeakingDetector | undefined;
   private usage: UsageReporter | undefined;
@@ -231,7 +256,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     const generation = this.generation;
     const signal = this.abortController.signal;
     const guarded = async (): Promise<MeetingActionResult> => {
-      if (this.destroyed || generation !== this.generation) {
+      if (this.isUnavailable()) return failed('The meeting session is closed.');
+      if (generation !== this.generation) {
         return failed('The meeting session changed while reconciling subscriptions.');
       }
       return operation(signal);
@@ -239,6 +265,80 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     const next = this.chain.then(guarded, guarded);
     this.chain = next.then(() => undefined, () => undefined);
     return next;
+  }
+
+  private triggerReconcile(): void {
+    const generation = this.generation;
+    void this.run((signal) => this.reconcile(signal)).then((result) => {
+      this.afterReconcile(result, generation);
+    });
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+  }
+
+  private afterReconcile(result: MeetingActionResult, generation: number): void {
+    if (result.status === 'ok') {
+      if (generation === this.generation) {
+        this.failureCount = 0;
+        this.errorReported = false;
+        this.clearRetryTimer();
+      }
+      return;
+    }
+    if (this.isUnavailable() || generation !== this.generation) return;
+    const error = this.asMeetingError(result);
+    if (TERMINAL_CODES.has(error.code)) {
+      if (!this.errorReported) {
+        this.errorReported = true;
+        this.reportError(error);
+      }
+      return;
+    }
+    this.failureCount += 1;
+    if (this.failureCount >= REPORT_AFTER_FAILURES && !this.errorReported) {
+      this.errorReported = true;
+      this.reportError(error);
+    }
+    this.scheduleRetry(generation);
+  }
+
+  private asMeetingError(result: MeetingActionResult): MeetingError {
+    if (result.originalError instanceof MeetingError) return result.originalError;
+    const message = result.reason !== undefined && result.reason !== ''
+      ? result.reason
+      : 'The meeting subscription failed.';
+    if (result.originalError !== undefined) {
+      return new MeetingError('unavailable', message, undefined, { cause: result.originalError });
+    }
+    return new MeetingError('unavailable', message);
+  }
+
+  private reportError(error: MeetingError): void {
+    if (this.context.onError === undefined) return;
+    try {
+      this.context.onError(error);
+    } catch (thrown) {
+      reportUncaught(thrown);
+    }
+  }
+
+  private scheduleRetry(generation: number): void {
+    if (this.isUnavailable() || generation !== this.generation) return;
+    this.clearRetryTimer();
+    const delay = Math.min(
+      SUBSCRIBE_RETRY_MAX_DELAY_MS,
+      SUBSCRIBE_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, this.failureCount - 1),
+    );
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.isUnavailable() || generation !== this.generation) return;
+      this.triggerReconcile();
+    }, delay);
   }
 
   private isUnavailable(): boolean {
@@ -333,32 +433,32 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
         this.announced.set(track.id, track);
       }
     }
-    void this.run((signal) => this.reconcile(signal));
+    this.triggerReconcile();
   }
 
   onTrackPublished(track: MeetingTrack): void {
     if (this.destroyed || track.participantId === this.context.participantId) return;
     this.announced.set(track.id, track);
-    void this.run((signal) => this.reconcile(signal));
+    this.triggerReconcile();
   }
 
   onTrackUnpublished(track: MeetingTrack): void {
     if (this.destroyed) return;
     this.announced.delete(track.id);
-    void this.run((signal) => this.reconcile(signal));
+    this.triggerReconcile();
   }
 
   onPolicy(policy: MeetingPolicy): void {
     if (this.destroyed) return;
     this.policy = policy;
     this.mode = policy.budgetMode;
-    void this.run((signal) => this.reconcile(signal));
+    this.triggerReconcile();
   }
 
   onMode(mode: MeetingBudgetMode): void {
     if (this.destroyed) return;
     this.mode = mode;
-    void this.run((signal) => this.reconcile(signal));
+    this.triggerReconcile();
   }
 
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void {
@@ -471,13 +571,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     tracks: MeetingTrack[],
     request: MeetingSubscribeRequest,
     response: MeetingSubscribeResponse,
-  ): SubscribedTrack[] | undefined {
+  ): { pending: SubscribedTrack[]; missing: MeetingTrack[] } {
     const pending: SubscribedTrack[] = [];
+    const missing: MeetingTrack[] = [];
     for (const track of tracks) {
       const assigned = response.tracks.find((item) => item.trackId === track.id);
       if (assigned === undefined || assigned.mid === '') {
-        this.rollbackSubscription(pending);
-        return undefined;
+        missing.push(track);
+        continue;
       }
       const subscribed: SubscribedTrack = { track, mid: assigned.mid };
       if (isVideoSource(track.source)) {
@@ -489,7 +590,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       this.subscribed.set(track.id, subscribed);
       this.mids.set(assigned.mid, track.id);
     }
-    return pending;
+    return { pending, missing };
   }
 
   private async subscribeTracks(tracks: MeetingTrack[], signal: AbortSignal): Promise<MeetingActionResult> {
@@ -503,8 +604,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     if (this.isUnavailable()) return failed('The meeting session is closed.');
     if (generation !== this.generation) return failed('The meeting session changed while subscribing.');
-    const pending = this.stageSubscriptions(tracks, request, response);
-    if (pending === undefined) {
+    const { pending, missing } = this.stageSubscriptions(tracks, request, response);
+    if (pending.length === 0) {
       return failed('The meeting service did not return a media identifier for a subscribed track.');
     }
     const answered = await this.answerServerOffer(response.sdp, signal);
@@ -512,11 +613,15 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       this.rollbackSubscription(pending);
       return answered;
     }
+    if (missing.length > 0) {
+      return failed('The meeting service did not return a media identifier for a subscribed track.');
+    }
     return ok();
   }
 
   private rollbackSubscription(subscriptions: SubscribedTrack[]): void {
     for (const subscribed of subscriptions) {
+      if (subscribed.mid !== '') this.pendingUnsubscribe.add(subscribed.mid);
       this.subscribed.delete(subscribed.track.id);
       this.mids.delete(subscribed.mid);
       this.layers.delete(subscribed.track.id);
@@ -532,9 +637,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   }
 
   private async unsubscribeSubscribed(subscriptions: SubscribedTrack[], signal: AbortSignal): Promise<MeetingActionResult> {
-    const mids: string[] = [];
     for (const subscribed of subscriptions) {
-      mids.push(subscribed.mid);
+      if (subscribed.mid !== '') this.pendingUnsubscribe.add(subscribed.mid);
       this.subscribed.delete(subscribed.track.id);
       this.mids.delete(subscribed.mid);
       this.layers.delete(subscribed.track.id);
@@ -549,19 +653,26 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
         }
       }
     }
-    const presentMids = mids.filter((mid) => mid !== '');
-    if (presentMids.length === 0) return ok();
+    return this.flushPendingUnsubscribes(signal);
+  }
+
+  private async flushPendingUnsubscribes(signal: AbortSignal): Promise<MeetingActionResult> {
+    if (this.pendingUnsubscribe.size === 0) return ok();
+    const mids = [...this.pendingUnsubscribe];
     const generation = this.generation;
     let response: MeetingUnsubscribeResponse;
     try {
-      response = await this.context.signaling.unsubscribe({ mids: presentMids }, signal);
+      response = await this.context.signaling.unsubscribe({ mids }, signal);
     } catch (error) {
       return failed('The meeting tracks could not be unsubscribed.', error);
     }
+    if (this.isUnavailable()) return failed('The meeting session is closed.');
     if (generation !== this.generation) return failed('The meeting session changed while unsubscribing.');
     if (typeof response.sdp === 'string' && response.sdp !== '') {
-      return this.answerServerOffer(response.sdp, signal);
+      const answered = await this.answerServerOffer(response.sdp, signal);
+      if (answered.status !== 'ok') return answered;
     }
+    for (const mid of mids) this.pendingUnsubscribe.delete(mid);
     return ok();
   }
 
@@ -573,6 +684,9 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (removals.length > 0) {
       const removed = await this.unsubscribeSubscribed(removals, signal);
       if (removed.status !== 'ok') return removed;
+    } else if (this.pendingUnsubscribe.size > 0) {
+      const flushed = await this.flushPendingUnsubscribes(signal);
+      if (flushed.status !== 'ok') return flushed;
     }
     if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     const additions = [...this.announced.values()].filter((track) =>
@@ -588,6 +702,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   reset(): void {
     if (this.destroyed) return;
     this.generation += 1;
+    this.clearRetryTimer();
+    this.failureCount = 0;
+    this.errorReported = false;
+    this.pendingUnsubscribe.clear();
     this.abortController.abort();
     this.abortController = new AbortController();
     this.chain = Promise.resolve();
@@ -625,6 +743,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private shutdown(): void {
     this.destroyed = true;
     this.generation += 1;
+    this.clearRetryTimer();
+    this.failureCount = 0;
+    this.errorReported = false;
+    this.pendingUnsubscribe.clear();
     this.abortController.abort();
     this.chain = Promise.resolve();
     this.stopSpeaking();
