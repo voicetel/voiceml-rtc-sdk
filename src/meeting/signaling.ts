@@ -34,6 +34,20 @@ import {
 const DEFAULT_CLIENT: MeetingClientInfo = { name: '@voicetel.com/voiceml-rtc', version: VERSION };
 const ROLES: readonly MeetingRole[] = ['host', 'member', 'guest', 'phone'];
 
+/** The maximum time one meeting signaling request may take. */
+export const MEETING_REQUEST_TIMEOUT_MS = 10_000;
+/** The shorter bound on the leave request so closing a session never hangs. */
+export const MEETING_LEAVE_TIMEOUT_MS = 2_000;
+/** The maximum time opening the event socket may take. */
+export const MEETING_EVENT_OPEN_TIMEOUT_MS = 10_000;
+/** The message of a signaling request that exceeded its deadline. */
+export const MEETING_REQUEST_TIMEOUT_MESSAGE = 'The meeting service did not answer in time.';
+
+interface MeetingRequestOptions {
+  timeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+}
+
 /** The implementation seams `Meeting.connect()` lets a non-browser host pass. */
 export interface MeetingSignalingOptions {
   url: string;
@@ -211,6 +225,7 @@ export class MeetingSignaling {
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
   private readonly capabilities: MeetingClientCapabilities;
+  private readonly pending = new Set<(error: MeetingError) => void>();
 
   constructor(options: MeetingSignalingOptions) {
     this.baseUrl = normalizeMeetingUrl(options.url);
@@ -237,76 +252,136 @@ export class MeetingSignaling {
     return validateSessionResponse(raw);
   }
 
-  async publish(request: MeetingPublishRequest): Promise<MeetingPublishResponse> {
-    return (await this.request('/publish', request)) as MeetingPublishResponse;
+  async publish(request: MeetingPublishRequest, signal?: AbortSignal): Promise<MeetingPublishResponse> {
+    return (await this.request('/publish', request, { signal })) as MeetingPublishResponse;
   }
 
-  async unpublish(request: MeetingUnpublishRequest): Promise<MeetingUnpublishResponse> {
-    return (await this.request('/unpublish', request)) as MeetingUnpublishResponse;
+  async unpublish(request: MeetingUnpublishRequest, signal?: AbortSignal): Promise<MeetingUnpublishResponse> {
+    return (await this.request('/unpublish', request, { signal })) as MeetingUnpublishResponse;
   }
 
-  async subscribe(request: MeetingSubscribeRequest): Promise<MeetingSubscribeResponse> {
-    return (await this.request('/subscribe', request)) as MeetingSubscribeResponse;
+  async subscribe(request: MeetingSubscribeRequest, signal?: AbortSignal): Promise<MeetingSubscribeResponse> {
+    return (await this.request('/subscribe', request, { signal })) as MeetingSubscribeResponse;
   }
 
-  async answer(request: MeetingAnswerRequest): Promise<void> {
-    await this.request('/answer', request);
+  async answer(request: MeetingAnswerRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/answer', request, { signal });
   }
 
-  async layers(request: MeetingLayersRequest): Promise<void> {
-    await this.request('/layers', request);
+  async layers(request: MeetingLayersRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/layers', request, { signal });
   }
 
-  async unsubscribe(request: MeetingUnsubscribeRequest): Promise<MeetingUnsubscribeResponse> {
-    return (await this.request('/unsubscribe', request)) as MeetingUnsubscribeResponse;
+  async unsubscribe(request: MeetingUnsubscribeRequest, signal?: AbortSignal): Promise<MeetingUnsubscribeResponse> {
+    return (await this.request('/unsubscribe', request, { signal })) as MeetingUnsubscribeResponse;
   }
 
-  async state(request: MeetingStateRequest): Promise<void> {
-    await this.request('/state', request);
+  async state(request: MeetingStateRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/state', request, { signal });
   }
 
-  async usage(request: MeetingUsageRequest): Promise<void> {
-    await this.request('/usage', request);
+  async usage(request: MeetingUsageRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/usage', request, { signal });
   }
 
-  async chat(request: MeetingChatRequest): Promise<void> {
-    await this.request('/chat', request);
+  async chat(request: MeetingChatRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/chat', request, { signal });
   }
 
-  async reaction(request: MeetingReactionRequest): Promise<void> {
-    await this.request('/reaction', request);
+  async reaction(request: MeetingReactionRequest, signal?: AbortSignal): Promise<void> {
+    await this.request('/reaction', request, { signal });
   }
 
   async leave(): Promise<void> {
-    await this.request('/leave', {});
+    await this.request('/leave', {}, { timeoutMs: MEETING_LEAVE_TIMEOUT_MS });
   }
 
-  private async request(path: string, body: unknown): Promise<unknown> {
+  /** Aborts every request still waiting on the service, closing its timer. */
+  cancelPending(): void {
+    const error = new MeetingError('unavailable', 'The meeting session was closed.');
+    for (const cancel of [...this.pending]) {
+      cancel(error);
+    }
+  }
+
+  private async request(path: string, body: unknown, options: MeetingRequestOptions = {}): Promise<unknown> {
     const url = `${this.baseUrl}/meet/v1${path}`;
-    let response: Response;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let done = false;
+    let rejectDeadline!: (error: MeetingError) => void;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      rejectDeadline = reject;
+    });
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      options.signal?.removeEventListener('abort', onAbort);
+      this.pending.delete(cancel);
+    };
+    const cancel = (error: MeetingError): void => {
+      if (done) return;
+      done = true;
+      cleanup();
+      rejectDeadline(error);
+      controller.abort();
+    };
+    const onAbort = (): void => {
+      cancel(new MeetingError('unavailable', 'The meeting request was cancelled.'));
+    };
+    this.pending.add(cancel);
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+    if (!done) {
+      timer = setTimeout(() => {
+        cancel(new MeetingError('unavailable', MEETING_REQUEST_TIMEOUT_MESSAGE));
+      }, options.timeoutMs ?? MEETING_REQUEST_TIMEOUT_MS);
+    }
+
+    const exchange = async (): Promise<unknown> => {
+      if (done) {
+        throw new MeetingError('unavailable', 'The meeting request was cancelled.');
+      }
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.token}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        throw new MeetingError('unavailable', 'The meeting service could not be reached.', undefined, { cause: error });
+      }
+      let text: string;
+      try {
+        text = await response.text();
+      } catch (error) {
+        throw new MeetingError('unavailable', 'The meeting service response could not be read.', response.status, { cause: error });
+      }
+      if (!response.ok) {
+        throw parseErrorBody(response.status, text);
+      }
+      return parseJsonBody(response.status, text);
+    };
+
     try {
-      response = await this.fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.token}`,
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      throw new MeetingError('unavailable', 'The meeting service could not be reached.', undefined, { cause: error });
+      return await Promise.race([exchange(), deadline]);
+    } finally {
+      done = true;
+      cleanup();
     }
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (error) {
-      throw new MeetingError('unavailable', 'The meeting service response could not be read.', response.status, { cause: error });
-    }
-    if (!response.ok) {
-      throw parseErrorBody(response.status, text);
-    }
-    return parseJsonBody(response.status, text);
   }
 }
 
@@ -349,12 +424,37 @@ export class MeetingEventConnection {
   open(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const clearTimer = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
       const fail = (error: MeetingError): void => {
         if (!settled) {
           settled = true;
+          clearTimer();
           reject(error);
         }
       };
+      const succeed = (): void => {
+        if (!settled) {
+          settled = true;
+          clearTimer();
+          resolve();
+        }
+      };
+      timer = setTimeout(() => {
+        this.closedByUs = true;
+        this.stopHeartbeat();
+        fail(new MeetingError('unavailable', 'The meeting event connection did not open in time.'));
+        try {
+          this.socket.close();
+        } catch {
+          // The socket was already closing or closed.
+        }
+      }, MEETING_EVENT_OPEN_TIMEOUT_MS);
       this.socket.addEventListener('open', () => {
         if (this.closedByUs) {
           return;
@@ -366,10 +466,7 @@ export class MeetingEventConnection {
           return;
         }
         this.startHeartbeat();
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
+        succeed();
       });
       this.socket.addEventListener('message', (event) => {
         this.onMessage((event as MessageEvent).data);
@@ -379,6 +476,7 @@ export class MeetingEventConnection {
       });
       this.socket.addEventListener('close', (event) => {
         const info = event as CloseEvent;
+        clearTimer();
         this.handleClose(info.code, info.reason, fail, settled);
       });
     });

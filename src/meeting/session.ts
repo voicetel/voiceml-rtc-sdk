@@ -14,6 +14,7 @@ import { createRecorder } from './recorder.js';
 import { createRecovery } from './recovery.js';
 import type { MeetingRecovery } from './recovery.js';
 import {
+  MEETING_REQUEST_TIMEOUT_MESSAGE,
   MeetingEventConnection,
   MeetingSignaling,
   normalizeMeetingUrl,
@@ -380,7 +381,13 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.closing = true;
     try {
       if (send) {
-        await this.signaling.leave();
+        try {
+          await this.signaling.leave();
+        } catch (error) {
+          if (!(error instanceof MeetingError && error.message === MEETING_REQUEST_TIMEOUT_MESSAGE)) {
+            throw error;
+          }
+        }
       }
     } finally {
       this.finish('left');
@@ -442,12 +449,12 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       this.playback = this.options.playAudio ? new MeetingPlayback() : undefined;
       this.subscriber = createSubscriber({
         signaling: {
-          subscribe: (request) => this.signaling.subscribe(request),
-          answer: (request) => this.signaling.answer(request),
-          layers: (request) => this.signaling.layers(request),
-          unsubscribe: (request) => this.signaling.unsubscribe(request),
-          usage: (request) => this.signaling.usage(request),
-          state: (request) => this.signaling.state(request),
+          subscribe: (request, signal) => this.signaling.subscribe(request, signal),
+          answer: (request, signal) => this.signaling.answer(request, signal),
+          layers: (request, signal) => this.signaling.layers(request, signal),
+          unsubscribe: (request, signal) => this.signaling.unsubscribe(request, signal),
+          usage: (request, signal) => this.signaling.usage(request, signal),
+          state: (request, signal) => this.signaling.state(request, signal),
         },
         policy: this.policyValue,
         iceServers: this.iceServersValue,
@@ -888,6 +895,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     };
     const events = this.events;
     this.events = undefined;
+    attempt(() => this.signaling.cancelPending());
     attempt(() => events?.close());
     attempt(() => this.publisher?.onTerminal(reason));
     attempt(() => this.publisher?.destroy());

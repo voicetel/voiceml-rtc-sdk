@@ -80,9 +80,10 @@ describe('MeetingSession reconnect races (#436)', () => {
     expect(session.state).toBe(MeetingState.Closed);
     gate.resolve();
 
-    // Give the reconnect every chance to (wrongly) open a socket.
+    // Give the reconnect every chance to (wrongly) open a socket. The
+    // canceled session request's aborted signal prevents it reaching the server.
     await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(server.requestsFor('session')).toHaveLength(2);
+    expect(server.requestsFor('session')).toHaveLength(1);
     expect(sockets).toBe(1);
     expect(states).toEqual([MeetingState.Reconnecting, MeetingState.Closed]);
     expect(session.state).toBe(MeetingState.Closed);
