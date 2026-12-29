@@ -277,6 +277,18 @@ bytes and elapsed seconds every 10 seconds from `RTCPeerConnection` statistics
 (`POST /meet/v1/usage`), and releases its peer connection and remote tracks
 on reset, leave, removal or destruction.
 
+Reconcile runs are serialized on one chain. When subscribing, answering or
+unsubscribing fails with a retryable error (for example `rate_limited` or
+`unavailable`), the subscriber retries with exponential backoff from 500 ms up
+to 10 seconds and keeps the subscription state that succeeded. After two
+consecutive failures it emits one `error` with the service's code until a
+reconcile succeeds. A failed answer records the staged media identifiers and
+sends `/meet/v1/unsubscribe` for them before subscribing again; a failed
+unsubscribe keeps its media identifiers and sends them again on the next
+reconcile. A track whose subscribe response omits its media identifier is
+retried alone without rolling back the other tracks. `reset()`, terminal
+states and `destroy()` clear the retry timer and pending unsubscribes.
+
 `session.remoteTracks` is the frozen list of received
 `MeetingRemoteTrack` objects: `trackId`, `participantId`, `source`, `kind`
 (`audio` or `video`), `track`, `stream` (one stream per track, ready for
