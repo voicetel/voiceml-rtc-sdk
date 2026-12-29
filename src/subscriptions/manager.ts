@@ -301,11 +301,11 @@ export class SubscriptionManager {
     return fresh;
   }
 
-  /** Lets go of what a target stood for in a domain the device has left. */
+  /** Lets go of what a target stood for in a domain the device has left, including a watch waiting for its retry. */
   private supersede(records: readonly WatchRecord[]): void {
     for (const { target, address, event } of records) {
       for (const old of this.records(event)) {
-        if (old.state === 'refused' && old.target === target && old.address !== address) {
+        if (old.state !== 'active' && old.target === target && old.address !== address) {
           void this.remove(old);
         }
       }

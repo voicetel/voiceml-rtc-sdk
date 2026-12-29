@@ -168,6 +168,42 @@ describe('a token for another user', () => {
     expect(targets(registrar)).toEqual([`1001@${REAL}`, `bob@${REAL}`, `carol@${REAL}`]);
   });
 
+  it('keeps a re-watched target active when the old domain watch is still waiting for its retry, and unwatch leaves no record', async () => {
+    const { registrar, device, blf, presence } = rig();
+    await Promise.all([device.register(), tick(20)]);
+    await blf.watch(['1001']);
+    await presence.watch(['1001']);
+    await tick(20);
+    expect(lamps(device)).toEqual([['1001', 'active']]);
+    expect(presence.entries.get('1001')?.subscription).toBe('active');
+
+    registrar.script.registeredDomain = OTHER;
+    device.updateToken(tokenFor('bob'));
+    await tick(200);
+    expect(lamps(device)).toEqual([['1001', 'terminated']]);
+    expect(presence.entries.get('1001')?.subscription).toBe('terminated');
+
+    // Re-watch in the named new domain before the old watch's 2 s retry fires.
+    await blf.watch(['1001']);
+    await presence.watch(['1001']);
+    await tick(20);
+    expect(lamps(device)).toEqual([['1001', 'active']]);
+    expect(presence.entries.get('1001')?.subscription).toBe('active');
+
+    // The old retry would have fired by now; the new watch stays active.
+    await tick(2_500);
+    expect(lamps(device)).toEqual([['1001', 'active']]);
+    expect(presence.entries.get('1001')?.subscription).toBe('active');
+    expect(targets(registrar)).toEqual([`1001@${OTHER}`, `1001@${OTHER}`]);
+
+    await blf.unwatch(['1001']);
+    await presence.unwatch(['1001']);
+    await tick(20);
+    expect(blf.lines.size).toBe(0);
+    expect(presence.entries.size).toBe(0);
+    expect(targets(registrar)).toEqual([]);
+  });
+
   it.each([0, 5_000])('in a different domain ends them as refused, with an answer after %i ms, and follows that user\'s own mailbox', async (wait) => {
     const { registrar, device, blf, presence } = await watching();
     registrar.script.registeredDomain = OTHER;

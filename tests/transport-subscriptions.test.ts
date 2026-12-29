@@ -595,6 +595,35 @@ describe('a watch that ended', () => {
     over.release();
   });
 
+  it('lets go of a terminated watch when its target is re-watched in another domain before the retry', async () => {
+    const transport = new PresenceTransport();
+    let own = OWN;
+    const over = new SubscriptionManager(transport, { ownAddress: () => own });
+    const seen = surface();
+    await over.watch(['1001'], watchOptions(seen));
+    own = 'sip:bob@other.vml.voice.tel';
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'identity' });
+    expect(over.all('dialog')[0]).toMatchObject({ address: address('1001'), state: 'terminated' });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await expect(over.watch(['1001'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    expect(over.all('dialog').map((watch) => [watch.address, watch.state])).toEqual([
+      ['sip:1001@other.vml.voice.tel', 'pending'],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    transport.subscriptions.state('sip:1001@other.vml.voice.tel', 'dialog', 'active');
+    await tick(2_100);
+    expect(over.all('dialog').map((watch) => [watch.address, watch.state])).toEqual([
+      ['sip:1001@other.vml.voice.tel', 'active'],
+    ]);
+    expect(seen.onState).not.toHaveBeenCalledWith('refused', expect.anything(), address('1001'));
+
+    await expect(over.unwatch('dialog', ['1001'])).resolves.toEqual({ status: 'ok' });
+    expect(over.all('dialog')).toEqual([]);
+    over.release();
+  });
+
   it('is asked for again no more once the device is destroyed', async () => {
     const transport = new PresenceTransport();
     const over = manager(transport);
