@@ -27,6 +27,7 @@ import {
   FakeMediaStream,
   FakeMediaTrack,
   FakeRTCPeerConnection,
+  SlowGatheringConnection,
   type FakeTransceiver,
 } from '../helpers/fake-meeting-media.js';
 
@@ -174,38 +175,6 @@ async function settles<T>(promise: Promise<T>, timeoutMs = 300): Promise<
     ]);
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/**
- * A connection whose ICE gathering waits for the test after every local
- * description, as it does behind a slow relay: the gathering event or the
- * publisher's limit ends the wait.
- */
-class SlowGatheringConnection extends FakeRTCPeerConnection {
-  private readonly gatheringListeners = new Set<() => void>();
-
-  override async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
-    await super.setLocalDescription(description);
-    this.iceGatheringState = 'gathering';
-  }
-
-  override addEventListener(type?: string, listener?: () => void): void {
-    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.add(listener);
-  }
-
-  override removeEventListener(type?: string, listener?: () => void): void {
-    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.delete(listener);
-  }
-
-  get gatheringListenerCount(): number {
-    return this.gatheringListeners.size;
-  }
-
-  /** The browser's event once every candidate is in. */
-  completeGathering(): void {
-    this.iceGatheringState = 'complete';
-    for (const listener of [...this.gatheringListeners]) listener();
   }
 }
 
