@@ -135,10 +135,12 @@ export interface TransportSubscribeRequest {
  * decision. A `status` is the SIP status the platform refused it with, a
  * `reason` the reason a terminating `NOTIFY` gave or a word of the
  * transport's own, and `retryAfter` the seconds the platform asked to be
- * left alone for.
+ * left alone for. `initial` marks the first notification of a dialog, also
+ * of one the transport made again by itself: the versions of the documents
+ * start again there.
  */
 export interface TransportSubscriptionHandlers {
-  onNotify(notification: { body: string; contentType: string }): void;
+  onNotify(notification: { body: string; contentType: string; initial?: boolean }): void;
   onState(state: 'pending' | 'active' | 'terminated', detail?: { reason?: string; status?: number; retryAfter?: number }): void;
 }
 

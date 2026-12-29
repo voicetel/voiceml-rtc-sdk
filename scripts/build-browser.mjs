@@ -83,8 +83,13 @@ export const BUNDLES = Object.freeze({
  * The subscription manager that caps those watches and asks for them again is
  * not in the bundle until the device wiring imports it, so a further rise is
  * expected for that.
+ *
+ * Busy lamp field is what imports it: with the manager come the entries the
+ * presence surfaces share, an XML reader that needs no DOMParser and takes
+ * linear time on hostile input, and the dialog-info document. About 13 KB
+ * minified and 4.4 KB gzipped.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 645_000, gzipped: 162_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 658_000, gzipped: 166_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

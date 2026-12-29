@@ -406,7 +406,7 @@ describe('a watch that ended', () => {
     const waits = [2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300];
     for (const [index, seconds] of waits.entries()) {
       transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'deactivated' });
-      expect(seen.onState).toHaveBeenLastCalledWith('terminated', { reason: 'deactivated' });
+      expect(seen.onState).toHaveBeenLastCalledWith('terminated', { reason: 'deactivated' }, address('1001'));
       expect(over.at('1001', 'dialog')).toMatchObject({ state: 'terminated', attempts: index + 1, detail: { reason: 'deactivated' } });
       const made = transport.subscriptions.made.length;
       await tick(seconds * 1_000 - 1);
@@ -414,7 +414,7 @@ describe('a watch that ended', () => {
       await tick(1);
       expect(transport.subscriptions.made).toHaveLength(made + 1);
       expect(over.at('1001', 'dialog')?.state).toBe('pending');
-      expect(seen.onState).toHaveBeenLastCalledWith('pending', { reason: 'deactivated' });
+      expect(seen.onState).toHaveBeenLastCalledWith('pending', { reason: 'deactivated' }, address('1001'));
     }
     expect(retryDelayMs(40)).toBe(RETRY_MAX_MS);
     expect(retryDelayMs(-5)).toBe(2_000);
@@ -483,7 +483,7 @@ describe('a watch that ended', () => {
     const seen = surface();
     await over.watch(['1001', '1002'], watchOptions(seen));
     transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'refused', status, retryAfter: 5 });
-    expect(seen.onState).toHaveBeenLastCalledWith('refused', { reason: 'refused', status, retryAfter: 5 });
+    expect(seen.onState).toHaveBeenLastCalledWith('refused', { reason: 'refused', status, retryAfter: 5 }, address('1001'));
     expect(over.at('1001', 'dialog')).toMatchObject({ state: 'refused', detail: { reason: 'refused', status, retryAfter: 5 }, attempts: 0 });
     expect(over.count).toBe(1);
     await tick(600_000);
@@ -584,7 +584,7 @@ describe('a notification', () => {
     const seen = surface();
     await over.watch(['1001'], watchOptions(seen));
     transport.subscriptions.notify(address('1001'), 'dialog', '<dialog-info/>');
-    expect(seen.onNotify).toHaveBeenCalledWith({ body: '<dialog-info/>', contentType: DIALOG[0] });
+    expect(seen.onNotify).toHaveBeenCalledWith({ body: '<dialog-info/>', contentType: DIALOG[0] }, address('1001'));
     expect(warn).not.toHaveBeenCalled();
 
     transport.subscriptions.notify(address('1001'), 'dialog', 'x'.repeat(64 * 1024));
