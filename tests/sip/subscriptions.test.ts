@@ -1197,3 +1197,183 @@ describe('the subscription manager on the SIP transport', () => {
     await expect(manager.publish(PIDF, '<presence/>')).resolves.toMatchObject({ status: 'failed' });
   });
 });
+
+describe('beside a registration', () => {
+  /** The methods asked for, by their first request. OPTIONS is the keep-alive. */
+  const order = (registrar: FakeRegistrar, from = 0): string[] => [...new Set(registrar.received.slice(from)
+    .filter(({ isResponse, method }) => !isResponse && method !== 'OPTIONS').map(({ method }) => method ?? ''))];
+  const open = '<presence>open</presence>';
+  /** Holds the answer to the next REGISTER. */
+  function hold(registrar: FakeRegistrar): () => void {
+    let release = (): void => undefined;
+    registrar.script.registerGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return release;
+  }
+
+  it('waits for the answer to a REGISTER under way', async () => {
+    const { registrar, transport } = makeRig();
+    const answer = hold(registrar);
+    const registering = transport.register();
+    const seen = handlers();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    const publishing = transport.subscriptions.publish({ event: 'presence', contentType: 'application/pidf+xml', body: open });
+    await tick(1_000);
+    expect(order(registrar)).toEqual(['REGISTER']);
+    expect(seen.onState).not.toHaveBeenCalled();
+
+    answer();
+    await tick(10);
+    await registering;
+    await publishing;
+    expect(states(seen)).toEqual(['active']);
+    expect(authenticated(registrar, 'SUBSCRIBE')).toHaveLength(1);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(1);
+  });
+
+  it('is made again after a reconnect only once the device is registered there, however often the socket drops', async () => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    void transport.register();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    void transport.subscriptions.publish({ event: 'presence', contentType: 'application/pidf+xml', body: open });
+    await tick(10);
+    const before = registrar.received.length;
+
+    hold(registrar);
+    registrar.dropConnection();
+    await tick(2_000);
+    expect(registrar.connectCount).toBe(2);
+    expect(order(registrar, before)).toEqual(['REGISTER']);
+    // Dropped again while the REGISTER is unanswered.
+    const answer = hold(registrar);
+    registrar.dropConnection();
+    await tick(10_000);
+    expect(registrar.connectCount).toBe(3);
+    expect(order(registrar, before)).toEqual(['REGISTER']);
+
+    answer();
+    await tick(10);
+    expect(states(seen)).toEqual(['active', 'active']);
+    expect(authenticated(registrar, 'SUBSCRIBE')).toHaveLength(2);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+  });
+
+  it('goes on waiting while a refused registration is tried again', async () => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    void transport.register();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    await tick(10);
+    registrar.script.registerReject = { status: 503, reason: 'Service Unavailable' };
+    registrar.dropConnection();
+    await tick(20_000);
+    expect(authenticated(registrar, 'REGISTER').length).toBeGreaterThan(2);
+    expect(authenticated(registrar, 'SUBSCRIBE')).toHaveLength(1);
+    registrar.script.registerReject = undefined;
+    await tick(60_000);
+    expect(states(seen)).toEqual(['active', 'active']);
+  });
+
+  it.each([
+    ['is refused and not tried again', async (transport: SipTransport, registrar: FakeRegistrar) => {
+      registrar.script.registerReject = { status: 403, reason: 'Forbidden' };
+      await expect(Promise.all([transport.register(), tick(1_000)])).rejects.toBeDefined();
+    }],
+    ['is given up by the application', async (transport: SipTransport, registrar: FakeRegistrar) => {
+      const answer = hold(registrar);
+      void transport.register().catch(() => undefined);
+      await tick(10);
+      void transport.unregister();
+      answer();
+      await tick(10);
+    }],
+  ])('lets the platform decide when the registration %s', async (_when, end) => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    const ended = end(transport, registrar);
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    await ended;
+    await tick(10);
+    expect(states(seen)).toEqual(['active']);
+    // One asked for afterwards does not wait either.
+    transport.subscriptions.subscribe({ target: '1002', event: 'dialog', accept: DIALOG }, handlers());
+    await tick(10);
+    expect(authenticated(registrar, 'SUBSCRIBE')).toHaveLength(2);
+  });
+
+  it.each<[string, (transport: SipTransport, registrar: FakeRegistrar) => void]>([
+    ['a new connection', (_transport, registrar) => registrar.dropConnection()],
+    ['a new token', (transport) => transport.updateToken(tokenFor('alice', 7_300))],
+  ])('waits again for the registration that %s brings, after one that was refused', async (_what, bring) => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    registrar.script.registerReject = { status: 403, reason: 'Forbidden' };
+    void transport.register().catch(() => undefined);
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    await tick(10);
+    expect(states(seen)).toEqual(['active']);
+
+    registrar.script.registerReject = undefined;
+    const before = registrar.received.length;
+    const answer = hold(registrar);
+    bring(transport, registrar);
+    await tick(5_000);
+    // The old dialog can be ended, but none is made.
+    expect(registrar.received.slice(before).filter((each) => each.method === 'REGISTER').length).toBeGreaterThan(0);
+    expect(registrar.received.slice(before).filter((each) => each.method === 'SUBSCRIBE' && headerOf(each, 'expires') !== '0')).toEqual([]);
+    answer();
+    await tick(10);
+    expect(states(seen)).toEqual(['active', 'active']);
+  });
+
+  it('is made again without a registration when that is given up while the socket is down', async () => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    void transport.register();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    await tick(10);
+    hold(registrar);
+    registrar.dropConnection();
+    await tick(2_000);
+    expect(registrar.connectCount).toBe(2);
+    registrar.dropConnection();
+    const before = registrar.received.length;
+    await transport.unregister();
+    await tick(10_000);
+    expect(order(registrar, before)).toEqual(['SUBSCRIBE']);
+    expect(states(seen)).toEqual(['active', 'active']);
+  });
+
+  it('is let go before the registration when the transport is destroyed', async () => {
+    const { registrar, transport } = makeRig();
+    void transport.register();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, handlers());
+    void transport.subscriptions.publish({ event: 'presence', contentType: 'application/pidf+xml', body: open });
+    await tick(10);
+    const before = registrar.received.length;
+    transport.destroy();
+    await tick(10);
+    expect(order(registrar, before)).toEqual(['SUBSCRIBE', 'PUBLISH', 'REGISTER']);
+    expect(registrar.publications.size).toBe(0);
+    expect(registrar.subscriptions.size).toBe(0);
+  });
+
+  it('says nothing more when the transport is destroyed while it waits', async () => {
+    const { registrar, transport } = makeRig();
+    hold(registrar);
+    void transport.register().catch(() => undefined);
+    const seen = handlers();
+    transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
+    const publishing = transport.subscriptions.publish({ event: 'presence', contentType: 'application/pidf+xml', body: open });
+    const refused = expect(publishing).rejects.toBeDefined();
+    await tick(10);
+    transport.destroy();
+    await tick(60_000);
+    await refused;
+    expect(seen.onState).not.toHaveBeenCalled();
+    expect(requests(registrar, 'SUBSCRIBE')).toHaveLength(0);
+    expect(requests(registrar, 'PUBLISH')).toHaveLength(0);
+  });
+});
