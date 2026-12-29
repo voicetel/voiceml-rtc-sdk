@@ -2,6 +2,24 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A publish or unpublish negotiation in flight when the meeting closes sends nothing afterwards.**
+  The close ends its wait for ICE gathering at once, so the timer no longer
+  outlives `destroy()`, and each awaited step is followed by a check that the
+  session is still open: nothing is sent, applied or reported, and the start or
+  stop reports the closed session.
+
+- **A meeting capture that waits on the user no longer holds the publisher's queue.**
+  The capture of a camera, a screen or a microphone runs outside the queue and
+  only the step that applies its result is queued, so mute, a forced removal and
+  recovery after a lost socket take effect while a permission prompt or a screen
+  picker is still open. A mute that arrives while the microphone is captured
+  applies to the new track, and a late stream is published once or stopped, never
+  both.
+
 ## [0.10.0] - 2026-12-29
 
 ### Added

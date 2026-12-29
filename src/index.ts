@@ -83,6 +83,21 @@ export type {
   TextMessageHandler,
   TextReceipt,
 } from './messaging/messages.js';
+export type { Blf, BlfEvents } from './blf/index.js';
+export type { Voicemail, VoicemailEvents } from './voicemail/index.js';
+export type { Presence, PresenceEvents } from './presence/index.js';
+export type {
+  BlfLine,
+  BlfLineState,
+  PresenceCapabilities,
+  PresenceEntry,
+  PresencePublished,
+  PresenceStatus,
+  SubscriptionCapability,
+  SubscriptionResult,
+  SubscriptionState,
+  VoicemailState,
+} from './types.js';
 export type { OutputDeviceCollection } from './media/output-devices.js';
 export type { SoundName, SoundUrls } from './media/sounds.js';
 export { parseLogLevel } from './logger.js';

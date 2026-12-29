@@ -172,3 +172,64 @@ export interface RejectOptions {
    */
   statusCode?: RejectStatusCode;
 }
+
+/** Whether a subscription control can be used on this device and transport. */
+export type SubscriptionCapability =
+  | { status: 'supported' }
+  | { status: 'unsupported'; reason: string };
+
+/** What became of a subscription control. */
+export type SubscriptionResult =
+  | { status: 'ok' }
+  | { status: 'unsupported' | 'refused' | 'failed'; reason: string };
+
+/** The lifecycle of one event subscription. */
+export type SubscriptionState = 'pending' | 'active' | 'refused' | 'terminated';
+
+/** The state of one busy lamp field line. */
+export type BlfLineState = 'idle' | 'ringing' | 'busy' | 'unknown';
+
+/** One watched busy lamp field line. */
+export interface BlfLine {
+  readonly target: string;
+  readonly state: BlfLineState;
+  /** The direction of the newest dialog, when the notification says. */
+  readonly direction?: 'inbound' | 'outbound';
+  readonly subscription: SubscriptionState;
+  readonly updatedAt: number;
+}
+
+/** The voicemail waiting state of the device's own address. */
+export interface VoicemailState {
+  readonly waiting: boolean;
+  readonly newMessages?: number;
+  readonly oldMessages?: number;
+  readonly newUrgent?: number;
+  readonly oldUrgent?: number;
+  readonly subscription: SubscriptionState;
+  readonly updatedAt: number;
+}
+
+/** A user's published presence status. */
+export type PresenceStatus = 'available' | 'away' | 'busy' | 'dnd' | 'offline' | 'unknown';
+
+/** One watched presence address. */
+export interface PresenceEntry {
+  readonly target: string;
+  readonly status: PresenceStatus;
+  readonly note?: string;
+  readonly subscription: SubscriptionState;
+  readonly updatedAt: number;
+}
+
+/** The presence published by this device. */
+export interface PresencePublished {
+  readonly status: PresenceStatus;
+  readonly note?: string;
+}
+
+/** What this device and transport support for presence. */
+export interface PresenceCapabilities {
+  readonly watch: SubscriptionCapability;
+  readonly publish: SubscriptionCapability;
+}

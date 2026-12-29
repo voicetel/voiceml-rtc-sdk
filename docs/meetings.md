@@ -192,9 +192,12 @@ preview.stop();
 use, publishes it as a `mic` source and reports `state` `{ micMuted: false }`.
 Calling it again only unmutes the existing track. `setMicrophoneEnabled(false)`
 disables the track and reports `{ micMuted: true }` without stopping capture,
-so unmuting is immediate. The microphone constraints request echo
-cancellation, noise suppression and automatic gain control, capped by the
-server's `policy.microphone` bitrate (32 kbps Opus by default).
+so unmuting is immediate. Mute does not wait for another capture: it takes
+effect while a camera or screen prompt is still open, and a microphone that
+finishes capturing after a mute arrived is published muted. The microphone
+constraints request echo cancellation, noise suppression and automatic gain
+control, capped by the server's `policy.microphone` bitrate (32 kbps Opus by
+default).
 
 While a microphone track is published, the subscriber samples its level
 through Web Audio and reports local `speaking` transitions (`true`/`false`) to
@@ -209,6 +212,13 @@ by the service is a display hint only.
 camera is already published is an idempotent `ok`. `stopVideo()` removes the
 camera, stops its track and renegotiates the publish connection; it is `ok`
 when there is no camera.
+
+A permission prompt has no time limit, so it does not hold the publisher's
+other work: mute, a forced removal and recovery after a lost socket take effect
+while it is open. A `stopVideo()` or a host `muted` event that arrives before
+the user answers makes the late start resolve
+`{ status: 'failed', reason: 'The start was cancelled.' }` and stops its
+stream; a device chosen meanwhile starts the camera on that device instead.
 
 In `audio_only` or `blocked` budget mode, `startVideo()` fails with
 `{ status: 'failed' }` and acquires no camera. When a `mode` event changes the
