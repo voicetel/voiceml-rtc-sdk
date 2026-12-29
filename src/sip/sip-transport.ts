@@ -1208,8 +1208,6 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       });
   }
 
-  // Registers without having been asked to, and says so when the device is
-  // not registered: it goes through the same states as for register().
   // The edge takes a subscription or a publication only from an address the
   // user is registered at. So where a registration is wanted, they wait for
   // its answer, on each connection anew.
@@ -1241,6 +1239,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.releaseRegistrationWaiters();
   }
 
+  // Registers without having been asked to, and says so when the device is
+  // not registered: it goes through the same states as for register().
   private restoreRegistration(): Promise<void> {
     if (!this.registered && !this.restoring) {
       this.restoring = true;
