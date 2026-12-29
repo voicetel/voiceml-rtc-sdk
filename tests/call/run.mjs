@@ -114,6 +114,12 @@ function chromiumArgs() {
     // Host candidates as plain addresses, so media needs no mDNS name resolved
     // (a multicast query) and the rule above cannot starve it.
     '--disable-features=WebRtcHideLocalIpsWithMdns',
+    // Chromium leaves loopback out of ICE by default. In a container with no
+    // network it is the only interface, so without this switch gathering
+    // completes with no candidate and the SDK ends the call (53405). The two
+    // phones are the only peers on it, and a loopback candidate cannot leave
+    // the machine.
+    '--allow-loopback-in-peer-connection',
   ];
 }
 

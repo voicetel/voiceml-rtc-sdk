@@ -76,6 +76,11 @@ Two things the edge does deserve to be known before a scenario is added:
   scenario does not let the same party send again on that dialog afterwards:
   `message` has the caller hang up, because the edge spoke on the caller's leg
   as the callee.
+- **A busy phone refuses the second call itself.** By default a device that is
+  in a call ignores a second INVITE and sends no final response, so that
+  another registration of the same identity can answer. The page creates its
+  `Device` with `allowIncomingWhileBusy`, as the dashboard phone does, and
+  `busy` has it answer `486`.
 
 Digits are invisible to the edge when they travel in the audio (RFC 4733
 inside SRTP). The `digits` scenario sets `edge.infoDigits` before the call, and
@@ -102,8 +107,11 @@ intent:
 
 `Dockerfile` builds the bundle from the checkout and runs the harness with
 `--network none`: only loopback exists, so a pass proves that nothing in the
-harness reaches outside. The image is the one Playwright pins for this version
-of `playwright-core`; move them together.
+harness reaches outside. Chromium leaves the loopback interface out of ICE by
+default, so the harness passes `--allow-loopback-in-peer-connection`; without
+it, gathering completes with no candidate and every answered call fails with
+`53405` the moment the callee accepts. The image is the one Playwright pins for
+this version of `playwright-core`; move them together.
 
 Chromium is the only browser in the container. Firefox runs the SDK's meeting
 browser test; it does not run this harness.
