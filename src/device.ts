@@ -24,6 +24,7 @@ import { MeetingMedia } from './media/meeting.js';
 import { MediaRuntime } from './media/runtime.js';
 import { Messages } from './messaging/messages.js';
 import { Presence } from './presence/index.js';
+import { SubscriptionManager } from './subscriptions/index.js';
 import { Voicemail } from './voicemail/index.js';
 import { Logger, detachLogger, followingLogger, parseLogLevel } from './logger.js';
 import type { LogLevel } from './logger.js';
@@ -511,8 +512,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   readonly messages: Messages;
 
   /**
-   * Busy lamp field: watch extensions and read their line state. This
-   * transport reports it unsupported; the presence feature tasks fill it in.
+   * Busy lamp field: watch extensions, and read whether each is idle, ringing
+   * or busy. A VoiceML extension. Nothing is subscribed until
+   * `device.blf.watch()` is called.
    */
   readonly blf: Blf;
 
@@ -528,6 +530,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
    */
   readonly presence: Presence;
 
+  /** What the three above share: one cap, one backoff, one release. */
+  private readonly subscriptions: SubscriptionManager;
   private readonly sounds: Sounds;
   private readonly callsList = new Set<Call>();
   /** The incoming calls that were neither connected nor ended yet. */
@@ -608,9 +612,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
     this.audio = this.createAudio(Boolean(options.fileInputStream));
     this.meeting = new MeetingMedia(this.mediaRuntime.devices, supportsVideo(this.transport), this.mediaRuntime);
     this.messages = new Messages(this.transport, this.log);
-    this.blf = new Blf(this.transport, this.log);
-    this.voicemail = new Voicemail(this.transport, this.log);
-    this.presence = new Presence(this.transport, this.log);
+    this.subscriptions = new SubscriptionManager(this.transport, { maxSubscriptions, log: this.log });
+    this.blf = new Blf(this.subscriptions);
+    this.voicemail = new Voicemail(this.subscriptions);
+    this.presence = new Presence(this.subscriptions);
     this.transport.on('connected', () => this.onConnected());
     this.transport.on('registering', () => this.onRegistering());
     this.transport.on('registered', () => this.onRegistered());
@@ -1397,7 +1402,10 @@ export class Device extends PublicEmitter<DeviceEvents> {
         this.blf.destroy();
         this.voicemail.destroy();
         this.presence.destroy();
+        // The transport lets its subscriptions go in its own closing, while it
+        // still has a connection; the manager then stops asking again.
         this.transport.destroy({ pageClosing });
+        this.subscriptions.release();
       },
       () => this.setState('destroyed'),
       () => {
@@ -1505,6 +1513,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
   private updateMaxSubscriptions(given: number | undefined): void {
     if (given !== undefined) {
       this.options.maxSubscriptions = subscriptionLimit(given);
+      this.subscriptions.limit(this.options.maxSubscriptions);
     }
   }
 

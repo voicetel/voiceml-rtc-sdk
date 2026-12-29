@@ -3,8 +3,7 @@
 // control reports unsupported with the reason and no event is emitted.
 
 import { PublicEmitter } from '../emitter.js';
-import type { Logger } from '../logger.js';
-import type { Transport } from '../transport.js';
+import type { SubscriptionManager } from '../subscriptions/index.js';
 import type { SubscriptionCapability, SubscriptionResult, VoicemailState } from '../types.js';
 
 const VOICEMAIL_UNSUPPORTED = 'Voicemail waiting subscriptions are not supported by this transport.';
@@ -16,14 +15,10 @@ export interface VoicemailEvents {
 }
 
 export class Voicemail extends PublicEmitter<VoicemailEvents> {
-  protected readonly transport: Transport;
-  protected readonly log: Logger;
 
   /** @internal Made by the Device. */
-  constructor(transport: Transport, log: Logger) {
+  constructor(protected readonly manager: SubscriptionManager) {
     super();
-    this.transport = transport;
-    this.log = log;
   }
 
   /** What this device and transport support for voicemail waiting. */

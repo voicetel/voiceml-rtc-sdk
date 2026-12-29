@@ -14,8 +14,17 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   `subscriptions` and `publish` capability flags let a custom transport carry
   them, and one without them reports the feature unsupported; a subscription
   manager caps the watches and asks for an ended one again with a back-off.
-  The `device.blf`, `device.voicemail` and `device.presence` surfaces arrive
+  The first notification of a dialog, also of one made again, carries
+  `initial: true`. The `device.voicemail` and `device.presence` surfaces arrive
   with the following tasks.
+
+- **Busy lamp field: `device.blf`.** `watch(['1001', '1002'])` follows
+  extensions in the device's own domain, `lines` holds each one as `idle`,
+  `ringing`, `busy` or `unknown` with the direction of its newest call, and
+  `line` is raised when one changes. A line is `unknown` until the platform has
+  said, and while its subscription is over; an ended subscription is asked for
+  again by itself. The `maxSubscriptions` option, 50 by default, now caps the
+  watches, and `updateOptions` changes it.
 
 ### Fixed
 

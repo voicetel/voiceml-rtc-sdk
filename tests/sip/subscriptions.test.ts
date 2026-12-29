@@ -99,7 +99,7 @@ describe('a subscription', () => {
     expect(answers(registrar, 'NOTIFY')).toEqual([200]);
 
     expect(states(seen)).toEqual(['active']);
-    expect(seen.onNotify).toHaveBeenCalledWith({ body: expect.stringContaining('<dialog-info'), contentType: DIALOG[0] });
+    expect(seen.onNotify).toHaveBeenCalledWith({ body: expect.stringContaining('<dialog-info'), contentType: DIALOG[0], initial: true });
     expect(errors).toEqual([]);
     expect(registrar.connectCount).toBe(1);
     expect(requests(registrar, 'REGISTER')).toHaveLength(0);
@@ -119,7 +119,7 @@ describe('a subscription', () => {
     expect(verifyDigest(digest, 'SUBSCRIBE', token)).toBe(true);
     expect(headerOf(answer, 'accept')).toBe(`${PIDF}, application/pidf-diff+xml`);
     expect(states(seen)).toEqual(['active']);
-    expect(seen.onNotify).toHaveBeenCalledWith({ body: expect.stringContaining('<presence'), contentType: PIDF });
+    expect(seen.onNotify).toHaveBeenCalledWith({ body: expect.stringContaining('<presence'), contentType: PIDF, initial: true });
   });
 
   it('needs no challenge where the platform asks none', async () => {
@@ -130,7 +130,7 @@ describe('a subscription', () => {
     await tick(10);
     expect(requests(registrar, 'SUBSCRIBE')).toHaveLength(1);
     expect(states(seen)).toEqual(['active']);
-    expect(seen.onNotify).toHaveBeenLastCalledWith({ body: expect.stringContaining('Messages-Waiting'), contentType: 'application/simple-message-summary' });
+    expect(seen.onNotify).toHaveBeenLastCalledWith({ body: expect.stringContaining('Messages-Waiting'), contentType: 'application/simple-message-summary', initial: true });
   });
 
   it('takes a full address in the device\'s own domain, and refuses what is not one', async () => {
@@ -1172,7 +1172,7 @@ describe('the subscription manager on the SIP transport', () => {
     registrar.terminateSubscription(first, 'deactivated');
     await tick(10);
     expect(manager.at('1001', 'dialog')?.state).toBe('terminated');
-    expect(onState).toHaveBeenLastCalledWith('terminated', { reason: 'deactivated' });
+    expect(onState).toHaveBeenLastCalledWith('terminated', { reason: 'deactivated' }, `sip:1001@${DOMAIN}`);
     await tick(2_000);
     expect(manager.at('1001', 'dialog')?.state).toBe('active');
     expect(headerOf(requests(registrar, 'SUBSCRIBE').at(-1)!, 'call-id')).not.toBe(first);

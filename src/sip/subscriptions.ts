@@ -345,30 +345,30 @@ export class SipSubscriptions implements TransportSubscriptions {
     }
     entry.request = undefined;
     if (!subscription) {
-      this.notified(entry, request);
+      this.notified(entry, request, false);
       return;
     }
 
     entry.dialog = subscription;
     entry.phase = 'established';
     subscription.delegate = {
-      onNotify: (incoming) => this.notified(entry, incoming),
+      onNotify: (incoming) => this.notified(entry, incoming, false),
       onRefresh: (outgoing) => this.refreshing(entry, outgoing),
       onTerminated: () => this.terminated(entry),
     };
     // sip.js then refreshes the dialog by itself, at nine tenths of the
     // lifetime it granted, handing each refresh over as it is sent.
     subscription.autoRefresh = true;
-    this.notified(entry, request);
+    this.notified(entry, request, true);
   }
 
   /** A NOTIFY on its way to the handler: answered, its state told, and its document handed over. */
-  private notified(entry: SipSubscription, request: Core.IncomingNotifyRequest): void {
+  private notified(entry: SipSubscription, request: Core.IncomingNotifyRequest, initial: boolean): void {
     const state = stateOf(request.message);
     this.accept(request);
     if (state?.state === 'terminated') {
       if (entry.phase === 'subscribing' || entry.phase === 'established') {
-        this.deliver(entry, request);
+        this.deliver(entry, request, initial);
         this.end(entry, detailOf(state) ?? {});
       }
       return;
@@ -377,16 +377,17 @@ export class SipSubscriptions implements TransportSubscriptions {
       return;
     }
     this.tell(entry, state?.state === 'pending' ? 'pending' : 'active');
-    this.deliver(entry, request);
+    this.deliver(entry, request, initial);
   }
 
-  private deliver(entry: SipSubscription, request: Core.IncomingNotifyRequest): void {
+  private deliver(entry: SipSubscription, request: Core.IncomingNotifyRequest, initial: boolean): void {
     const contentType = request.message.getHeader('Content-Type');
     const { body } = request.message;
     if (contentType === undefined && !body) {
       return;
     }
-    guarded(this.context.log(), () => entry.handlers.onNotify({ body: body ?? '', contentType: contentType ?? '' }));
+    const document = { body: body ?? '', contentType: contentType ?? '' };
+    guarded(this.context.log(), () => entry.handlers.onNotify(initial ? { ...document, initial } : document));
   }
 
   private tell(entry: SipSubscription, state: 'pending' | 'active'): void {

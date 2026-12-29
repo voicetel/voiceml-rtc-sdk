@@ -3,8 +3,7 @@
 // unsupported with the reason and no event is emitted.
 
 import { PublicEmitter } from '../emitter.js';
-import type { Logger } from '../logger.js';
-import type { Transport } from '../transport.js';
+import type { SubscriptionManager } from '../subscriptions/index.js';
 import type {
   PresenceCapabilities,
   PresenceEntry,
@@ -22,15 +21,11 @@ export interface PresenceEvents {
 }
 
 export class Presence extends PublicEmitter<PresenceEvents> {
-  protected readonly transport: Transport;
-  protected readonly log: Logger;
   private readonly entriesValue: ReadonlyMap<string, PresenceEntry> = new Map<string, PresenceEntry>();
 
   /** @internal Made by the Device. */
-  constructor(transport: Transport, log: Logger) {
+  constructor(protected readonly manager: SubscriptionManager) {
     super();
-    this.transport = transport;
-    this.log = log;
   }
 
   /** What this device and transport support for presence. */

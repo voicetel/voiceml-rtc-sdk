@@ -40,7 +40,7 @@ export interface SubscriptionNotDone {
   readonly reason: string;
 }
 
-/** What a surface asks of a watch. */
+/** What a surface asks of a watch. The handlers are told the address, `sip:user@domain`: one call can watch many. */
 export interface WatchOptions {
   /** The event package watched. */
   readonly event: TransportEventPackage;
@@ -49,9 +49,9 @@ export interface WatchOptions {
   /** The lifetime asked for, in seconds. The transport's default when omitted. */
   readonly expires?: number | undefined;
   /** A notification within the size limit. What it cannot read changes nothing. */
-  onNotify(notification: SubscriptionNotification): void;
+  onNotify(notification: SubscriptionNotification, address: string): void;
   /** Each state of the watch, with what the transport said of it. */
-  onState?(state: SubscriptionState, detail?: SubscriptionDetail): void;
+  onState?(state: SubscriptionState, detail: SubscriptionDetail | undefined, address: string): void;
 }
 
 /** A watch as the surfaces read it: a snapshot of what the manager holds. */
@@ -162,18 +162,26 @@ export class SubscriptionManager {
     private readonly transport: Transport,
     options: SubscriptionManagerOptions = {},
   ) {
-    const max = options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS;
-    if (!Number.isInteger(max) || max < 0) {
-      throw new InvalidArgumentError(`maxSubscriptions must be a whole number of watches, 0 or more: ${String(options.maxSubscriptions)}`);
-    }
-    this.maxSubscriptions = max;
+    this.limit(options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS);
     this.own = options.ownAddress ?? (() => transport.texting?.address);
     this.ownsLog = options.log === undefined;
     this.log = options.log ?? followingLogger('Subscriptions');
   }
 
+  private max = DEFAULT_MAX_SUBSCRIPTIONS;
+
   /** The most watches at once. */
-  readonly maxSubscriptions: number;
+  get maxSubscriptions(): number {
+    return this.max;
+  }
+
+  /** Sets the most watches at once. The watches there are stay, also those over a lower limit. */
+  limit(max: number): void {
+    if (!Number.isInteger(max) || max < 0) {
+      throw new InvalidArgumentError(`maxSubscriptions must be a whole number of watches, 0 or more: ${String(max)}`);
+    }
+    this.max = max;
+  }
 
   /** The device's own address, `sip:user@domain`, when the transport knows it. */
   address(): string | undefined {
@@ -454,7 +462,7 @@ export class SubscriptionManager {
       return;
     }
     try {
-      record.options.onNotify(notification);
+      record.options.onNotify(notification, record.address);
     } catch (error) {
       this.warn(record, `A notification could not be read and changed nothing: ${reasonOf(error)}`);
     }
@@ -521,7 +529,7 @@ export class SubscriptionManager {
   /** Tells the surface of a watch the state it is in now. */
   private announce(record: WatchRecord): void {
     try {
-      record.options?.onState?.(record.state, record.detail);
+      record.options?.onState?.(record.state, record.detail, record.address);
     } catch (error) {
       this.warn(record, `A state handler failed and was left alone: ${reasonOf(error)}`);
     }

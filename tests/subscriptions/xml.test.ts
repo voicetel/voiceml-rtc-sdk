@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import { parseXml } from '../../src/subscriptions/xml.js';
+
+describe('the XML reader', () => {
+  it('reads elements, attributes and text, and names them without their prefix', () => {
+    const root = parseXml('\uFEFF<?xml version="1.0"?>\r\n<!-- a <comment> -->\n<p:a xmlns:p="urn:x" one=\'1\' two = "a&amp;b"><p:b/> hi <c x="/>">t&#65;&#x42;</c ></p:a>\n');
+    expect(root.name).toBe('a');
+    expect([...root.attributes]).toEqual([['xmlns:p', 'urn:x'], ['one', '1'], ['two', 'a&b']]);
+    expect(root.text).toBe('hi');
+    expect(root.children.map(({ name, text }) => [name, text])).toEqual([['b', ''], ['c', 'tAB']]);
+    expect(root.children[1].attributes.get('x')).toBe('/>');
+  });
+
+  it('reads entities once, and character data as it is', () => {
+    expect(parseXml('<a>&lt;b&gt; &quot;&apos; &amp;lt;<![CDATA[<c>&amp;]]></a>').text).toBe('<b> "\' &lt;<c>&amp;');
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['text alone', 'hello'],
+    ['two roots', '<a/><b/>'],
+    ['text after the root', '<a/>b'],
+    ['an element left open', '<a><b></b>'],
+    ['tags that cross', '<a><b></a></b>'],
+    ['an end tag alone', '</a>'],
+    ['an end tag that does not end', '<a></a'],
+    ['a tag that does not end', '<a'],
+    ['a tag cut in an attribute', '<a b="1'],
+    ['an attribute without quotes', '<a b=1/>'],
+    ['an attribute without a value', '<a b/>'],
+    ['an attribute given twice', '<a b="1" b="2"/>'],
+    ['attributes run together', '<a b="1"c="2"/>'],
+    ['a tag inside an attribute', '<a b="<c>"/>'],
+    ['a name missing', '< a/>'],
+    ['a comment left open', '<a><!-- </a>'],
+    ['character data left open', '<a><![CDATA[ </a>'],
+    ['an instruction left open', '<?xml <a/>'],
+    ['a bare ampersand', '<a>b & c</a>'],
+    ['an entity of an object', '<a>&toString;</a>'],
+    ['a character that is none', '<a>&#0;</a>'],
+    ['a character out of range', '<a>&#x110000;</a>'],
+    ['a character reference of letters', '<a>&#xyz;</a>'],
+    ['a document type', '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>'],
+  ])('refuses %s', (_what, source) => {
+    expect(() => parseXml(source)).toThrow(SyntaxError);
+  });
+
+  it('refuses deep nesting', () => {
+    const nested = (depth: number): string => '<a>'.repeat(depth) + '</a>'.repeat(depth);
+    expect(() => parseXml(nested(31))).not.toThrow();
+    expect(() => parseXml(nested(32))).toThrow(/deeper/);
+  });
+
+  it('takes time in proportion to the length of hostile input', () => {
+    const size = 64 * 1024;
+    const started = performance.now();
+    for (const piece of ['<', '<a', '<a ', '&', '&amp', '<!--', '<a b="', '<![CDATA[', ' ', '</', '<a>']) {
+      expect(() => parseXml(piece.repeat(Math.floor(size / piece.length)))).toThrow(SyntaxError);
+      expect(() => parseXml(`<a>${piece.repeat(Math.floor(size / piece.length))}`)).toThrow(SyntaxError);
+    }
+    // Generous: each takes about a millisecond, and a reader that backtracks minutes.
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+});
