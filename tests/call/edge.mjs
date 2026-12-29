@@ -42,8 +42,7 @@ const CONTACT = `<sip:edge@${EDGE_DOMAIN};transport=ws>`;
 const ALLOW = 'Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, MESSAGE, NOTIFY, REFER';
 const PARAM_TO = 'x-twilio-param-to';
 
-// codeql[js/weak-cryptographic-algorithm]: SIP Digest authentication is defined over MD5 (RFC 3261 section 22, RFC 2617) and the platform's edge challenges with it; the mock answers in the same form.
-const md5 = (input) => createHash('md5').update(input).digest('hex'); // codeql[js/insufficient-password-hash]: the password is a short-lived access token checked against one request's Digest response, never stored
+const md5 = (input) => createHash('md5').update(input).digest('hex');
 const branch = () => `z9hG4bK${randomBytes(12).toString('hex')}`;
 const live = (socket) => socket !== undefined && socket !== null && socket.readyState === 1;
 const cseqOf = (message) => header(message, 'cseq').split(' ')[0];
