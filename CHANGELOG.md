@@ -43,6 +43,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Re-watching a target in a new domain no longer leaves an old watch's retry turning its lamp or entry refused.**
+  A watch from the domain the device left that had ended and was waiting to be
+  asked for again is let go when the same target is watched in the new domain.
+  Its retry can no longer announce `refused` over the active watch, and
+  `unwatch()` no longer leaves that stale record behind.
+
 - **A watch or a status made before the first registration is answered stays the same one after it.**
   A device without `sip.domain` learns its domain's own name with that answer.
   A watch made earlier was then not found by `unwatch()`, was made twice by a
