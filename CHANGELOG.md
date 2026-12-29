@@ -2,7 +2,7 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.10.0] - 2026-12-28
+## [0.10.0] - 2026-12-29
 
 ### Added
 
@@ -18,6 +18,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   declares `mimeType`, and the new public types are exported. Host moderation
   endpoints are documented as plain dashboard requests. See
   [docs/meetings.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md).
+
+
+- **An unattended browser call suite against a mock SIP edge.** Beside the unit tests and the live suite, the built browser bundle now runs in a real Chromium with two phones calling each other through a mock SIP edge on loopback (`npm run test:call`), also in a container with no network (`npm run test:call-docker`); twelve scenarios are checked on the wire and in the phones. It is a gate before the live suite, not a substitute for it: its media is browser to browser.
 
 ### Fixed
 
