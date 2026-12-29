@@ -29,6 +29,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 - **Failed meeting subscriptions now retry and report instead of leaving a participant unheard.** Reconciles retry retryable failures with exponential backoff from 500 ms to 10 seconds, emit one session `error` with the service's code after two consecutive failures, and reset on success, `reset()`, terminal state or `destroy()`. A failed answer unsubscribes its staged media identifiers before retrying, a failed unsubscribe is resent, and a subscribe response missing one media identifier keeps the valid tracks and retries only the missing one.
 
+- **Meeting camera layers follow the active speaker.** A new active speaker is debounced for 250 ms and then sends `/meet/v1/layers` to move the default high camera layer, without overriding an application `setLayer()` choice and without sending in audio-only mode or while a screen is shared.
+
 - **A received delivery receipt can no longer stall the page.** `parseReceipt`
   parsed its `message-id` with ambiguous nested whitespace quantifiers that
   backtracked cubically on an unterminated element; it now captures the value

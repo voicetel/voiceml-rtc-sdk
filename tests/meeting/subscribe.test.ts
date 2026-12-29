@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { Meeting } from '../../src/meeting/session.js';
 import {
   createSubscriber,
+  SPEAKER_LAYER_DELAY_MS,
   SUBSCRIBE_RETRY_BASE_DELAY_MS,
   SUBSCRIBE_RETRY_MAX_DELAY_MS,
 } from '../../src/meeting/subscribe.js';
@@ -478,6 +479,131 @@ describe('modes, layers and policy', () => {
     await expect(h.subscriber.setLayer('m1', 'high')).resolves.toMatchObject({ status: 'failed' });
     await expect(h.subscriber.setLayer('missing', 'high')).resolves.toMatchObject({ status: 'failed' });
     expect(h.layerRequests).toEqual([]);
+  });
+
+  it('moves the default high camera layer to a new active speaker after a short delay', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    const tracks = [track('c1', 'p2', 'camera'), track('c2', 'p3', 'camera')];
+    const initial = view(tracks, { activeSpeakerId: 'p2' });
+    h.setView(initial);
+    h.subscriber.onSnapshot(initial);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.subscribeRequests[0]?.tracks).toEqual([
+      { trackId: 'c1', layer: 'high' },
+      { trackId: 'c2', layer: 'low' },
+    ]);
+    expect(h.layerRequests).toEqual([]);
+
+    const changed = view(tracks, { activeSpeakerId: 'p3' });
+    h.setView(changed);
+    h.subscriber.onSpeaker('p3');
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS - 1);
+    expect(h.layerRequests).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.layerRequests).toHaveLength(1);
+    expect(h.layerRequests[0]?.tracks).toEqual(expect.arrayContaining([
+      { mid: 'rmid-1', layer: 'low' },
+      { mid: 'rmid-2', layer: 'high' },
+    ]));
+    expect(h.layerRequests[0]?.tracks).toHaveLength(2);
+
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-1', new FakeMediaTrack('video', 'remote-c1'));
+    pc.emitTrack('rmid-2', new FakeMediaTrack('video', 'remote-c2'));
+    expect(h.subscriber.getReceivedTrack('c1')?.layer).toBe('low');
+    expect(h.subscriber.getReceivedTrack('c2')?.layer).toBe('high');
+    h.subscriber.onSpeaker('p3');
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS);
+    expect(h.layerRequests).toHaveLength(1);
+    h.subscriber.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('debounces rapid speaker alternation into one layer request', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    const tracks = [track('c1', 'p2', 'camera'), track('c2', 'p3', 'camera')];
+    const initial = view(tracks, { activeSpeakerId: 'p2' });
+    h.setView(initial);
+    h.subscriber.onSnapshot(initial);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.subscribeRequests).toHaveLength(1);
+
+    for (const speaker of ['p3', 'p2', 'p3', 'p2', 'p3']) {
+      h.setView(view(tracks, { activeSpeakerId: speaker }));
+      h.subscriber.onSpeaker(speaker);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS);
+    expect(h.layerRequests).toHaveLength(1);
+    expect(h.layerRequests[0]?.tracks).toEqual(expect.arrayContaining([
+      { mid: 'rmid-1', layer: 'low' },
+      { mid: 'rmid-2', layer: 'high' },
+    ]));
+    h.subscriber.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a setLayer override across speaker changes', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    const tracks = [
+      track('c1', 'p2', 'camera'),
+      track('c2', 'p3', 'camera'),
+      track('c3', 'p4', 'camera'),
+    ];
+    const initial = view(tracks, { activeSpeakerId: 'p2' });
+    h.setView(initial);
+    h.subscriber.onSnapshot(initial);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(h.subscriber.setLayer('c2', 'high')).resolves.toEqual({ status: 'ok' });
+    expect(h.layerRequests).toHaveLength(1);
+
+    h.setView(view(tracks, { activeSpeakerId: 'p4' }));
+    h.subscriber.onSpeaker('p4');
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS);
+    expect(h.layerRequests).toHaveLength(1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-1', new FakeMediaTrack('video', 'remote-c1'));
+    pc.emitTrack('rmid-2', new FakeMediaTrack('video', 'remote-c2'));
+    pc.emitTrack('rmid-3', new FakeMediaTrack('video', 'remote-c3'));
+    expect(h.subscriber.getReceivedTrack('c1')?.layer).toBe('low');
+    expect(h.subscriber.getReceivedTrack('c2')?.layer).toBe('high');
+    expect(h.subscriber.getReceivedTrack('c3')?.layer).toBe('low');
+    h.subscriber.destroy();
+  });
+
+  it('does not send layer changes from speaker events in audio-only mode or while a screen is shared', async () => {
+    vi.useFakeTimers();
+    const audioOnly = makeSubscriber();
+    const audioTracks = [track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')];
+    audioOnly.setView(view(audioTracks, { activeSpeakerId: 'p2' }));
+    audioOnly.subscriber.onSnapshot(view(audioTracks, { activeSpeakerId: 'p2' }));
+    await vi.advanceTimersByTimeAsync(0);
+    audioOnly.subscriber.onMode('audio_only');
+    await vi.advanceTimersByTimeAsync(0);
+    audioOnly.setView(view(audioTracks, { activeSpeakerId: 'p3', budgetMode: 'audio_only' }));
+    audioOnly.subscriber.onSpeaker('p3');
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS);
+    expect(audioOnly.layerRequests).toEqual([]);
+    audioOnly.subscriber.destroy();
+
+    const screen = makeSubscriber();
+    const screenTracks = [
+      track('s1', 'p2', 'screen'),
+      track('c1', 'p2', 'camera'),
+      track('c2', 'p3', 'camera'),
+    ];
+    screen.setView(view(screenTracks, { activeSpeakerId: 'p2' }));
+    screen.subscriber.onSnapshot(view(screenTracks, { activeSpeakerId: 'p2' }));
+    await vi.advanceTimersByTimeAsync(0);
+    screen.setView(view(screenTracks, { activeSpeakerId: 'p3' }));
+    screen.subscriber.onSpeaker('p3');
+    await vi.advanceTimersByTimeAsync(SPEAKER_LAYER_DELAY_MS);
+    expect(screen.layerRequests).toEqual([]);
+    screen.subscriber.destroy();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('handles screen with zero high screen slots and active speaker fallback', async () => {
@@ -1003,6 +1129,41 @@ describe('local speaking, usage, output devices and cleanup', () => {
       const pc = FakeReceivePeerConnection.instances[0]!;
       pc.emitTrack('mid-1', new FakeMediaTrack('audio', 'remote-mic'));
       expect(session.remoteTracks).toHaveLength(1);
+    } finally {
+      session.destroy();
+      await server.stop();
+    }
+  });
+
+  it('re-evaluates layers when a session speaker event names a new active speaker', async () => {
+    vi.useRealTimers();
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const server = new FakeMeetingServer({
+      snapshot: {
+        roomId: 'room-1',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p3', displayName: 'Carol', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [
+          { id: 'c1', participantId: 'p2', source: 'camera' },
+          { id: 'c2', participantId: 'p3', source: 'camera' },
+        ],
+      },
+    });
+    await server.start();
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor });
+    try {
+      await waitFor(() => server.requestsFor('answer').length === 1, 3000);
+      server.sendEvent('speaker', { participantId: 'p3' });
+      await waitFor(() => server.requestsFor('layers').length === 1, 3000);
+      expect(server.lastRequest('layers')?.body).toEqual({
+        tracks: expect.arrayContaining([
+          { mid: 'mid-1', layer: 'low' },
+          { mid: 'mid-2', layer: 'high' },
+        ]),
+      });
     } finally {
       session.destroy();
       await server.stop();
