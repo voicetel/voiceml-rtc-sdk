@@ -10,6 +10,12 @@ It uses test-only identities (`live_a_…`, `live_b_…`) on the test account.
 It dials no telephone number and touches no customer account. It never runs
 in CI: it needs the test account's credentials and makes real calls.
 
+Run the browser call harness first (`npm run test:call`, in `tests/call/`).
+It needs no account: the built bundle runs in a real Chromium against a mock
+SIP edge on loopback, and it runs in CI. A pass there shows that the SDK
+behaves as the platform's edge expects on the wire, and nothing about the
+platform itself. This suite is the step after it.
+
 ## Scenarios
 
 | Scenario | What it proves |
@@ -74,3 +80,21 @@ Add a function to `scenarios` in `scripts/live/run.mjs`. It receives
 short random tag to keep identities apart between runs. The phone's methods
 are in `scripts/live/phone.html` (`window.lab`). Test the scenario's logic
 offline in `scripts/live/live.test.mjs` where you can.
+
+## Calls without the platform
+
+A third suite runs the built bundle in a real Chromium against a mock SIP edge
+on loopback: no account, no credentials and no network. Every change can run
+it, and CI runs it in a container with `--network none`. It proves the SDK's
+signalling and media setup on the wire, not what the platform does with them:
+media goes from browser to browser, where in production it goes through the
+platform's media server. The live suite stays the gate for the platform.
+
+```sh
+npm run build
+npm run test:call          # on this machine
+npm run test:call-docker   # in a container with no network
+```
+
+See [tests/call/README.md](../tests/call/README.md) for its scenarios, what a
+pass shows and what it does not.

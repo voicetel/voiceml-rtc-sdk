@@ -239,7 +239,7 @@ describe('a text that is sent', () => {
   });
 
   it.each([
-    ['+1 (631) 353-0000', `sip:+16315550104@${DOMAIN}`],
+    ['+1 (631) 555-0104', `sip:+16315550104@${DOMAIN}`],
     ['10-1', `sip:10-1@${DOMAIN}`],
     ['sip:bob@other.example', 'sip:bob@other.example'],
   ])('takes %s as %s', async (to, address) => {
