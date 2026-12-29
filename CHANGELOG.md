@@ -15,8 +15,7 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   them, and one without them reports the feature unsupported; a subscription
   manager caps the watches and asks for an ended one again with a back-off.
   The first notification of a dialog, also of one made again, carries
-  `initial: true`. The `device.presence` surface arrives with a following
-  task.
+  `initial: true`.
 
 - **Busy lamp field: `device.blf`.** `watch(['1001', '1002'])` follows
   extensions in the device's own domain, `lines` holds each one as `idle`,
@@ -31,6 +30,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   platform gives, new, old and urgent, and `change` is raised when that differs.
   The state is kept while the subscription is made again. A device that takes
   another identity forgets the state and watches its new address.
+
+- **Presence: `device.presence`.** `watch(['alice', 'bob'])` follows the status
+  users publish, `available`, `away`, `busy`, `dnd` or `offline`, with a note,
+  and is `unknown` for a user nobody has published for: the platform does not
+  say who is registered. `publish({ status, note })` publishes the signed-in
+  user's own, which `unpublish()`, `unregister()` and `destroy()` remove. A
+  published status does not change how calls are delivered.
 
 ### Fixed
 

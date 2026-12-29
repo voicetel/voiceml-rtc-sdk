@@ -526,8 +526,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
   readonly voicemail: Voicemail;
 
   /**
-   * Presence: watch other users and publish the signed-in user's own. This
-   * transport reports it unsupported; the presence feature tasks fill it in.
+   * Presence: watch the status other users publish, and publish the signed-in
+   * user's own. A VoiceML extension. Nothing is subscribed or published until
+   * `device.presence.watch()` or `device.presence.publish()` is called.
    */
   readonly presence: Presence;
 
@@ -804,8 +805,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
   /**
    * Unregisters the device, so that it no longer takes calls. `unregistered`
    * is raised once the platform has let the registration go. A call in
-   * progress is not ended. A failure is reported with `error` and rejects
-   * the promise.
+   * progress is not ended. A status published with `presence.publish()` is
+   * removed. A failure is reported with `error` and rejects the promise.
    *
    * Throws unless the device is registered.
    */
@@ -815,6 +816,9 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     const generation = ++this.registrationGeneration;
+    // A user who takes no calls here is not published from here either. It
+    // goes beside the registration, which does not wait for it.
+    void this.presence.unpublish();
     try {
       await this.transport.unregister();
     } catch (error) {

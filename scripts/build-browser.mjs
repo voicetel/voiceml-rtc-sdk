@@ -91,8 +91,11 @@ export const BUNDLES = Object.freeze({
  *
  * Voicemail waiting adds its message summary and the state it keeps, about
  * 2 KB minified; both limits rise slightly for it.
+ *
+ * Presence adds the document it reads and writes, with the activities it
+ * knows, and the publication it keeps; both limits rise for those.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 660_000, gzipped: 167_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 664_000, gzipped: 169_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

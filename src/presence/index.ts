@@ -1,18 +1,16 @@
-// Presence: the first wiring version of `device.presence`. The feature task
-// fills in subscriptions and publishing; until then every control reports
-// unsupported with the reason and no event is emitted.
+// Presence: the status other users publish, and the signed-in user's own,
+// with the presence event package (RFC 3856) and its document (RFC 3863).
+//
+// The platform carries what clients publish and nothing else: it does not
+// say who is registered.
 
-import { PublicEmitter } from '../emitter.js';
+import { PublicEmitter, detached } from '../emitter.js';
+import { WatchList } from '../subscriptions/watch-list.js';
 import type { SubscriptionManager } from '../subscriptions/index.js';
-import type {
-  PresenceCapabilities,
-  PresenceEntry,
-  PresencePublished,
-  SubscriptionResult,
-} from '../types.js';
+import type { PresenceCapabilities, PresenceEntry, PresencePublished, SubscriptionCapability, SubscriptionResult } from '../types.js';
+import { checkPublished, parsePidf, writePidf } from './pidf.js';
 
-const WATCH_UNSUPPORTED = 'Presence subscriptions are not supported by this transport.';
-const PUBLISH_UNSUPPORTED = 'Presence publication is not supported by this transport.';
+const PIDF = 'application/pidf+xml';
 
 /** The events `device.presence` raises. */
 export interface PresenceEvents {
@@ -20,57 +18,124 @@ export interface PresenceEvents {
   entry: (entry: PresenceEntry) => void;
 }
 
+/** What is published, and the address it is published for. */
+interface Publication {
+  readonly address: string;
+  readonly presence: PresencePublished;
+}
+
 export class Presence extends PublicEmitter<PresenceEvents> {
-  private readonly entriesValue: ReadonlyMap<string, PresenceEntry> = new Map<string, PresenceEntry>();
+  private readonly watched: WatchList<PresencePublished, PresenceEntry>;
+  private publication: Publication | null = null;
+  /** One change of the publication at a time, in the order they were asked for. */
+  private last: Promise<unknown> = Promise.resolve();
 
   /** @internal Made by the Device. */
-  constructor(protected readonly manager: SubscriptionManager) {
+  constructor(private readonly manager: SubscriptionManager) {
     super();
+    this.watched = new WatchList<PresencePublished, PresenceEntry>(manager, {
+      event: 'presence',
+      accept: [PIDF],
+      unsupported: 'Presence subscriptions are not supported by this transport.',
+      // An empty document: nobody has published for the address.
+      read: (_known, { body }) => (body.trim() === '' ? { status: 'unknown' } : parsePidf(body)),
+      show: (known) => known ?? { status: 'unknown' },
+      changed: (entry) => detached(() => this.emit('entry', entry)),
+    });
   }
 
   /** What this device and transport support for presence. */
   capabilities(): PresenceCapabilities {
-    return {
-      watch: { status: 'unsupported', reason: WATCH_UNSUPPORTED },
-      publish: { status: 'unsupported', reason: PUBLISH_UNSUPPORTED },
-    };
+    return { watch: this.watched.capability(), publish: this.publishing() };
   }
 
-  /** Watches addresses, adding to any already watched. */
-  async watch(_targets: readonly string[]): Promise<SubscriptionResult> {
-    void _targets;
-    return { status: 'unsupported', reason: WATCH_UNSUPPORTED };
+  /**
+   * Watches users, adding to any already watched. A target is a user, or an
+   * address in the device's own domain. Throws `InvalidArgumentError` for any
+   * other, and then none is added.
+   */
+  watch(targets: readonly string[]): Promise<SubscriptionResult> {
+    return this.watched.watch(targets);
   }
 
-  /** Stops watching the named addresses, or all of them when none are given. */
-  async unwatch(_targets?: readonly string[]): Promise<SubscriptionResult> {
-    void _targets;
-    return { status: 'unsupported', reason: WATCH_UNSUPPORTED };
+  /** Stops watching the named users, or all of them when none are given. */
+  unwatch(targets?: readonly string[]): Promise<SubscriptionResult> {
+    return this.watched.unwatch(targets);
   }
 
-  /** Publishes the signed-in user's own presence. */
-  async publish(_presence: PresencePublished): Promise<SubscriptionResult> {
-    void _presence;
-    return { status: 'unsupported', reason: PUBLISH_UNSUPPORTED };
-  }
-
-  /** Removes the signed-in user's published presence. */
-  async unpublish(): Promise<SubscriptionResult> {
-    return { status: 'unsupported', reason: PUBLISH_UNSUPPORTED };
-  }
-
-  /** The watched addresses, by target address. */
+  /**
+   * The watched users, by target as it was given to `watch`. `unknown` until
+   * somebody has published for one; `offline` only when a publication says so.
+   */
   get entries(): ReadonlyMap<string, PresenceEntry> {
-    return this.entriesValue;
+    return this.watched.entries;
   }
 
-  /** The presence this device published, or null. */
+  /**
+   * Publishes the signed-in user's own status, in the place of the one
+   * published before. It is kept until `unpublish()`, until the device
+   * unregisters or is destroyed, or until it takes another identity. It does
+   * not change how calls are delivered. Throws `InvalidArgumentError` for the
+   * status `unknown`, and for a note of more than 256 characters.
+   */
+  async publish(presence: PresencePublished): Promise<SubscriptionResult> {
+    const capability = this.publishing();
+    if (capability.status === 'unsupported') {
+      return capability;
+    }
+    const asked = checkPublished(presence);
+    return this.inTurn(async () => {
+      const address = this.manager.address();
+      if (address === undefined) {
+        return { status: 'failed', reason: 'The device has no address yet, so nothing can be published for it.' };
+      }
+      if (this.publication && this.publication.address !== address) {
+        // The transport let that one go with the identity it was made for.
+        await this.withdraw();
+      }
+      const result = await this.manager.publish(PIDF, writePidf(address, asked));
+      if (result.status === 'ok') {
+        this.publication = { address, presence: asked };
+      } else if (this.manager.published === undefined) {
+        this.publication = null;
+      }
+      return result;
+    });
+  }
+
+  /** Removes the signed-in user's published status. */
+  async unpublish(): Promise<SubscriptionResult> {
+    const capability = this.publishing();
+    return capability.status === 'unsupported' ? capability : this.inTurn(() => this.withdraw());
+  }
+
+  /** The status this device published, or null. */
   get published(): PresencePublished | null {
-    return null;
+    const { publication } = this;
+    return publication && publication.address === this.manager.address() ? publication.presence : null;
   }
 
-  /** @internal The device is gone. */
+  /** @internal The device is gone. The transport removes what was published while it closes. */
   destroy(): void {
+    this.publication = null;
+    this.watched.close();
     this.removeAllListeners();
+  }
+
+  private publishing(): SubscriptionCapability {
+    return this.manager.capabilities.publish
+      ? { status: 'supported' }
+      : { status: 'unsupported', reason: 'Presence publication is not supported by this transport.' };
+  }
+
+  private withdraw(): Promise<SubscriptionResult> {
+    this.publication = null;
+    return this.manager.unpublish();
+  }
+
+  private inTurn(change: () => Promise<SubscriptionResult>): Promise<SubscriptionResult> {
+    const turn = this.last.then(change);
+    this.last = turn.catch(() => undefined);
+    return turn;
   }
 }
