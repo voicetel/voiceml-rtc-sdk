@@ -220,6 +220,11 @@ export class FakeRTCPeerConnection {
     return { type: 'offer', sdp };
   }
 
+  async createAnswer(): Promise<RTCSessionDescriptionInit> {
+    const offer = this.remoteDescription?.sdp ?? '';
+    return { type: 'answer', sdp: `answer:${offer}` };
+  }
+
   async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
     this.localDescription = description;
   }
@@ -249,5 +254,37 @@ export class FakeRTCPeerConnection {
     FakeRTCPeerConnection.instances = [];
     FakeRTCPeerConnection.createdFailure = undefined;
     FakeRTCPeerConnection.addTransceiverFailure = undefined;
+  }
+}
+
+/**
+ * A connection whose ICE gathering waits for the test after every local
+ * description, as it does behind a slow relay: the gathering event or the
+ * negotiation's five-second limit ends the wait.
+ */
+export class SlowGatheringConnection extends FakeRTCPeerConnection {
+  private readonly gatheringListeners = new Set<() => void>();
+
+  override async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    await super.setLocalDescription(description);
+    this.iceGatheringState = 'gathering';
+  }
+
+  override addEventListener(type?: string, listener?: () => void): void {
+    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.add(listener);
+  }
+
+  override removeEventListener(type?: string, listener?: () => void): void {
+    if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.delete(listener);
+  }
+
+  get gatheringListenerCount(): number {
+    return this.gatheringListeners.size;
+  }
+
+  /** The browser's event once every candidate is in. */
+  completeGathering(): void {
+    this.iceGatheringState = 'complete';
+    for (const listener of [...this.gatheringListeners]) listener();
   }
 }

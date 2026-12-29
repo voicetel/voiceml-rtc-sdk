@@ -26,7 +26,11 @@ import type {
   MeetingUsageRequest,
 } from '../../src/meeting/types.js';
 import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
-import { FakeMediaStream, FakeMediaTrack } from '../helpers/fake-meeting-media.js';
+import {
+  FakeMediaStream,
+  FakeMediaTrack,
+  SlowGatheringConnection,
+} from '../helpers/fake-meeting-media.js';
 import { FakeReceivePeerConnection } from '../helpers/fake-meeting-receive.js';
 
 const wsCtor = WebSocket as unknown as typeof globalThis.WebSocket;
@@ -107,10 +111,14 @@ interface Harness {
 function makeSubscriber(options: {
   policy?: MeetingPolicy;
   withRtc?: boolean;
+  connection?: typeof FakeReceivePeerConnection | typeof SlowGatheringConnection;
   subscribe?: (request: MeetingSubscribeRequest) => Promise<MeetingSubscribeResponse>;
   unsubscribe?: (request: MeetingUnsubscribeRequest) => Promise<MeetingUnsubscribeResponse>;
 } = {}): Harness {
-  vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : FakeReceivePeerConnection);
+  vi.stubGlobal(
+    'RTCPeerConnection',
+    options.withRtc === false ? undefined : options.connection ?? FakeReceivePeerConnection,
+  );
   const currentPolicy = options.policy ?? policy();
   let currentView = view([], { budgetMode: currentPolicy.budgetMode });
   let closed = false;
@@ -194,6 +202,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   FakeReceivePeerConnection.reset();
+  SlowGatheringConnection.reset();
 });
 
 describe('subscribing and receiving tracks', () => {
@@ -962,6 +971,94 @@ describe('local speaking, usage, output devices and cleanup', () => {
     resolveUnsubscribe({ sdp: 'stale-unsubscribe-offer' });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(unsub.answerRequests).toHaveLength(1);
+  });
+
+  describe('ICE gathering before an answer', () => {
+    const GATHER_LIMIT_MS = 5000;
+
+    async function parkAnswer(h: Harness): Promise<SlowGatheringConnection> {
+      h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+      await vi.advanceTimersByTimeAsync(0);
+      const pc = SlowGatheringConnection.instances[0] as SlowGatheringConnection;
+      expect(pc.iceGatheringState).toBe('gathering');
+      expect(h.subscribeRequests).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      return pc;
+    }
+
+    it('leaves no gathering timer or answer behind when destroy closes the session', async () => {
+      vi.useFakeTimers();
+      const h = makeSubscriber({ connection: SlowGatheringConnection });
+      const pc = await parkAnswer(h);
+
+      h.subscriber.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(pc.closed).toBe(true);
+      expect(pc.gatheringListenerCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS);
+      expect(h.answerRequests).toEqual([]);
+      expect(h.subscriber.getReceivedTracks()).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
+    it('leaves no gathering timer or stale unsubscribe behind when reset closes the connection', async () => {
+      vi.useFakeTimers();
+      const h = makeSubscriber({ connection: SlowGatheringConnection });
+      const pc = await parkAnswer(h);
+
+      h.subscriber.reset();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(pc.closed).toBe(true);
+      expect(pc.gatheringListenerCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS);
+      expect(h.answerRequests).toEqual([]);
+
+      // A fresh negotiation on the new connection is unaffected by the abandoned answer.
+      h.subscriber.onSnapshot(view([track('m1', 'p2', 'mic')]));
+      await vi.advanceTimersByTimeAsync(0);
+      const nextPc = SlowGatheringConnection.instances[1] as SlowGatheringConnection;
+      expect(nextPc).not.toBe(pc);
+      nextPc.completeGathering();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.answerRequests).toEqual([{ sdp: 'answer:server-offer:m1' }]);
+      expect(h.unsubscribeRequests).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      h.subscriber.destroy();
+    });
+
+    it('answers once the gathering event reports completion, and keeps no timer or listener', async () => {
+      vi.useFakeTimers();
+      const h = makeSubscriber({ connection: SlowGatheringConnection });
+      const pc = await parkAnswer(h);
+
+      await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS - 1);
+      expect(h.answerRequests).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+      pc.completeGathering();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.answerRequests).toEqual([{ sdp: 'answer:server-offer:m1' }]);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(pc.gatheringListenerCount).toBe(0);
+      h.subscriber.destroy();
+    });
+
+    it('answers at the five-second limit when gathering never reports completion', async () => {
+      vi.useFakeTimers();
+      const h = makeSubscriber({ connection: SlowGatheringConnection });
+      const pc = await parkAnswer(h);
+
+      await vi.advanceTimersByTimeAsync(GATHER_LIMIT_MS - 1);
+      expect(h.answerRequests).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.answerRequests).toEqual([{ sdp: 'answer:server-offer:m1' }]);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(pc.gatheringListenerCount).toBe(0);
+      pc.completeGathering();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.answerRequests).toHaveLength(1);
+      h.subscriber.destroy();
+    });
   });
 
   it('retries a rate-limited subscribe after the backoff and receives the track', async () => {

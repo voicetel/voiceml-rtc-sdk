@@ -115,6 +115,8 @@ function failed(reason: string, originalError?: unknown): MeetingActionResult {
   return result;
 }
 
+class AnswerEnded extends Error {}
+
 function browserGlobal<T>(name: string): T | undefined {
   return (globalThis as Record<string, unknown>)[name] as T | undefined;
 }
@@ -154,11 +156,18 @@ function copyIceServers(servers: readonly MeetingIceServer[]): RTCIceServer[] {
   });
 }
 
-function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
+/** A wait for ICE gathering; `cancel` ends it before the event or the limit does. */
+interface GatheringWait {
+  promise: Promise<void>;
+  cancel(): void;
+}
+
+function waitForIceGathering(pc: RTCPeerConnection): GatheringWait {
+  const wait: GatheringWait = { promise: Promise.resolve(), cancel: () => undefined };
   if (pc.iceGatheringState === 'complete' || typeof pc.addEventListener !== 'function') {
-    return Promise.resolve();
+    return wait;
   }
-  return new Promise((resolve) => {
+  wait.promise = new Promise<void>((resolve) => {
     let settled = false;
     const finish = (): void => {
       if (settled) return;
@@ -172,8 +181,10 @@ function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
     };
     pc.addEventListener('icegatheringstatechange', check);
     const timer = setTimeout(finish, 5000);
+    wait.cancel = finish;
     check();
   });
+  return wait;
 }
 
 function isVideoSource(source: MeetingSource): boolean {
@@ -250,6 +261,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private speakingTrack: MediaStreamTrack | undefined;
   private speaking: SpeakingDetector | undefined;
   private usage: UsageReporter | undefined;
+  /** Ends the ICE gathering wait of the answer negotiation in flight, as a close does. */
+  private cancelGathering: (() => void) | undefined;
 
   constructor(context: MeetingSubscribeContext) {
     this.context = context;
@@ -576,24 +589,47 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.context.onTrackReceived?.(received);
   }
 
+  /** Waits for ICE gathering; a reset or close ends the wait at once. */
+  private async gather(pc: RTCPeerConnection): Promise<void> {
+    const wait = waitForIceGathering(pc);
+    this.cancelGathering = wait.cancel;
+    try {
+      await wait.promise;
+    } finally {
+      if (this.cancelGathering === wait.cancel) this.cancelGathering = undefined;
+    }
+  }
+
+  private answerEnded(generation: number, pc: RTCPeerConnection): boolean {
+    return generation !== this.generation || this.pc !== pc || this.isUnavailable();
+  }
+
+  private async answerStep<T>(
+    generation: number,
+    pc: RTCPeerConnection,
+    step: () => Promise<T>,
+  ): Promise<T> {
+    const value = await step();
+    if (this.answerEnded(generation, pc)) throw new AnswerEnded();
+    return value;
+  }
+
   private async answerServerOffer(sdp: string, signal: AbortSignal): Promise<MeetingActionResult> {
     const pc = this.ensurePeerConnection();
     if (pc === undefined) return failed('This browser does not provide WebRTC peer connections.');
     if (this.isUnavailable()) return failed('The meeting session is closed.');
     const generation = this.generation;
     try {
-      await pc.setRemoteDescription({ type: 'offer', sdp });
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await waitForIceGathering(pc);
+      await this.answerStep(generation, pc, () => pc.setRemoteDescription({ type: 'offer', sdp }));
+      const answer = await this.answerStep(generation, pc, () => pc.createAnswer());
+      await this.answerStep(generation, pc, () => pc.setLocalDescription(answer));
+      await this.answerStep(generation, pc, () => this.gather(pc));
       const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
       if (answerSdp === '') return failed('The meeting answer has no session description.');
-      if (generation !== this.generation || this.isUnavailable()) {
-        return failed('The meeting session changed while answering.');
-      }
       await this.context.signaling.answer({ sdp: answerSdp }, signal);
       return ok();
     } catch (error) {
+      if (error instanceof AnswerEnded) return failed('The meeting session changed while answering.');
       return failed('The meeting media answer could not be sent.', error);
     }
   }
@@ -652,6 +688,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     const answered = await this.answerServerOffer(response.sdp, signal);
     if (answered.status !== 'ok') {
+      if (this.isUnavailable() || generation !== this.generation) return answered;
       this.rollbackSubscription(pending);
       return answered;
     }
@@ -743,6 +780,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   reset(): void {
     if (this.destroyed) return;
+    this.cancelGathering?.();
     this.generation += 1;
     this.clearRetryTimer();
     this.clearSpeakerTimer();
@@ -785,6 +823,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   private shutdown(): void {
     this.destroyed = true;
+    this.cancelGathering?.();
     this.generation += 1;
     this.clearRetryTimer();
     this.clearSpeakerTimer();
