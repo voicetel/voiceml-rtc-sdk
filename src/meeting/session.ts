@@ -656,6 +656,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (this.model.setSpeaker(id)) {
       this.emitParticipants();
     }
+    this.subscriber?.onSpeaker(id);
     this.emit('speaker', id);
   }
 
