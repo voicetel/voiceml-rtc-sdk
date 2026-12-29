@@ -26,12 +26,12 @@ import {
 import { UsageReporter } from './usage.js';
 
 export interface MeetingSubscribeSignaling {
-  subscribe(request: MeetingSubscribeRequest): Promise<MeetingSubscribeResponse>;
-  answer(request: MeetingAnswerRequest): Promise<void>;
-  layers(request: MeetingLayersRequest): Promise<void>;
-  unsubscribe(request: MeetingUnsubscribeRequest): Promise<MeetingUnsubscribeResponse>;
-  usage(request: MeetingUsageRequest): Promise<void>;
-  state(request: MeetingStateRequest): Promise<void>;
+  subscribe(request: MeetingSubscribeRequest, signal?: AbortSignal): Promise<MeetingSubscribeResponse>;
+  answer(request: MeetingAnswerRequest, signal?: AbortSignal): Promise<void>;
+  layers(request: MeetingLayersRequest, signal?: AbortSignal): Promise<void>;
+  unsubscribe(request: MeetingUnsubscribeRequest, signal?: AbortSignal): Promise<MeetingUnsubscribeResponse>;
+  usage(request: MeetingUsageRequest, signal?: AbortSignal): Promise<void>;
+  state(request: MeetingStateRequest, signal?: AbortSignal): Promise<void>;
 }
 
 export interface MeetingSubscribeContext {
@@ -216,6 +216,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private destroyed = false;
   private generation = 0;
   private chain: Promise<void> = Promise.resolve();
+  private abortController = new AbortController();
   private speakingTrack: MediaStreamTrack | undefined;
   private speaking: SpeakingDetector | undefined;
   private usage: UsageReporter | undefined;
@@ -226,8 +227,16 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.mode = context.policy.budgetMode;
   }
 
-  private run<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.chain.then(operation, operation);
+  private run(operation: (signal: AbortSignal) => Promise<MeetingActionResult>): Promise<MeetingActionResult> {
+    const generation = this.generation;
+    const signal = this.abortController.signal;
+    const guarded = async (): Promise<MeetingActionResult> => {
+      if (this.destroyed || generation !== this.generation) {
+        return failed('The meeting session changed while reconciling subscriptions.');
+      }
+      return operation(signal);
+    };
+    const next = this.chain.then(guarded, guarded);
     this.chain = next.then(() => undefined, () => undefined);
     return next;
   }
@@ -242,7 +251,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   }
 
   setLayer(trackId: string, layer: MeetingLayer): Promise<MeetingActionResult> {
-    return this.run(async () => {
+    return this.run(async (signal) => {
       if (this.isUnavailable()) return failed('The meeting session is closed.');
       if (layer !== 'high' && layer !== 'low') return failed('A meeting layer must be "high" or "low".');
       const subscribed = this.subscribed.get(trackId);
@@ -251,7 +260,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       if (refusal !== undefined) return failed(refusal);
       this.overrides.set(trackId, layer);
       this.overrideOrder.set(trackId, ++this.overrideSeq);
-      return this.applyDesiredLayers();
+      return this.applyDesiredLayers(signal);
     });
   }
 
@@ -299,14 +308,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
   }
 
-  private async applyDesiredLayers(): Promise<MeetingActionResult> {
+  private async applyDesiredLayers(signal: AbortSignal): Promise<MeetingActionResult> {
     if (this.isUnavailable()) return failed('The meeting session is closed.');
     if (this.mode !== 'normal') return ok();
     const changes = this.pendingLayerChanges(this.desiredLayers());
     if (changes.length === 0) return ok();
     const generation = this.generation;
     try {
-      await this.context.signaling.layers({ tracks: changes });
+      await this.context.signaling.layers({ tracks: changes }, signal);
       if (generation !== this.generation) return failed('The meeting session changed while changing layers.');
       this.commitLayerChanges(changes);
       return ok();
@@ -324,32 +333,32 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
         this.announced.set(track.id, track);
       }
     }
-    void this.run(() => this.reconcile());
+    void this.run((signal) => this.reconcile(signal));
   }
 
   onTrackPublished(track: MeetingTrack): void {
     if (this.destroyed || track.participantId === this.context.participantId) return;
     this.announced.set(track.id, track);
-    void this.run(() => this.reconcile());
+    void this.run((signal) => this.reconcile(signal));
   }
 
   onTrackUnpublished(track: MeetingTrack): void {
     if (this.destroyed) return;
     this.announced.delete(track.id);
-    void this.run(() => this.reconcile());
+    void this.run((signal) => this.reconcile(signal));
   }
 
   onPolicy(policy: MeetingPolicy): void {
     if (this.destroyed) return;
     this.policy = policy;
     this.mode = policy.budgetMode;
-    void this.run(() => this.reconcile());
+    void this.run((signal) => this.reconcile(signal));
   }
 
   onMode(mode: MeetingBudgetMode): void {
     if (this.destroyed) return;
     this.mode = mode;
-    void this.run(() => this.reconcile());
+    void this.run((signal) => this.reconcile(signal));
   }
 
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void {
@@ -359,7 +368,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (track === undefined || this.destroyed) return;
     this.speaking = new SpeakingDetector(track, (speaking) => {
       if (this.destroyed || this.context.isClosed()) return;
-      void this.context.signaling.state({ speaking }).catch(() => undefined);
+      void this.context.signaling.state({ speaking }, this.abortController.signal).catch(() => undefined);
     });
     this.speaking.start();
   }
@@ -381,9 +390,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     this.pc.addEventListener('track', (event) => this.handleRemoteTrack(event as RTCTrackEvent));
     if (typeof this.pc.getStats === 'function') {
+      const signal = this.abortController.signal;
       this.usage = new UsageReporter({
         getStats: () => this.pc!.getStats(),
-        report: (usage) => this.context.signaling.usage(usage),
+        report: (usage) => this.context.signaling.usage(usage, signal),
         onError: () => undefined,
       });
       this.usage.start();
@@ -424,7 +434,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.context.onTrackReceived?.(received);
   }
 
-  private async answerServerOffer(sdp: string): Promise<MeetingActionResult> {
+  private async answerServerOffer(sdp: string, signal: AbortSignal): Promise<MeetingActionResult> {
     const pc = this.ensurePeerConnection();
     if (pc === undefined) return failed('This browser does not provide WebRTC peer connections.');
     if (this.isUnavailable()) return failed('The meeting session is closed.');
@@ -439,7 +449,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       if (generation !== this.generation || this.isUnavailable()) {
         return failed('The meeting session changed while answering.');
       }
-      await this.context.signaling.answer({ sdp: answerSdp });
+      await this.context.signaling.answer({ sdp: answerSdp }, signal);
       return ok();
     } catch (error) {
       return failed('The meeting media answer could not be sent.', error);
@@ -482,12 +492,12 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     return pending;
   }
 
-  private async subscribeTracks(tracks: MeetingTrack[]): Promise<MeetingActionResult> {
+  private async subscribeTracks(tracks: MeetingTrack[], signal: AbortSignal): Promise<MeetingActionResult> {
     const request = this.buildSubscribeRequest(tracks);
     const generation = this.generation;
     let response: MeetingSubscribeResponse;
     try {
-      response = await this.context.signaling.subscribe(request);
+      response = await this.context.signaling.subscribe(request, signal);
     } catch (error) {
       return failed('The meeting tracks could not be subscribed.', error);
     }
@@ -497,7 +507,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (pending === undefined) {
       return failed('The meeting service did not return a media identifier for a subscribed track.');
     }
-    const answered = await this.answerServerOffer(response.sdp);
+    const answered = await this.answerServerOffer(response.sdp, signal);
     if (answered.status !== 'ok') {
       this.rollbackSubscription(pending);
       return answered;
@@ -521,7 +531,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
   }
 
-  private async unsubscribeSubscribed(subscriptions: SubscribedTrack[]): Promise<MeetingActionResult> {
+  private async unsubscribeSubscribed(subscriptions: SubscribedTrack[], signal: AbortSignal): Promise<MeetingActionResult> {
     const mids: string[] = [];
     for (const subscribed of subscriptions) {
       mids.push(subscribed.mid);
@@ -544,40 +554,43 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     const generation = this.generation;
     let response: MeetingUnsubscribeResponse;
     try {
-      response = await this.context.signaling.unsubscribe({ mids: presentMids });
+      response = await this.context.signaling.unsubscribe({ mids: presentMids }, signal);
     } catch (error) {
       return failed('The meeting tracks could not be unsubscribed.', error);
     }
     if (generation !== this.generation) return failed('The meeting session changed while unsubscribing.');
     if (typeof response.sdp === 'string' && response.sdp !== '') {
-      return this.answerServerOffer(response.sdp);
+      return this.answerServerOffer(response.sdp, signal);
     }
     return ok();
   }
 
-  private async reconcile(): Promise<MeetingActionResult> {
+  private async reconcile(signal: AbortSignal): Promise<MeetingActionResult> {
     if (this.isUnavailable()) return ok();
     const generation = this.generation;
     const removals = [...this.subscribed.values()].filter((subscribed) =>
       !this.announced.has(subscribed.track.id) || !this.eligible(subscribed.track));
     if (removals.length > 0) {
-      const removed = await this.unsubscribeSubscribed(removals);
+      const removed = await this.unsubscribeSubscribed(removals, signal);
       if (removed.status !== 'ok') return removed;
     }
     if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     const additions = [...this.announced.values()].filter((track) =>
       this.eligible(track) && !this.subscribed.has(track.id));
     if (additions.length > 0) {
-      const subscribed = await this.subscribeTracks(additions);
+      const subscribed = await this.subscribeTracks(additions, signal);
       if (subscribed.status !== 'ok') return subscribed;
     }
     if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
-    return this.applyDesiredLayers();
+    return this.applyDesiredLayers(signal);
   }
 
   reset(): void {
     if (this.destroyed) return;
     this.generation += 1;
+    this.abortController.abort();
+    this.abortController = new AbortController();
+    this.chain = Promise.resolve();
     this.usage?.stop();
     this.usage = undefined;
     for (const received of [...this.received.values()]) {
@@ -612,6 +625,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private shutdown(): void {
     this.destroyed = true;
     this.generation += 1;
+    this.abortController.abort();
+    this.chain = Promise.resolve();
     this.stopSpeaking();
     this.usage?.stop();
     this.usage = undefined;

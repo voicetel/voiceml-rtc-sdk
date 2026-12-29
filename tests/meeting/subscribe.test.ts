@@ -738,6 +738,36 @@ describe('local speaking, usage, output devices and cleanup', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('subscribes fresh tracks after reset even while an earlier subscribe never settles', async () => {
+    let calls = 0;
+    const h = makeSubscriber({
+      subscribe: (request) => {
+        calls += 1;
+        if (calls === 1) return new Promise<MeetingSubscribeResponse>(() => undefined);
+        return Promise.resolve({
+          sdp: 'second-offer',
+          tracks: request.tracks.map((item) => ({ trackId: item.trackId, mid: 'rmid-new' })),
+        });
+      },
+    });
+    const tracks = [track('c1', 'p2', 'camera')];
+    h.setView(view(tracks, { activeSpeakerId: 'p2' }));
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await waitFor(() => h.subscribeRequests.length === 1);
+
+    h.subscriber.reset();
+    h.subscriber.onSnapshot(view(tracks, { activeSpeakerId: 'p2' }));
+    await waitFor(() => h.answerRequests.length === 1);
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.subscribeRequests[1]?.tracks).toEqual([{ trackId: 'c1', layer: 'high' }]);
+    expect(FakeReceivePeerConnection.instances).toHaveLength(1);
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    pc.emitTrack('rmid-new', new FakeMediaTrack('video', 'remote-c1'));
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toEqual({ status: 'ok' });
+    expect(h.layerRequests).toEqual([{ tracks: [{ mid: 'rmid-new', layer: 'low' }] }]);
+    h.subscriber.destroy();
+  });
+
   it('drops a stale subscribe response that settles after reset', async () => {
     let resolveSubscribe!: (value: MeetingSubscribeResponse) => void;
     const h = makeSubscriber({

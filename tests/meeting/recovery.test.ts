@@ -8,6 +8,7 @@ import {
   type MeetingRecovery,
   type MeetingRecoveryContext,
 } from '../../src/meeting/recovery.js';
+import { MEETING_REQUEST_TIMEOUT_MS, MeetingSignaling } from '../../src/meeting/signaling.js';
 import type { MeetingPublisher } from '../../src/meeting/publish.js';
 import { Meeting, type MeetingSession } from '../../src/meeting/session.js';
 import type { MeetingSubscriber } from '../../src/meeting/subscribe.js';
@@ -313,6 +314,41 @@ describe('recovery controller', () => {
     expect(pending.restore).not.toHaveBeenCalled();
     expect(pending.setMicrophoneEnabled).not.toHaveBeenCalled();
     expect(pending.end).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails an attempt whose createSession request never settles and retries after backoff', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    const signaling = new MeetingSignaling({
+      url: 'https://example.com',
+      token: 't',
+      fetch: (() => new Promise<Response>(() => undefined)) as typeof fetch,
+    });
+    tools.reconnect.mockImplementation(async () => {
+      await signaling.createSession();
+    });
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.restore).not.toHaveBeenCalled();
+    expect(tools.end).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(MEETING_REQUEST_TIMEOUT_MS - 1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.end).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(RECOVERY_BASE_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    expect(tools.restore).not.toHaveBeenCalled();
+    tools.recovery.destroy();
+    signaling.cancelPending();
+    await flush();
     expect(vi.getTimerCount()).toBe(0);
   });
 
