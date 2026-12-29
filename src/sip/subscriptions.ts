@@ -41,7 +41,7 @@ export interface SipAgent {
 export interface SipSubscriptionsContext {
   /** The agent with a connection, once there is one. */
   agent(): SipAgent | undefined;
-  /** Opens the connection when there is none, as register() and connect() wait for one. */
+  /** Opens the connection when there is none, and waits for the registration on it where one is wanted. */
   connect(): Promise<void>;
   /** The device's own address, `sip:user@domain`, when the token names one. */
   ownAddress(): string | undefined;
@@ -203,6 +203,8 @@ class SipPublication {
   etag: string | undefined = undefined;
   /** The lifetime the platform granted, in seconds, once it granted one. */
   granted: number | undefined = undefined;
+  /** Whether it waits to be published again. */
+  restoring = false;
   /** Whether the platform was asked to remove it. That is asked once. */
   removed = false;
   /** The document published, for the next change and the next attempt. */
@@ -273,7 +275,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     return Object.freeze({ target, event, close: () => this.close(entry) });
   }
 
-  /** Waits for a connection, then sends the SUBSCRIBE. One waiting for its connection is left to it. */
+  /** Waits for a connection, and the registration where one is wanted, then sends the SUBSCRIBE. One waiting for its connection is left to it. */
   private async start(entry: SipSubscription): Promise<void> {
     if (entry.phase !== 'waiting' || entry.starting) {
       return;
@@ -884,10 +886,17 @@ export class SipSubscriptions implements TransportSubscriptions {
 
   /** Publishes the document again after the connection was replaced or the token updated: the platform is told it is still there. */
   private async publishAgain(publication: SipPublication): Promise<void> {
+    if (publication.restoring) {
+      return;
+    }
+    publication.restoring = true;
     try {
+      await this.context.connect();
+      publication.restoring = false;
       await this.enqueue(publication, (agent) =>
         this.exchange(publication, agent, publication.body, publication.granted ?? publication.expires, true));
     } catch (error) {
+      publication.restoring = false;
       this.context.log().debug(`The publication could not be made again: ${asVoiceMLError(error).message}`);
     }
   }

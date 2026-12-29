@@ -652,6 +652,10 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private reconnecting = false;
 
   private wantRegistered = false;
+  /** The REGISTER wanted was refused, and none follows by itself. */
+  private registerGivenUp = false;
+  /** What waits for the answer to the REGISTER: the subscriptions and the publication. */
+  private registrationWaiters: Array<() => void> = [];
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
   /** The domain the registrar keeps this device under, when it is not the one it registered on. */
@@ -740,7 +744,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     );
     this.subscriptions = new SipSubscriptions({
       agent: () => (this.sip && this.userAgent ? { sip: this.sip, ua: this.userAgent } : undefined),
-      connect: () => this.connectPatiently(),
+      connect: () => this.connectRegistered(),
       ownAddress: () => this.textAddress(),
       log: () => this.log.named('Subscriptions'),
       suspended: () => this.suspended,
@@ -1046,6 +1050,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // Requests are signed with the new token from the next challenge on,
   // without tearing down active dialogs.
   private adoptToken(token: string, credentials?: SipCredentials): void {
+    this.registerGivenUp = false;
     this.registrationPolicy.reset();
     this.token = token;
     // With no credentials the last identity no longer applies: clearing them
@@ -1205,6 +1210,37 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   // Registers without having been asked to, and says so when the device is
   // not registered: it goes through the same states as for register().
+  // The edge takes a subscription or a publication only from an address the
+  // user is registered at. So where a registration is wanted, they wait for
+  // its answer, on each connection anew.
+  private async connectRegistered(): Promise<void> {
+    do {
+      await this.connectPatiently();
+      if (this.awaitsRegistration()) {
+        await new Promise<void>((resolve) => {
+          this.registrationWaiters.push(resolve);
+        });
+      }
+    } while (!this.userAgent?.isConnected());
+  }
+
+  private awaitsRegistration(): boolean {
+    return this.canRegister() && !this.registered && !this.registerGivenUp;
+  }
+
+  /** The registration was answered, or is not wanted any more. */
+  private releaseRegistrationWaiters(): void {
+    if (!this.awaitsRegistration()) {
+      for (const resolve of this.registrationWaiters.splice(0)) resolve();
+    }
+  }
+
+  /** A REGISTER failed. With none to follow, the platform's answer to what waited is as good as this one. */
+  private registrationFailed(): void {
+    this.registerGivenUp = this.reconnectTimer === undefined && !this.reconnecting;
+    this.releaseRegistrationWaiters();
+  }
+
   private restoreRegistration(): Promise<void> {
     if (!this.registered && !this.restoring) {
       this.restoring = true;
@@ -1269,6 +1305,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.emitFailure(error);
     this.reportUnopened(error);
     this.scheduleReconnect();
+    this.registrationFailed();
   }
 
   async register(): Promise<void> {
@@ -1299,6 +1336,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       if (wasRetrying) {
         this.scheduleReconnect();
       }
+      this.registrationFailed();
 
       throw error;
     } finally {
@@ -1308,6 +1346,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
 
   async unregister(): Promise<void> {
     this.wantRegistered = false;
+    this.releaseRegistrationWaiters();
     clearTimeout(this.keepTimer);
     this.bridgeClaims.discardPending();
     this.bridgeRegisterer = undefined;
@@ -1766,6 +1805,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.endRetirements();
     this.waitingToken = undefined;
     this.wantRegistered = false;
+    this.releaseRegistrationWaiters();
     clearTimeout(this.keepTimer);
     this.registered = false;
     this.liveness.stop();
@@ -2097,7 +2137,9 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     for (const call of [...this.calls]) {
       call.signallingReopened();
     }
-    // The dialogs made on the old socket died with it.
+    // The dialogs made on the old socket died with it. Where a registration is
+    // wanted it is asked for again on this one, and they wait for the answer.
+    this.registerGivenUp = false;
     this.subscriptions.socketRestored();
   }
 
@@ -2450,6 +2492,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   // thing at a time, and sip.js refuses a second request while one is
   // unanswered.
   private sendRegister(): Promise<void> {
+    this.registerGivenUp = false;
     if (!this.registerPromise) {
       const exchange = this.exchangeRegister().finally(() => {
         if (this.registerPromise === exchange) {
@@ -2524,6 +2567,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
         this.restoring = false;
         this.log.debug(`Registered${wasRegistered ? ' again' : ''}`);
         resolve();
+        this.releaseRegistrationWaiters();
         if (!wasRegistered) {
           this.emit('registered');
         }
