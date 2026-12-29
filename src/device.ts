@@ -806,7 +806,7 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Unregisters the device, so that it no longer takes calls. `unregistered`
    * is raised once the platform has let the registration go. A call in
    * progress is not ended. A status published with `presence.publish()` is
-   * removed. A failure is reported with `error` and rejects the promise.
+   * removed first. A failure is reported with `error` and rejects the promise.
    *
    * Throws unless the device is registered.
    */
@@ -816,9 +816,15 @@ export class Device extends PublicEmitter<DeviceEvents> {
     }
 
     const generation = ++this.registrationGeneration;
-    // A user who takes no calls here is not published from here either. It
-    // goes beside the registration, which does not wait for it.
-    void this.presence.unpublish();
+    // A user who takes no calls here is not published from here either. The
+    // platform takes the removal only from a registered device, so it goes first.
+    const leaving = this.presence.leave();
+    if (leaving) {
+      await leaving;
+      if (this.inState('destroyed')) {
+        return;
+      }
+    }
     try {
       await this.transport.unregister();
     } catch (error) {

@@ -29,6 +29,7 @@ export class Presence extends PublicEmitter<PresenceEvents> {
   private publication: Publication | null = null;
   /** One change of the publication at a time, in the order they were asked for. */
   private last: Promise<unknown> = Promise.resolve();
+  private changing = 0;
 
   /** @internal Made by the Device. */
   constructor(private readonly manager: SubscriptionManager) {
@@ -115,6 +116,11 @@ export class Presence extends PublicEmitter<PresenceEvents> {
     return publication && publication.address === this.manager.address() ? publication.presence : null;
   }
 
+  /** @internal The device unregisters: removes what is published, or about to be. Undefined when there is nothing. */
+  leave(): Promise<SubscriptionResult> | undefined {
+    return this.publication || this.changing > 0 ? this.unpublish() : undefined;
+  }
+
   /** @internal The device is gone. The transport removes what was published while it closes. */
   destroy(): void {
     this.publication = null;
@@ -134,7 +140,10 @@ export class Presence extends PublicEmitter<PresenceEvents> {
   }
 
   private inTurn(change: () => Promise<SubscriptionResult>): Promise<SubscriptionResult> {
-    const turn = this.last.then(change);
+    this.changing += 1;
+    const turn = this.last.then(change).finally(() => {
+      this.changing -= 1;
+    });
     this.last = turn.catch(() => undefined);
     return turn;
   }
