@@ -8,13 +8,16 @@ import { Logger } from '../src/logger.js';
 import { SubscriptionManager } from '../src/subscriptions/manager.js';
 import { RETRY_MAX_MS, isFinalRefusal, retryDelayMs } from '../src/subscriptions/backoff.js';
 import { normalizeTarget, resolveTarget, splitAddress } from '../src/subscriptions/target.js';
+// The seam's types, as an application names them: from the package root.
 import type {
+  TransportEventPackage,
   TransportPublication,
+  TransportPublishRequest,
   TransportSubscribeRequest,
   TransportSubscription,
   TransportSubscriptionHandlers,
   TransportSubscriptions,
-} from '../src/transport.js';
+} from '../src/index.js';
 import { FakeTransport } from './helpers/fake-transport.js';
 
 const DOMAIN = 'client.vml.voice.tel';
@@ -134,6 +137,21 @@ afterEach(() => {
   }
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe('the package root', () => {
+  it('names the section 3 types of the transport seam, and nothing of the manager', () => {
+    // Types leave no runtime trace; these bindings pin that each is exported.
+    const event: TransportEventPackage = 'message-summary';
+    const request: TransportSubscribeRequest = { target: '1001', event, accept: DIALOG };
+    const handlers: TransportSubscriptionHandlers = { onNotify: () => undefined, onState: () => undefined };
+    const subscription: TransportSubscription = { target: request.target, event, close: async () => undefined };
+    const publish: TransportPublishRequest = { event: 'presence', contentType: 'application/pidf+xml', body: '<presence/>' };
+    const publication: TransportPublication = { update: async () => undefined, close: async () => undefined };
+    const seam: TransportSubscriptions = { subscribe: () => subscription, publish: async () => publication };
+    expect([request.event, publish.event, typeof handlers.onState, typeof publication.update, typeof seam.subscribe])
+      .toEqual(['message-summary', 'presence', 'function', 'function', 'function']);
+  });
 });
 
 describe('a transport without subscriptions', () => {

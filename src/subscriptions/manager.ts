@@ -15,20 +15,19 @@ import type {
   TransportSubscription,
   TransportSubscriptionHandlers,
 } from '../transport.js';
+import type { SubscriptionResult, SubscriptionState } from '../types.js';
 import { isFinalRefusal, retryDelayMs } from './backoff.js';
 import { isEventPackage, resolveTarget } from './target.js';
+
+// The state of a watch and the result of a control are the public
+// SubscriptionState and SubscriptionResult, so a surface returns what the
+// manager hands it without a translation.
+export type { SubscriptionResult, SubscriptionState };
 
 /** A notification as the transport hands it over. */
 export type SubscriptionNotification = Parameters<TransportSubscriptionHandlers['onNotify']>[0];
 /** What the transport said of a state, when it said anything. */
 export type SubscriptionDetail = NonNullable<Parameters<TransportSubscriptionHandlers['onState']>[1]>;
-
-/**
- * The state of a watch. `pending` until the platform says `active`;
- * `terminated` when it ended and is to be asked for again; `refused` when
- * the platform refused it for good, after which it is not asked for again.
- */
-export type SubscriptionState = 'pending' | 'active' | 'refused' | 'terminated';
 
 /** What a surface asked for was done. */
 export interface SubscriptionOk {
@@ -40,8 +39,6 @@ export interface SubscriptionNotDone {
   readonly status: 'unsupported' | 'refused' | 'failed';
   readonly reason: string;
 }
-
-export type SubscriptionResult = SubscriptionOk | SubscriptionNotDone;
 
 /** What a surface asks of a watch. */
 export interface WatchOptions {

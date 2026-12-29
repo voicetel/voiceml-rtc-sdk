@@ -75,7 +75,8 @@ afterEach(() => {
 
 describe('a subscription', () => {
   it('is asked for with the event package and the accepted types, challenged and answered by a NOTIFY', async () => {
-    const { registrar, transport, errors } = makeRig();
+    const token = tokenFor('alice');
+    const { registrar, transport, errors } = makeRig({}, token);
     const seen = handlers();
     const subscription = transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
 
@@ -92,7 +93,7 @@ describe('a subscription', () => {
     expect(second).toBeDefined();
     const digest = parseDigestHeader(headerOf(second, 'authorization') ?? '');
     expect(digest.username).toBe('alice');
-    expect(verifyDigest(digest, 'SUBSCRIBE', tokenFor('alice'))).toBe(true);
+    expect(verifyDigest(digest, 'SUBSCRIBE', token)).toBe(true);
     expect(registrar.subscriptions.size).toBe(1);
     expect(registrar.lastSubscriptionMade?.target).toBe(`1001@${DOMAIN}`);
     expect(answers(registrar, 'NOTIFY')).toEqual([200]);
@@ -105,7 +106,8 @@ describe('a subscription', () => {
   });
 
   it('is challenged as the platform asks, with the device\'s token as its password, and lists every type it reads', async () => {
-    const { registrar, transport } = makeRig();
+    const token = tokenFor('alice');
+    const { registrar, transport } = makeRig({}, token);
     registrar.script.eventChallenge = 407;
     const seen = handlers();
     transport.subscriptions.subscribe({ target: '1002', event: 'presence', accept: [PIDF, 'application/pidf-diff+xml'] }, seen);
@@ -114,7 +116,7 @@ describe('a subscription', () => {
     const [challenge, answer] = requests(registrar, 'SUBSCRIBE');
     expect(headerOf(challenge, 'proxy-authorization')).toBeUndefined();
     const digest = parseDigestHeader(headerOf(answer, 'proxy-authorization') ?? '');
-    expect(verifyDigest(digest, 'SUBSCRIBE', tokenFor('alice'))).toBe(true);
+    expect(verifyDigest(digest, 'SUBSCRIBE', token)).toBe(true);
     expect(headerOf(answer, 'accept')).toBe(`${PIDF}, application/pidf-diff+xml`);
     expect(states(seen)).toEqual(['active']);
     expect(seen.onNotify).toHaveBeenCalledWith({ body: expect.stringContaining('<presence'), contentType: PIDF });
@@ -605,7 +607,8 @@ describe('a subscription across the connection', () => {
   });
 
   it('ends when the device takes another identity, and its dialog is unsubscribed with the old credentials', async () => {
-    const { registrar, transport } = makeRig();
+    const token = tokenFor('alice');
+    const { registrar, transport } = makeRig({}, token);
     const seen = handlers();
     transport.subscriptions.subscribe({ target: '1001', event: 'dialog', accept: DIALOG }, seen);
     await tick(10);
@@ -617,7 +620,7 @@ describe('a subscription across the connection', () => {
     const unwatch = authenticated(registrar, 'SUBSCRIBE').at(-1)!;
     expect(headerOf(unwatch, 'expires')).toBe('0');
     expect(headerOf(unwatch, 'call-id')).toBe(oldCallId);
-    expect(verifyDigest(parseDigestHeader(headerOf(unwatch, 'authorization') ?? ''), 'SUBSCRIBE', tokenFor('alice'))).toBe(true);
+    expect(verifyDigest(parseDigestHeader(headerOf(unwatch, 'authorization') ?? ''), 'SUBSCRIBE', token)).toBe(true);
     expect(registrar.subscriptions.size).toBe(0);
     expect(seen.onState).toHaveBeenCalledTimes(2);
   });
@@ -954,14 +957,15 @@ describe('a publication', () => {
   });
 
   it('is removed with the old credentials when the device takes another identity', async () => {
-    const { registrar, transport } = makeRig();
+    const token = tokenFor('alice');
+    const { registrar, transport } = makeRig({}, token);
     await publish(transport);
     transport.updateToken(tokenFor('bob'));
     await tick(10);
     const removal = authenticated(registrar, 'PUBLISH')[1];
     expect(headerOf(removal, 'expires')).toBe('0');
     expect(headerOf(removal, 'sip-if-match')).toBe('etag-1');
-    expect(verifyDigest(parseDigestHeader(headerOf(removal, 'authorization') ?? ''), 'PUBLISH', tokenFor('alice'))).toBe(true);
+    expect(verifyDigest(parseDigestHeader(headerOf(removal, 'authorization') ?? ''), 'PUBLISH', token)).toBe(true);
     expect(registrar.publications.size).toBe(0);
     expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
   });
