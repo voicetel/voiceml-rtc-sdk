@@ -75,6 +75,10 @@ export interface TransportCapabilities {
   readonly mediaHandoff?: boolean | undefined;
   /** Hands a call to another device with the platform's take-over credential. */
   readonly deviceHandoff?: boolean | undefined;
+  /** Subscribes to an event package of an address and delivers its notifications. */
+  readonly subscriptions?: boolean | undefined;
+  /** Publishes the user's own presence and keeps it, changes it and removes it. */
+  readonly publish?: boolean | undefined;
 }
 
 /** A text message as it arrived, outside any call. */
@@ -109,6 +113,64 @@ export interface TransportTexting {
 }
 
 /**
+ * The event packages the platform's presence server carries, each a SIP
+ * `Event` package: `dialog` is the busy lamp field, `message-summary` the
+ * voicemail waiting, and `presence` what users publish.
+ */
+export type TransportEventPackage = 'dialog' | 'message-summary' | 'presence';
+
+/**
+ * A subscription asked of a transport: one event package on one address.
+ */
+export interface TransportSubscribeRequest {
+  target: string;                 // user part or full address in the device's own domain
+  event: TransportEventPackage;
+  accept: readonly string[];      // content types the caller can parse
+  expires?: number;               // seconds; the transport picks a default
+}
+
+/**
+ * What a transport reports of a subscription. `onState('terminated')` is
+ * final for that subscription object; whether to try again is the caller's
+ * decision. A `status` is the SIP status the platform refused it with, a
+ * `reason` the reason a terminating `NOTIFY` gave or a word of the
+ * transport's own, and `retryAfter` the seconds the platform asked to be
+ * left alone for.
+ */
+export interface TransportSubscriptionHandlers {
+  onNotify(notification: { body: string; contentType: string }): void;
+  onState(state: 'pending' | 'active' | 'terminated', detail?: { reason?: string; status?: number; retryAfter?: number }): void;
+}
+
+/**
+ * A subscription as the transport holds it: `target` is the address it
+ * watches, `sip:user@domain`.
+ */
+export interface TransportSubscription { readonly target: string; readonly event: TransportEventPackage; close(): Promise<void> }
+
+/**
+ * A publication asked of a transport: the document for the user's own
+ * address.
+ */
+export interface TransportPublishRequest { event: 'presence'; contentType: string; body: string; expires?: number }
+
+/**
+ * A publication as the transport holds it. `update` resolves once the
+ * platform took the document and rejects when it did not; `close` removes
+ * the publication and resolves once it is gone or the platform cannot be
+ * told.
+ */
+export interface TransportPublication { update(body: string): Promise<void>; close(): Promise<void> }
+
+/**
+ * The event subscriptions and the publication of a transport.
+ */
+export interface TransportSubscriptions {
+  subscribe(request: TransportSubscribeRequest, handlers: TransportSubscriptionHandlers): TransportSubscription;
+  publish(request: TransportPublishRequest): Promise<TransportPublication>;
+}
+
+/**
  * A transport: the platform as the SDK sees it.
  */
 export interface Transport extends Emitter<TransportEvents> {
@@ -119,6 +181,11 @@ export interface Transport extends Emitter<TransportEvents> {
   readonly capabilities?: TransportCapabilities | undefined;
   /** Text messages outside a call. A transport without it gives a device that has none. */
   readonly texting?: TransportTexting | undefined;
+  /**
+   * Event subscriptions and the publication. A transport without it, or
+   * without the capability for either, gives a device that has none.
+   */
+  readonly subscriptions?: TransportSubscriptions | undefined;
   handlePushNotification?(payload: unknown): PushNotification | null;
   declinePushCall?(callId: string): void;
 

@@ -4,6 +4,19 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **The SIP transport holds event subscriptions and a presence publication.**
+  `SUBSCRIBE` dialogs, the `NOTIFY` requests they are answered by and `PUBLISH`
+  requests are authenticated with the device's token, refreshed before they
+  expire, made again after the socket is replaced or the token is updated, and
+  released on close and destroy. The `Transport.subscriptions` seam and its
+  `subscriptions` and `publish` capability flags let a custom transport carry
+  them, and one without them reports the feature unsupported; a subscription
+  manager caps the watches and asks for an ended one again with a back-off.
+  The `device.blf`, `device.voicemail` and `device.presence` surfaces arrive
+  with the following tasks.
+
 ### Fixed
 
 - **A publish or unpublish negotiation in flight when the meeting closes sends nothing afterwards.**

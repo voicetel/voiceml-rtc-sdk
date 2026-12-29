@@ -73,8 +73,18 @@ export const BUNDLES = Object.freeze({
  * waits for ICE gathering, so that wait can be ended at once and every awaited
  * step of a negotiation is followed by a check that the session is still open
  * on the connection it started on; both limits rise for those checks.
+ *
+ * The SIP transport keeps event subscriptions and a publication for the
+ * presence programme: SUBSCRIBE dialogs that sip.js refreshes and that are
+ * made again when the socket is replaced or the token updated, the NOTIFY
+ * requests they are answered by, and PUBLISH requests carrying the entity tag
+ * the platform grants, with their refresh and their recovery from a 412. That
+ * adds about 15 KB minified and 4.3 KB gzipped, and both limits rise for it.
+ * The subscription manager that caps those watches and asks for them again is
+ * not in the bundle until the device wiring imports it, so a further rise is
+ * expected for that.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 629_000, gzipped: 158_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 645_000, gzipped: 162_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
