@@ -17,7 +17,7 @@ import type { Core, UserAgent } from 'sip.js' with { 'resolution-mode': 'import'
 import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { Logger } from '../logger.js';
-import { isEventPackage, resolveTarget } from '../subscriptions/target.js';
+import { isEventPackage, resolveTarget, splitAddress } from '../subscriptions/target.js';
 import type {
   TransportEventPackage,
   TransportPublication,
@@ -45,6 +45,8 @@ export interface SipSubscriptionsContext {
   connect(): Promise<void>;
   /** The device's own address, `sip:user@domain`, when the token names one. */
   ownAddress(): string | undefined;
+  /** The name that stands for the device's domain, also when the platform calls it otherwise. */
+  ownDomain(): string;
   /** The log of the transport's subscriptions. */
   log(): Logger;
   /** The page is in the back/forward cache: nothing is sent until it is shown. */
@@ -187,7 +189,10 @@ class SipSubscription {
   minimum: number | undefined = undefined;
 
   constructor(
-    readonly target: string,
+    /** The address subscribed to. The domain in it gets its name when the request is sent. */
+    public target: string,
+    /** The domain it was asked for in, by its lasting name. */
+    readonly domain: string,
     readonly event: TransportEventPackage,
     readonly accept: readonly string[],
     readonly expires: number,
@@ -251,6 +256,19 @@ export class SipSubscriptions implements TransportSubscriptions {
     return false;
   }
 
+  get domain(): string {
+    return this.context.ownDomain();
+  }
+
+  async ready(): Promise<void> {
+    if (!this.ending) {
+      await this.context.connect();
+    }
+    if (this.ending) {
+      throw new InvalidStateError('Transport has been destroyed.');
+    }
+  }
+
   subscribe(request: TransportSubscribeRequest, handlers: TransportSubscriptionHandlers): TransportSubscription {
     if (!request || !isEventPackage(request.event)) {
       throw new InvalidArgumentError('A subscription needs an event package: dialog, message-summary or presence.');
@@ -268,8 +286,9 @@ export class SipSubscriptions implements TransportSubscriptions {
     }
 
     const { event } = request;
-    const target = resolveTarget(request.target, this.context.ownAddress()).address;
-    const entry = new SipSubscription(target, event, accept, expires, handlers);
+    const { domain } = this;
+    const target = resolveTarget(request.target, this.context.ownAddress(), domain).address;
+    const entry = new SipSubscription(target, domain, event, accept, expires, handlers);
     this.subscriptions.add(entry);
     void this.start(entry);
     return Object.freeze({ target, event, close: () => this.close(entry) });
@@ -312,12 +331,17 @@ export class SipSubscriptions implements TransportSubscriptions {
 
   /** Sends an initial SUBSCRIBE on the agent. */
   private send(entry: SipSubscription, agent: SipAgent): void {
-    const uri = agent.sip.UserAgent.makeURI(entry.target);
-    if (!uri) {
+    // It may have waited for the registration, whose answer names the domain.
+    const own = splitAddress(this.context.ownAddress());
+    const user = splitAddress(entry.target)?.user;
+    const target = own && entry.domain === this.domain ? `sip:${user}@${own.domain}` : undefined;
+    const uri = target === undefined ? undefined : agent.sip.UserAgent.makeURI(target);
+    if (target === undefined || !uri) {
       this.end(entry, { reason: 'target' });
       return;
     }
 
+    entry.target = target;
     entry.agent = agent;
     entry.phase = 'subscribing';
     const core = agent.ua.userAgentCore;
@@ -678,14 +702,7 @@ export class SipSubscriptions implements TransportSubscriptions {
 
   async publish(request: TransportPublishRequest): Promise<TransportPublication> {
     const { contentType, expires } = checkPublishRequest(request);
-    if (this.ending) {
-      throw new InvalidStateError('Transport has been destroyed.');
-    }
-
-    await this.context.connect();
-    if (this.ending) {
-      throw new InvalidStateError('Transport has been destroyed.');
-    }
+    await this.ready();
     const agent = this.context.agent();
     if (!agent) {
       throw voiceMLError(ErrorCode.SignalingConnectionClosed, 'There is no connection to publish on.');

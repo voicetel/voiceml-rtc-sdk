@@ -23,7 +23,7 @@ function differs(one: VoicemailState | null, other: VoicemailState): boolean {
 export class Voicemail extends PublicEmitter<VoicemailEvents> {
   private current: VoicemailState | null = null;
   private subscription: SubscriptionState = 'pending';
-  /** The address watched, while one is. */
+  /** The address watched, while one is, by the lasting name of its domain. */
   private watched: string | undefined;
 
   /** @internal Made by the Device. */
@@ -42,7 +42,7 @@ export class Voicemail extends PublicEmitter<VoicemailEvents> {
     if (capability.status === 'unsupported') {
       return capability;
     }
-    const address = this.manager.address();
+    const address = this.manager.lastingAddress();
     if (address === undefined) {
       return { status: 'failed', reason: 'The device has no address yet, so its messages cannot be watched.' };
     }
@@ -92,7 +92,7 @@ export class Voicemail extends PublicEmitter<VoicemailEvents> {
 
   private heard(state: SubscriptionState): void {
     this.subscription = state;
-    if (state === 'terminated') {
+    if (state === 'terminated' || state === 'refused') {
       // A device that takes another address has it only just after this is said.
       queueMicrotask(() => this.follow());
     }
@@ -103,7 +103,7 @@ export class Voicemail extends PublicEmitter<VoicemailEvents> {
 
   /** Once the device is somebody else: the messages known are not theirs, and their own address is watched. */
   private follow(): void {
-    if (this.watched === undefined || this.watched === this.manager.address()) {
+    if (this.watched === undefined || this.watched === this.manager.lastingAddress()) {
       return;
     }
     const shown = this.current !== null;

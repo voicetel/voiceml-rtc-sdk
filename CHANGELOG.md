@@ -43,6 +43,17 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A watch or a status made before the first registration is answered stays the same one after it.**
+  A device without `sip.domain` learns its domain's own name with that answer.
+  A watch made earlier was then not found by `unwatch()`, was made twice by a
+  second `watch()` and was refused for good when it had to be asked for again,
+  and `presence.published` was null while a status was published. Watches also
+  survive a token for another user of the same domain whose registration is slow
+  to be answered, a status is not published for a user who took the device while
+  it waited, and `unwatch()` removes an entry of a domain the device has left.
+  A custom transport can give `TransportSubscriptions.domain` and `ready()` for
+  the same.
+
 - **A participant muted by a host is heard again after unmuting.**
   The service closes the publication of a microphone a host mutes, but unmuting
   only enabled the local track, so the participant looked unmuted and stayed

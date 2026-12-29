@@ -18,7 +18,7 @@ export interface PresenceEvents {
   entry: (entry: PresenceEntry) => void;
 }
 
-/** What is published, and the address it is published for. */
+/** What is published, and the address it is published for, by the lasting name of its domain. */
 interface Publication {
   readonly address: string;
   readonly presence: PresencePublished;
@@ -86,7 +86,7 @@ export class Presence extends PublicEmitter<PresenceEvents> {
     }
     const asked = checkPublished(presence);
     return this.inTurn(async () => {
-      const address = this.manager.address();
+      let address = this.manager.lastingAddress();
       if (address === undefined) {
         return { status: 'failed', reason: 'The device has no address yet, so nothing can be published for it.' };
       }
@@ -94,7 +94,11 @@ export class Presence extends PublicEmitter<PresenceEvents> {
         // The transport let that one go with the identity it was made for.
         await this.withdraw();
       }
-      const result = await this.manager.publish(PIDF, writePidf(address, asked));
+      const result = await this.manager.publish(PIDF, (entity) => {
+        // Written once the device is registered, which can tell its address.
+        address = this.manager.lastingAddress() ?? entity;
+        return writePidf(entity, asked);
+      });
       if (result.status === 'ok') {
         this.publication = { address, presence: asked };
       } else if (this.manager.published === undefined) {
@@ -113,7 +117,7 @@ export class Presence extends PublicEmitter<PresenceEvents> {
   /** The status this device published, or null. */
   get published(): PresencePublished | null {
     const { publication } = this;
-    return publication && publication.address === this.manager.address() ? publication.presence : null;
+    return publication && publication.address === this.manager.lastingAddress() ? publication.presence : null;
   }
 
   /** @internal The device unregisters: removes what is published, or about to be. Undefined when there is nothing. */

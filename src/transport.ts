@@ -170,6 +170,20 @@ export interface TransportPublication { update(body: string): Promise<void>; clo
 export interface TransportSubscriptions {
   subscribe(request: TransportSubscribeRequest, handlers: TransportSubscriptionHandlers): TransportSubscription;
   publish(request: TransportPublishRequest): Promise<TransportPublication>;
+  /**
+   * The name that stands for the device's own domain. The domain of
+   * `texting.address` can get another name when the platform answers the
+   * registration; this one stays until the device is in a different domain.
+   * A target may name the domain by either. Without it, the domain of
+   * `texting.address` is taken for lasting.
+   */
+  readonly domain?: string | undefined;
+  /**
+   * Resolves once a request would be sent without waiting, so that the
+   * device's address is the one it is sent for. A publication's document is
+   * written after it. Without it, the document is written at once.
+   */
+  ready?(): Promise<void>;
 }
 
 /**

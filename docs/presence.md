@@ -26,7 +26,9 @@ await device.presence.publish({ status: 'busy', note: 'In a workshop' });
 
 ## Before you start
 
-**Register the device first.** The platform answers only a registered device and refuses any other with 403, which is final (see [Results](#results)). While a registration is being made, a subscription waits for its answer.
+**Register the device first.** The platform answers only a registered device and refuses any other with 403, which is final (see [Results](#results)). While a registration is being made, a subscription and a publication wait for its answer.
+
+You need not wait for `register()` yourself, with one difference. A device without `sip.domain` registers on a name that follows from its token, and only the answer tells the domain's own name. Until then, name a target by its user or extension alone: `sip:1001@` with the domain's own name rejects with `InvalidArgumentError`. A watch made before the answer is the same watch after it, for `unwatch()`, for a second `watch()` and when it is asked for again.
 
 Ask what is supported. A custom `Transport` without `subscriptions` reports `unsupported`, and nothing throws:
 
@@ -110,9 +112,9 @@ A notification that cannot be read, or is over 64 KB, changes nothing and is log
 
 - When the signalling connection is replaced, the device registers again, and then its subscriptions and its publication are made again. Lamps and entries keep their last state meanwhile, so for as long as the connection is down they can be out of date.
 - `updateToken()` for the same user makes them again with the new token. No event is raised unless a state differs.
-- With a token for another user, subscriptions are made again as that user. When that user is in another domain, lamps and entries of the old domain become `refused`: call `watch()` for those you want in the new one.
+- With a token for another user, subscriptions are made again as that user. When that user is in another domain, lamps and entries of the old domain become `refused`: once the device is registered, call `watch()` for those you want in the new one, or `unwatch()` to remove them.
 - A page in the back/forward cache holds no subscriptions; they are made again when it is shown.
 
 ## Custom transports
 
-`Transport.subscriptions` carries `subscribe(request, handlers)` and `publish(request)`, and the capability flags `subscriptions` and `publish` declare them. See [the transport seam](api-reference.md#pluggable-transport-seam).
+`Transport.subscriptions` carries `subscribe(request, handlers)` and `publish(request)`, and the capability flags `subscriptions` and `publish` declare them. A transport whose domain can get another name when it registers also gives `domain`, a name that stays, and `ready()`, which resolves once the address is known. See [the transport seam](api-reference.md#pluggable-transport-seam).

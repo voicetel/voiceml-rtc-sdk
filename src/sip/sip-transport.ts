@@ -61,6 +61,7 @@ import type { ConnectTokenEnvelope } from '../connect-token.js';
 import type { SipCallMediaConfig } from './sip-call.js';
 import { RegistrationPolicy } from './registration-policy.js';
 import { RuntimeSessionDescriptionHandler } from './runtime-session-description-handler.js';
+import { OwnDomain } from './own-domain.js';
 import { SipSubscriptions } from './subscriptions.js';
 
 type SipModule = typeof import('sip.js', { with: { 'resolution-mode': 'import' } });
@@ -658,8 +659,8 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private registrationWaiters: Array<() => void> = [];
   private readonly registrationPolicy = new RegistrationPolicy();
   private registered = false;
-  /** The domain the registrar keeps this device under, when it is not the one it registered on. */
-  private registeredDomain: string | undefined;
+  /** The device's own domain, and the name the registrar keeps it under when it is not the one it registered on. */
+  private readonly ownDomain = new OwnDomain();
   /** Text messages outside a call. */
   readonly texting: TransportTexting = this.createTexting();
   /** Event subscriptions and the publication, each on the connection and with the token in force. */
@@ -746,6 +747,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
       agent: () => (this.sip && this.userAgent ? { sip: this.sip, ua: this.userAgent } : undefined),
       connect: () => this.connectRegistered(),
       ownAddress: () => this.textAddress(),
+      ownDomain: () => this.ownDomain.lasting(this.currentCredentials?.domain ?? this.defaultDomain),
       log: () => this.log.named('Subscriptions'),
       suspended: () => this.suspended,
       destroyed: () => this.destroyed,
@@ -806,7 +808,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   }
 
   get home(): string | null {
-    return this.homeValue ?? this.registeredDomain ?? this.currentCredentials?.domain ?? null;
+    return this.homeValue ?? this.ownDomain.named ?? this.currentCredentials?.domain ?? null;
   }
 
   /** Forwards a host push payload, including an unchanged Client Call Notification. */
@@ -1096,7 +1098,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
     this.releaseContact();
     this.edgeValue = undefined;
     this.homeValue = undefined;
-    this.registeredDomain = undefined;
+    this.ownDomain.left(old.domain);
     this.socketGeneration += 1;
     this.startPromise = undefined;
     // Keep the queued dialog terminations (BYE/CANCEL/refusal) so the old
@@ -2432,7 +2434,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private textAddress(): string | undefined {
     try {
       const creds = this.currentCredentials ?? this.resolveCredentials(this.token, this.defaultDomain);
-      return `sip:${creds.identity}@${this.registeredDomain ?? creds.domain}`;
+      return `sip:${creds.identity}@${this.ownDomain.named ?? creds.domain}`;
     } catch {
       // No token yet, or one that names nobody.
       return undefined;
@@ -2640,7 +2642,7 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
               if (reg !== this.registerer) {
                 return;
               }
-              this.registeredDomain = domainNamed(response.message.getHeader(DOMAIN_HEADER));
+              this.ownDomain.registered(domainNamed(response.message.getHeader(DOMAIN_HEADER)));
               this.captureRoute(response.message);
               const endpoint = response.message.getHeader('X-VoiceML-Endpoint-Events');
               if (endpoint && discoveryGeneration === this.events.currentGeneration) {
