@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VoiceML RTC mock phone</title>
+<!-- The built browser bundle, exactly as applications load it. -->
+<script src="/voiceml-rtc.min.js"></script>
+</head>
+<body>
+<script>
+// One phone per page, driven by tests/call/run.mjs through page.evaluate.
+// Everything it sees is kept in `events`, so a failed scenario can say what
+// happened instead of only what did not.
+(() => {
+  const events = [];
+  const note = (what, detail) => events.push(detail === undefined ? { at: Date.now(), what } : { at: Date.now(), what, detail });
+  let device = null;
+  let call = null;
+
+  function watch(current) {
+    current.on('accept', () => note('accept'));
+    current.on('disconnect', (error) => note('disconnect', error ? { code: error.code, message: error.message } : undefined));
+    current.on('cancel', () => note('cancel'));
+    current.on('reject', () => note('reject'));
+    current.on('ringing', (hasEarlyMedia) => note('ringing', { hasEarlyMedia: Boolean(hasEarlyMedia) }));
+    current.on('mute', (isMuted) => note('mute', { isMuted: Boolean(isMuted) }));
+    current.on('messageReceived', (message) => note('messageReceived', { content: message?.content, messageType: message?.messageType, voiceEventSid: message?.voiceEventSid }));
+    current.on('messageSent', (message) => note('messageSent', { content: message?.content, voiceEventSid: message?.voiceEventSid }));
+    current.on('reconnecting', (error) => note('reconnecting', { code: error?.code, message: error?.message }));
+    current.on('reconnected', () => note('reconnected'));
+    current.on('error', (error) => note('error', { code: error?.code, message: error?.error?.message ?? error?.message }));
+  }
+
+  function peerConnection() {
+    return call?.getPeerConnection?.() ?? null;
+  }
+
+  async function inbound() {
+    const connection = peerConnection();
+    if (!connection) return { bytes: 0, packets: 0 };
+    let bytes = 0;
+    let packets = 0;
+    (await connection.getStats()).forEach((report) => {
+      if (report.type === 'inbound-rtp' && (report.kind ?? report.mediaType) === 'audio') {
+        bytes += report.bytesReceived ?? 0;
+        packets += report.packetsReceived ?? 0;
+      }
+    });
+    return { bytes, packets };
+  }
+
+  window.lab = {
+    events,
+    start(token, sip) {
+      // A phone that takes one call at a time still wants to be told about a
+      // second one, to refuse it. Without allowIncomingWhileBusy the device
+      // ignores it instead, with no final response, so that another
+      // registration of the same identity can answer.
+      device = new window.VoiceML.Device(token, { sip, logLevel: 'warn', allowIncomingWhileBusy: true });
+      device.on('registered', () => note('registered'));
+      device.on('unregistered', () => note('unregistered'));
+      device.on('error', (error) => note('device-error', { code: error?.code, message: error?.message }));
+      device.on('incoming', (incoming) => {
+        const params = incoming?.parameters ?? {};
+        // A phone in a call does not take a second one: this page says so, as a
+        // phone application would, and lets the scenario see that it had to.
+        if (call && call.status() === 'open') {
+          note('incoming-while-busy', { from: params.From });
+          incoming.reject({ statusCode: 486 });
+          return;
+        }
+        call = incoming;
+        watch(incoming);
+        note('incoming', { from: params.From, to: params.To, callSid: params.CallSid });
+      });
+      return device.register().then(() => true);
+    },
+    async connect(to) {
+      call = await device.connect({ params: { To: to } });
+      watch(call);
+      note('connecting', { to });
+      return true;
+    },
+    accept() { call.accept(); return true; },
+    reject() { call.reject(); return true; },
+    hangup() { call.disconnect(); return true; },
+    async hold(on) {
+      try { await call.hold(on); note(on ? 'held' : 'resumed'); return true; }
+      catch (error) { note('hold-refused', { code: error?.code, message: error?.message }); return false; }
+    },
+    isOnHold: () => Boolean(call?.isOnHold()),
+    status: () => call?.status() ?? 'none',
+    parameters: () => ({ ...(call?.parameters ?? {}) }),
+    inbound,
+    async digits(tones) { await call.sendDigits(tones); return true; },
+    sendText(content) {
+      call.sendMessage({ content, contentType: 'text/plain', messageType: 'user-defined-message' });
+      return true;
+    },
+    mute(on) { call.mute(on); return true; },
+    isMuted: () => Boolean(call?.isMuted()),
+    /** Whether every audio track this phone sends is enabled; null with no peer connection. */
+    outboundEnabled() {
+      const connection = peerConnection();
+      if (!connection) return null;
+      const tracks = connection.getSenders().map((sender) => sender.track).filter((track) => track?.kind === 'audio');
+      return tracks.length > 0 && tracks.every((track) => track.enabled);
+    },
+    destroy() { device?.destroy(); return true; },
+  };
+})();
+</script>
+</body>
+</html>

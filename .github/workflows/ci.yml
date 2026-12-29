@@ -83,6 +83,24 @@ jobs:
       - name: The package resolves for every kind of TypeScript consumer
         run: npm run check:exports
 
+  mock-calls:
+    name: Calls in a browser against a mock SIP edge (Docker, no network)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # The image builds the browser bundle from this checkout and runs the
+      # harness with no network but loopback: a pass shows that nothing in the
+      # harness reaches outside the machine. The live suite stays the gate for
+      # the platform itself.
+      - name: Build the image and run the call harness without a network
+        run: npm run test:call-docker
+
   security:
     name: Dependencies, secrets and static analysis
     runs-on: ubuntu-26.04

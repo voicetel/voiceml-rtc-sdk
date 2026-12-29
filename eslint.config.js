@@ -51,7 +51,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['scripts/**/*.mjs', 'demo/**/*.mjs', '*.config.js'],
+    files: ['scripts/**/*.mjs', 'demo/**/*.mjs', 'tests/call/**/*.mjs', '*.config.js'],
     languageOptions: {
       globals: { ...globals.node },
       parserOptions: {
