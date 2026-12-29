@@ -2,6 +2,15 @@
 // camera and screen share (with optional screen audio) captured on a user
 // action and published through the session's publish connection, within the
 // policy the server supplies.
+//
+// One queue serializes every step that changes the publish connection or the
+// local state, so there is one negotiation at a time and tracks are applied in
+// order. A capture waits on the user (a permission prompt or a screen picker
+// has no time limit), so it runs outside the queue: only the step that applies
+// its result is queued, and that step re-checks the session, the mode, the
+// source and whether the start was superseded meanwhile. Mute, a forced
+// removal and recovery therefore never wait for a prompt, and a late capture
+// is either published once or stopped, never both.
 
 import {
   cameraConstraints,
@@ -93,6 +102,25 @@ interface CaptureOutcome {
   stream?: MediaStream;
   track?: MediaStreamTrack;
   result?: MeetingActionResult;
+}
+
+/** A source a start captures: screen audio always follows its screen video. */
+type StartSource = 'mic' | 'camera' | 'screen';
+
+/** A source whose active track a device selection replaces. */
+type ReplaceSource = 'mic' | 'camera';
+
+/** What a start has to know between its capture and the queued step that applies it. */
+interface StartFlight {
+  /** A stop or a forced removal made this start obsolete: its late stream is stopped. */
+  superseded: boolean;
+  /** A device choice made while the capture waited: it replaces the start, which reports its result. */
+  successor: Promise<MeetingActionResult> | undefined;
+}
+
+/** What applying a start settles with: a result, or the start that replaced it. */
+interface AppliedStart {
+  result: MeetingActionResult | Promise<MeetingActionResult>;
 }
 
 function ok(): MeetingActionResult {
@@ -234,6 +262,10 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private selectedMicrophoneId: string | undefined;
   private adoptRequested = false;
   private chain: Promise<void> = Promise.resolve();
+  /** The starts whose capture or application has not settled, by source. */
+  private readonly starts = new Map<StartSource, Set<StartFlight>>();
+  /** The generation of the newest device selection, by source with an active track. */
+  private readonly selectionGeneration = new Map<ReplaceSource, number>();
 
   constructor(context: MeetingPublishContext) {
     this.context = context;
@@ -553,10 +585,6 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.context.onLocalPatch(failurePatch);
       return outcome.result ?? failed('The capture returned no media.');
     }
-    if (this.isClosed()) {
-      stopStream(outcome.stream);
-      return closedFailure();
-    }
     const added = await this.addTracks(entries);
     if (added.status !== 'ok') {
       stopStream(outcome.stream);
@@ -570,12 +598,118 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return ok();
   }
 
+  private selectedDevice(source: StartSource): string | undefined {
+    if (source === 'camera') return this.selectedCameraId;
+    if (source === 'mic') return this.selectedMicrophoneId;
+    return undefined;
+  }
+
+  private capture(source: StartSource, deviceId: string | undefined = this.selectedDevice(source)): Promise<CaptureOutcome> {
+    if (source === 'mic') return this.captureAudio(deviceId);
+    if (source === 'camera') return this.captureVideo(deviceId);
+    return this.captureScreen();
+  }
+
+  /** Starts a source: the capture waits outside the queue, and only the step that applies it is queued. */
+  private startSource(source: StartSource, unmute = false): Promise<MeetingActionResult> {
+    const flight: StartFlight = { superseded: false, successor: undefined };
+    return this.beginStart(source, flight, unmute);
+  }
+
+  private async beginStart(source: StartSource, flight: StartFlight, unmute: boolean): Promise<MeetingActionResult> {
+    const settled = await this.run(() => this.prepareStart(source, flight, unmute));
+    if (settled !== undefined) return settled;
+    try {
+      const outcome = await this.capture(source);
+      const applied = await this.run(() => this.applyStart(source, outcome, flight));
+      return applied.result;
+    } finally {
+      this.releaseStart(source, flight);
+    }
+  }
+
+  private releaseStart(source: StartSource, flight: StartFlight): void {
+    this.starts.get(source)?.delete(flight);
+  }
+
+  /** On the queue: the result at once when the start needs no capture, otherwise nothing. */
+  private async prepareStart(source: StartSource, flight: StartFlight, unmute: boolean): Promise<MeetingActionResult | undefined> {
+    if (this.isClosed()) return closedFailure();
+    if (source !== 'mic' && !this.videoAllowed()) return this.modeFailure(source);
+    const active = this.managed.get(source);
+    if (active !== undefined) return unmute ? this.unmuteMicrophone(active) : ok();
+    // The intent to be live is recorded in call order, so a mute that arrives
+    // while the microphone is captured is the later word and the track is muted.
+    if (unmute) this.micMuted = false;
+    const flights = this.starts.get(source) ?? new Set<StartFlight>();
+    flights.add(flight);
+    this.starts.set(source, flights);
+    return undefined;
+  }
+
+  /** On the queue: re-checks what the wait may have changed, then publishes or stops the late stream. */
+  private async applyStart(source: StartSource, outcome: CaptureOutcome, flight: StartFlight): Promise<AppliedStart> {
+    if (this.isClosed()) return { result: this.discard(outcome, closedFailure()) };
+    if (flight.successor !== undefined) return { result: this.discard(outcome, flight.successor) };
+    if (flight.superseded && outcome.ok) return { result: this.discard(outcome, failed('The start was cancelled.')) };
+    if (source === 'mic') return { result: await this.applyMicrophone(outcome) };
+    if (this.managed.has(source)) return { result: this.discard(outcome, ok()) };
+    if (this.videoDisallowed(outcome)) {
+      this.context.onLocalPatch(source === 'camera' ? { cameraOff: true } : { sharingScreen: false });
+      return { result: this.discard(outcome, this.modeFailure(source)) };
+    }
+    return { result: await this.publishVideo(source, outcome) };
+  }
+
+  private videoDisallowed(outcome: CaptureOutcome): boolean {
+    return outcome.ok && outcome.stream !== undefined && !this.videoAllowed();
+  }
+
+  private discard(outcome: CaptureOutcome, result: MeetingActionResult | Promise<MeetingActionResult>): MeetingActionResult | Promise<MeetingActionResult> {
+    stopStream(outcome.stream);
+    return result;
+  }
+
+  private modeFailure(source: 'camera' | 'screen'): MeetingActionResult {
+    return failed(source === 'camera'
+      ? 'Video is unavailable while the meeting is in audio-only mode.'
+      : 'Screen sharing is unavailable while the meeting is in audio-only mode.');
+  }
+
+  private publishVideo(source: 'camera' | 'screen', outcome: CaptureOutcome): Promise<MeetingActionResult> {
+    if (source === 'screen') {
+      return this.activateSource(outcome, this.screenEntries(outcome), { sharingScreen: false }, { sharingScreen: true });
+    }
+    const entries = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
+      ? [{ source: 'camera' as const, track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'camera', outcome.stream) }]
+      : [];
+    return this.activateSource(outcome, entries, { cameraOff: true }, { cameraOff: false }, { cameraOff: false });
+  }
+
+  private async applyMicrophone(outcome: CaptureOutcome): Promise<MeetingActionResult> {
+    if (this.managed.has('mic')) return this.discard(outcome, ok());
+    const entries = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
+      ? [{ source: 'mic' as const, track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'mic', outcome.stream) }]
+      : [];
+    // A mute that arrived while the microphone was captured applies to the new track.
+    const muted = this.micMuted;
+    if (outcome.track !== undefined) outcome.track.enabled = !muted;
+    return this.activateSource(outcome, entries, { micMuted: true }, { micMuted: muted }, { micMuted: muted });
+  }
+
+  /** A stop or a forced removal: a start still waiting on the user must not bring the source back. */
+  private supersede(source: StartSource): void {
+    for (const flight of this.starts.get(source) ?? []) flight.superseded = true;
+  }
+
   setMicrophoneEnabled(enabled: boolean): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      if (!enabled) return this.muteMicrophone();
-      return this.startOrUnmuteMicrophone();
-    });
+    if (!enabled) {
+      return this.run(async () => {
+        if (this.isClosed()) return closedFailure();
+        return this.muteMicrophone();
+      });
+    }
+    return this.startSource('mic', true);
   }
 
   private async muteMicrophone(): Promise<MeetingActionResult> {
@@ -589,70 +723,28 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return ok();
   }
 
-  private async startOrUnmuteMicrophone(): Promise<MeetingActionResult> {
-    const existing = this.managed.get('mic');
-    if (existing !== undefined) {
-      existing.track.enabled = true;
-      this.micMuted = false;
-      this.context.onLocalPatch({ micMuted: false });
-      await this.reportState({ micMuted: false });
-      return ok();
-    }
-    const outcome = await this.captureAudio(this.selectedMicrophoneId);
-    const entries: TrackEntry[] = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
-      ? [{ source: 'mic', track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'mic', outcome.stream) }]
-      : [];
-    const result = await this.activateSource(outcome, entries, { micMuted: true }, { micMuted: false }, { micMuted: false });
-    if (result.status === 'ok') {
-      this.micMuted = false;
-    }
-    return result;
+  private async unmuteMicrophone(managed: ManagedTrack): Promise<MeetingActionResult> {
+    managed.track.enabled = true;
+    this.micMuted = false;
+    this.context.onLocalPatch({ micMuted: false });
+    await this.reportState({ micMuted: false });
+    return ok();
   }
 
   startVideo(): Promise<MeetingActionResult> {
-    return this.run(() => this.startVideoUnlocked());
-  }
-
-  private async startVideoUnlocked(): Promise<MeetingActionResult> {
-    if (this.isClosed()) return closedFailure();
-    if (!this.videoAllowed()) {
-      return failed('Video is unavailable while the meeting is in audio-only mode.');
-    }
-    if (this.managed.has('camera')) return ok();
-    const outcome = await this.captureVideo(this.selectedCameraId);
-    if (outcome.ok && outcome.stream !== undefined && !this.videoAllowed()) {
-      stopStream(outcome.stream);
-      this.context.onLocalPatch({ cameraOff: true });
-      return failed('Video is unavailable while the meeting is in audio-only mode.');
-    }
-    const entries = outcome.ok && outcome.stream !== undefined && outcome.track !== undefined
-      ? [{ source: 'camera' as const, track: outcome.track, stream: outcome.stream, init: transceiverInit(this.policy, 'camera', outcome.stream) }]
-      : [];
-    return this.activateSource(outcome, entries, { cameraOff: true }, { cameraOff: false }, { cameraOff: false });
+    return this.startSource('camera');
   }
 
   stopVideo(): Promise<MeetingActionResult> {
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
+      this.supersede('camera');
       return this.removeSources(['camera']);
     });
   }
 
   startScreenShare(): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      if (!this.videoAllowed()) {
-        return failed('Screen sharing is unavailable while the meeting is in audio-only mode.');
-      }
-      if (this.managed.has('screen')) return ok();
-      const outcome = await this.captureScreen();
-      if (outcome.ok && outcome.stream !== undefined && !this.videoAllowed()) {
-        stopStream(outcome.stream);
-        this.context.onLocalPatch({ sharingScreen: false });
-        return failed('Screen sharing is unavailable while the meeting is in audio-only mode.');
-      }
-      return this.activateSource(outcome, this.screenEntries(outcome), { sharingScreen: false }, { sharingScreen: true });
-    });
+    return this.startSource('screen');
   }
 
   private screenEntries(outcome: CaptureOutcome): TrackEntry[] {
@@ -676,6 +768,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   stopScreenShare(): Promise<MeetingActionResult> {
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
+      this.supersede('screen');
       return this.removeSources(['screen', 'screenAudio']);
     });
   }
@@ -687,10 +780,17 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return undefined;
   }
 
+  private rememberDevice(source: ReplaceSource, deviceId: string): void {
+    if (source === 'camera') this.selectedCameraId = deviceId;
+    else this.selectedMicrophoneId = deviceId;
+  }
+
+  /** On the queue: applies a device capture taken while the queue kept serving other steps. */
   private async replaceTrack(
-    source: 'camera' | 'mic',
+    source: ReplaceSource,
     outcome: CaptureOutcome,
     deviceId: string,
+    generation: number,
   ): Promise<MeetingActionResult> {
     if (this.isClosed()) {
       stopStream(outcome.stream);
@@ -698,8 +798,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     const current = this.managed.get(source);
     if (current === undefined) {
-      if (source === 'camera') this.selectedCameraId = deviceId;
-      else this.selectedMicrophoneId = deviceId;
+      // The source was removed while the device was captured: keep the choice for its next start.
+      this.rememberDevice(source, deviceId);
+      stopStream(outcome.stream);
+      return ok();
+    }
+    if (generation !== this.selectionGeneration.get(source)) {
+      // A newer selection was requested while this capture was pending; its result is the one that counts.
+      stopStream(outcome.stream);
       return ok();
     }
     return this.applyReplacement(current, source, outcome, deviceId);
@@ -756,31 +862,48 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   selectCamera(deviceId: string): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      const invalid = this.validateDeviceId(deviceId);
-      if (invalid !== undefined) return invalid;
-      if (!this.managed.has('camera')) {
-        this.selectedCameraId = deviceId;
-        return ok();
-      }
-      const outcome = await this.captureVideo(deviceId);
-      return this.replaceTrack('camera', outcome, deviceId);
-    });
+    return this.selectSource('camera', deviceId);
   }
 
   selectMicrophone(deviceId: string): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      const invalid = this.validateDeviceId(deviceId);
-      if (invalid !== undefined) return invalid;
-      if (!this.managed.has('mic')) {
-        this.selectedMicrophoneId = deviceId;
-        return ok();
+    return this.selectSource('mic', deviceId);
+  }
+
+  /** Remembers the choice, replaces the active track or starts a source that is not active. */
+  private async selectSource(source: ReplaceSource, deviceId: string, startIfNeeded = false): Promise<MeetingActionResult> {
+    const { plan } = await this.run(async () => ({ plan: this.prepareSelection(source, deviceId, startIfNeeded) }));
+    if (typeof plan !== 'number') return plan;
+    const outcome = await this.capture(source, deviceId);
+    return this.run(() => this.replaceTrack(source, outcome, deviceId, plan));
+  }
+
+  /** On the queue: a generation to capture and replace with, or the selection's result at once. */
+  private prepareSelection(
+    source: ReplaceSource,
+    deviceId: string,
+    startIfNeeded: boolean,
+  ): number | MeetingActionResult | Promise<MeetingActionResult> {
+    if (this.isClosed()) return closedFailure();
+    const invalid = this.validateDeviceId(deviceId);
+    if (invalid !== undefined) return invalid;
+    if (this.managed.has(source)) {
+      const generation = (this.selectionGeneration.get(source) ?? 0) + 1;
+      this.selectionGeneration.set(source, generation);
+      return generation;
+    }
+    this.rememberDevice(source, deviceId);
+    const waiting = [...(this.starts.get(source) ?? [])].filter((flight) => !flight.superseded);
+    if (waiting.length > 0) {
+      // The start was capturing the previous choice: its late stream is stopped
+      // and the chosen device is started instead, and the start reports that result.
+      const restart = this.selectSource(source, deviceId, true);
+      for (const flight of waiting) {
+        flight.superseded = true;
+        flight.successor = restart;
       }
-      const outcome = await this.captureAudio(deviceId);
-      return this.replaceTrack('mic', outcome, deviceId);
-    });
+      return restart;
+    }
+    return startIfNeeded ? this.startSource(source) : ok();
   }
 
   getLocalAudioTrack(): MediaStreamTrack | undefined {
@@ -791,7 +914,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     // If createPublisher queued automatic capture in this same turn, adopt
     // takes its place rather than letting that capture race the preview.
     this.adoptRequested = true;
-    return this.run(() => this.adoptUnlocked(preview));
+    return this.adoptPreview(preview);
   }
 
   /** createPublisher's automatic-capture microtask yields to an adopt() from the same turn. */
@@ -841,19 +964,23 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return ok();
   }
 
-  private async adoptUnlocked(preview: MeetingPreview): Promise<MeetingActionResult> {
-    if (this.isClosed()) return closedFailure();
-    const result = await this.publishAdopted(this.collectAdoptEntries(preview));
-    if (result.status !== 'ok') return result;
-    if (!this.managed.has('mic') && this.context.audio) {
-      const microphone = await this.startOrUnmuteMicrophone();
+  private async adoptPreview(preview: MeetingPreview): Promise<MeetingActionResult> {
+    const adopted = await this.run(async () => {
+      if (this.isClosed()) return closedFailure();
+      return this.publishAdopted(this.collectAdoptEntries(preview));
+    });
+    if (adopted.status !== 'ok') return adopted;
+    // A source the preview did not carry is started like any other: its capture
+    // waits outside the queue, so nothing else waits on the user with it.
+    if (this.context.audio && !this.managed.has('mic')) {
+      const microphone = await this.startSource('mic');
       if (microphone.status !== 'ok') return microphone;
     }
-    if (!this.managed.has('camera') && this.context.video && this.videoAllowed()) {
-      const camera = await this.startVideoUnlocked();
+    if (this.context.video && this.videoAllowed() && !this.managed.has('camera')) {
+      const camera = await this.startSource('camera');
       if (camera.status !== 'ok') return camera;
     }
-    return result;
+    return adopted;
   }
 
   restore(): Promise<MeetingActionResult> {
@@ -937,14 +1064,21 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.context.onLocalPatch({ micMuted: true });
     }
     if (event.camera === true || event.screen === true) {
-      const sources: MeetingSource[] = [];
-      if (event.camera === true) sources.push('camera');
-      if (event.screen === true) sources.push('screen', 'screenAudio');
-      void this.run(async () => {
-        if (this.isClosed()) return ok();
-        return this.removeSources(sources);
-      });
+      this.forceRemoveVideo(event.camera === true, event.screen === true);
     }
+  }
+
+  /** Removes the forced sources; a start still waiting on the user must not bring them back. */
+  private forceRemoveVideo(camera: boolean, screen: boolean): void {
+    const sources: MeetingSource[] = [];
+    if (camera) sources.push('camera');
+    if (screen) sources.push('screen', 'screenAudio');
+    void this.run(async () => {
+      if (this.isClosed()) return ok();
+      if (camera) this.supersede('camera');
+      if (screen) this.supersede('screen');
+      return this.removeSources(sources);
+    });
   }
 
   onTerminal(reason: 'left' | 'removed' | 'ended' | 'destroyed'): void {

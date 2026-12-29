@@ -515,4 +515,36 @@ describe('session recovery and terminal cleanup', () => {
     expect(server.requestsFor('session')).toHaveLength(2);
     expect(server.hellos).toHaveLength(1);
   });
+
+  it('restores publications while a capture waits on the user and publishes the late track once', async () => {
+    const server = await startServer();
+    const { session, track, media } = await openAudioSession(server);
+    session.on('error', () => undefined);
+    const firstPc = FakeRTCPeerConnection.instances[0]!;
+    const camera = new FakeMediaTrack('video', 'late-camera');
+    const sources = (): string[][] => server.requestsFor('publish').map((request) =>
+      (request.body as { tracks: Array<{ source: string }> }).tracks.map((item) => item.source));
+    let grant!: (stream: FakeMediaStream) => void;
+    media.queueVideo(new Promise<FakeMediaStream>((resolve) => { grant = resolve; }));
+    const starting = session.startVideo();
+    await waitFor(() => media.calls.length === 2);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => server.hellos.length === 2 && sources().length === 2 && session.state === MeetingState.Connected);
+    expect(sources()).toEqual([['mic'], ['mic']]);
+    expect(firstPc.closeCalls).toBe(1);
+    expect(track.stopCount).toBe(0);
+    expect(media.calls).toHaveLength(2);
+
+    grant(new FakeMediaStream([camera]));
+    expect(await starting).toEqual({ status: 'ok' });
+    await waitFor(() => sources().length === 3);
+    expect(sources()).toEqual([['mic'], ['mic'], ['mic', 'camera']]);
+    expect(camera.stopCount).toBe(0);
+    expect(FakeRTCPeerConnection.instances).toHaveLength(2);
+    expect(FakeRTCPeerConnection.instances[1]!.transceivers.map((item) => item.sender.track)).toEqual([track, camera]);
+    session.destroy();
+    expect(camera.stopCount).toBe(1);
+    expect(track.stopCount).toBe(1);
+  });
 });
