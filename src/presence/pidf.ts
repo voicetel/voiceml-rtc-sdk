@@ -106,7 +106,7 @@ export function checkPublished(presence: PresencePublished): PresencePublished {
 }
 
 function escape(text: string): string {
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  return text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
 }
 
 /** Writes the presence document of an address. `presence` has been through checkPublished. */
