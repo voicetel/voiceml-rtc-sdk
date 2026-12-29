@@ -9,7 +9,7 @@ import type { HarvestedIceStats, PreflightIceCandidate } from './media/stats.js'
 import { toneBuffer } from './media/tones.js';
 import type { Tone } from './media/tones.js';
 import { PublicEmitter, detached, runAll } from './emitter.js';
-import { ErrorCode, NotSupportedError, voiceMLError } from './errors.js';
+import { ErrorCode, NotSupportedError, isMicrophoneError, voiceMLError } from './errors.js';
 import type { VoiceMLError } from './errors.js';
 import type { Device, DeviceOptions } from './device.js';
 import { Device as DefaultDevice } from './device.js';
@@ -454,8 +454,9 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     try {
       this.call = await device.connect();
     } catch (error) {
-      // A call that cannot be placed, above all for want of the microphone,
-      // rejects here alone: neither the device nor a Call raises it.
+      // A transport may reject connect() when the call cannot be placed.
+      // The built-in transport instead resolves with a Call that later ends
+      // with the microphone error; onCallError records that failure.
       detached(() => this.onDeviceError(error instanceof Error ? (error as VoiceMLError) : voiceMLError(ErrorCode.UnknownError, String(error))));
       return;
     }
@@ -472,9 +473,11 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
     this.watchPeerConnection(this.call.getPeerConnection());
     this.call.on('accept', () => this.onCallAccepted());
     this.call.on('disconnect', () => this.onCallDisconnected());
+    this.call.on('error', error => this.onCallError(error));
     // A fault of the call - a declined call above all - does not fail the
-    // test: the test completes with an empty report. What fails a test is a
-    // fault of the device.
+    // test: the test completes with an empty report. A microphone refusal
+    // that ends the call is the test's failure; the device is wound down on
+    // the call's following disconnect.
     this.call.on('sample', sample => {
       // The statistics are ready at the first sample: at the answer the
       // candidates are few and no pair is chosen yet. They are read again
@@ -494,6 +497,14 @@ export class PreflightTest extends PublicEmitter<PreflightEvents> {
       this.warnings.push(warning);
       this.emit('warning', warning);
     });
+  }
+
+  private onCallError(error: VoiceMLError): void {
+    if (!isMicrophoneError(error) || this.deviceError !== undefined ||
+      this.currentState === PreflightTestStatus.Completed || this.currentState === PreflightTestStatus.Failed) {
+      return;
+    }
+    this.deviceError = error;
   }
 
   private onDeviceError(error: VoiceMLError): void {
