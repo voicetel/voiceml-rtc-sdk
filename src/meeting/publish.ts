@@ -11,6 +11,13 @@
 // source and whether the start was superseded meanwhile. Mute, a forced
 // removal and recovery therefore never wait for a prompt, and a late capture
 // is either published once or stopped, never both.
+//
+// The close of a session does not go through that queue, so it can land while
+// a negotiation waits for ICE gathering, the one wait inside a negotiation.
+// The close ends that wait at once, and after every awaited step a negotiation
+// checks that the session is still open on the connection it started on: a
+// closed session is sent nothing, has nothing applied to its connection and is
+// told nothing more about the local state.
 
 import {
   cameraConstraints,
@@ -123,6 +130,12 @@ interface AppliedStart {
   result: MeetingActionResult | Promise<MeetingActionResult>;
 }
 
+/** A wait for ICE gathering; `cancel` ends it before the event or the limit does. */
+interface GatheringWait {
+  promise: Promise<void>;
+  cancel(): void;
+}
+
 function ok(): MeetingActionResult {
   return { status: 'ok' };
 }
@@ -220,11 +233,12 @@ function transceiverInit(policy: MeetingPolicy, source: MeetingSource, stream: M
   return init;
 }
 
-function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
+function waitForIceGathering(pc: RTCPeerConnection): GatheringWait {
+  const wait: GatheringWait = { promise: Promise.resolve(), cancel: () => undefined };
   if (pc.iceGatheringState === 'complete' || typeof pc.addEventListener !== 'function') {
-    return Promise.resolve();
+    return wait;
   }
-  return new Promise((resolve) => {
+  wait.promise = new Promise<void>((resolve) => {
     let settled = false;
     const finish = (): void => {
       if (settled) {
@@ -242,8 +256,15 @@ function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
     };
     pc.addEventListener('icegatheringstatechange', check);
     const timer = setTimeout(finish, 5000);
+    wait.cancel = finish;
     check();
   });
+  return wait;
+}
+
+/** The description a negotiation sends: the one gathering completed, else the offer as it was created. */
+function negotiatedSdp(pc: RTCPeerConnection, offer: RTCSessionDescriptionInit): string {
+  return pc.localDescription?.sdp ?? offer.sdp ?? '';
 }
 
 function captureFailure(error: unknown, source: MeetingSource): MeetingActionResult {
@@ -266,6 +287,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private readonly starts = new Map<StartSource, Set<StartFlight>>();
   /** The generation of the newest device selection, by source with an active track. */
   private readonly selectionGeneration = new Map<ReplaceSource, number>();
+  /** Ends the ICE gathering wait of the negotiation in flight, as a close does. */
+  private cancelGathering: (() => void) | undefined;
 
   constructor(context: MeetingPublishContext) {
     this.context = context;
@@ -410,6 +433,24 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return complete;
   }
 
+  /**
+   * Ends a negotiation step that found the session closed, or the connection
+   * replaced, while the step was awaited: nothing more is sent or applied.
+   */
+  private requireLive(pc: RTCPeerConnection): void {
+    if (this.isClosed() || this.pc !== pc) {
+      throw new Error('The negotiation was ended.');
+    }
+  }
+
+  /** Waits for ICE gathering; the close of the session ends the wait at once. */
+  private async gather(pc: RTCPeerConnection): Promise<void> {
+    const wait = waitForIceGathering(pc);
+    this.cancelGathering = wait.cancel;
+    await wait.promise;
+    this.cancelGathering = undefined;
+  }
+
   private async negotiatePublish(): Promise<MeetingActionResult> {
     const pc = this.pc;
     if (pc === undefined) {
@@ -417,19 +458,24 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     try {
       const offer = await pc.createOffer();
+      this.requireLive(pc);
       await pc.setLocalDescription(offer);
+      this.requireLive(pc);
       if (!this.refreshMids()) {
         return failed('The publish offer has no media identifier for one of its tracks.');
       }
-      await waitForIceGathering(pc);
-      const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+      await this.gather(pc);
+      this.requireLive(pc);
+      const sdp = negotiatedSdp(pc, offer);
       const tracks = [...this.managed.values()].map((managed) => ({ mid: managed.mid, source: managed.source }));
       const response = await this.context.signaling.publish({ sdp, tracks });
+      this.requireLive(pc);
       await pc.setRemoteDescription({ type: 'answer', sdp: response.sdp });
+      this.requireLive(pc);
       this.applyPublishedTracks(response);
       return ok();
     } catch (error) {
-      return failed('The meeting media could not be published.', error);
+      return this.isClosed() ? closedFailure() : failed('The meeting media could not be published.', error);
     }
   }
 
@@ -559,18 +605,20 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     try {
       const offer = await pc.createOffer();
+      this.requireLive(pc);
       await pc.setLocalDescription(offer);
-      await waitForIceGathering(pc);
-      const response = await this.context.signaling.unpublish({
-        sdp: pc.localDescription?.sdp ?? offer.sdp ?? '',
-        mids,
-      });
+      this.requireLive(pc);
+      await this.gather(pc);
+      this.requireLive(pc);
+      const response = await this.context.signaling.unpublish({ sdp: negotiatedSdp(pc, offer), mids });
+      this.requireLive(pc);
       if (typeof response.sdp === 'string' && response.sdp !== '') {
         await pc.setRemoteDescription({ type: 'answer', sdp: response.sdp });
+        this.requireLive(pc);
       }
       return ok();
     } catch (error) {
-      return failed('The meeting media could not be unpublished.', error);
+      return this.isClosed() ? closedFailure() : failed('The meeting media could not be unpublished.', error);
     }
   }
 
@@ -588,7 +636,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     const added = await this.addTracks(entries);
     if (added.status !== 'ok') {
       stopStream(outcome.stream);
-      this.context.onLocalPatch(failurePatch);
+      // A closed session has no participants left to tell.
+      if (!this.isClosed()) this.context.onLocalPatch(failurePatch);
       return added;
     }
     this.context.onLocalPatch(successPatch);
@@ -1092,6 +1141,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   private shutdown(): void {
     this.destroyed = true;
+    // A closed connection never reports gathering complete: end its wait now, not at the limit.
+    this.cancelGathering?.();
     const hadMic = this.managed.has('mic');
     for (const managed of [...this.managed.values()]) {
       this.detachEnded(managed);

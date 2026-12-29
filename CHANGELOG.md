@@ -6,6 +6,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A publish or unpublish negotiation in flight when the meeting closes sends nothing afterwards.**
+  The close ends its wait for ICE gathering at once, so the timer no longer
+  outlives `destroy()`, and each awaited step is followed by a check that the
+  session is still open: nothing is sent, applied or reported, and the start or
+  stop reports the closed session.
+
 - **A meeting capture that waits on the user no longer holds the publisher's queue.**
   The capture of a camera, a screen or a microphone runs outside the queue and
   only the step that applies its result is queued, so mute, a forced removal and
