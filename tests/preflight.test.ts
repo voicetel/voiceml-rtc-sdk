@@ -375,6 +375,30 @@ describe('a preflight test', () => {
     expect(test.callSid).toBeUndefined();
   });
 
+  it.each([
+    ['microphone permission denied', ErrorCode.MicrophonePermissionDenied, 31401],
+    ['microphone acquisition failed', ErrorCode.MicrophoneAcquisitionFailed, 31402],
+  ])('fails with %s when connect resolves and the call ends with that error', async (_name, code, expected) => {
+    const { factory, transport, token } = fakeDeviceFactory();
+    const failures: VoiceMLError[] = [];
+    const completed = vi.fn();
+    const test = Device.runPreflight(token, { deviceFactory: factory });
+    test.on('failed', error => failures.push(error));
+    test.on('completed', completed);
+
+    await vi.advanceTimersByTimeAsync(0);
+    const media = transport.calls[0];
+    // The built-in transport resolves connect() with the call, then ends it
+    // with the microphone error: disconnect first, then error.
+    media.hangUp(voiceMLError(code));
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(test.status).toBe('failed');
+    expect(failures.map(error => error.code)).toEqual([expected]);
+    expect(completed).not.toHaveBeenCalled();
+    expect(transport.destroyed).toBe(true);
+  });
+
   it('leaves the Sid out of the report of a call that never connected, though the platform had named it', async () => {
     const { factory, transport, token } = fakeDeviceFactory();
     const reports: PreflightReport[] = [];
