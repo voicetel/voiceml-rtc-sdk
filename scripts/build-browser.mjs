@@ -62,8 +62,14 @@ export const BUNDLES = Object.freeze({
  * the limits rise for that surface. The presence namespace wiring adds the
  * device.blf, device.voicemail and device.presence stubs; the limits rise
  * slightly for those.
+ *
+ * The meeting publisher applies a capture in a queued step of its own, after
+ * re-checking the session, the budget mode, the source and whether a stop, a
+ * forced removal or a newer device choice superseded the start meanwhile, so
+ * a permission prompt no longer holds the queue; the minified limit rises for
+ * that.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 627_000, gzipped: 157_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 628_000, gzipped: 157_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
