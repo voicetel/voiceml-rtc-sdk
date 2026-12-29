@@ -391,7 +391,7 @@ Returned by `Device.runPreflight(token, options)`. See
 | `fakeMicInput` | `false` | Replace the microphone with a generated looped tone (no permission); test ends itself after 20 seconds |
 | `iceServers` | none | ICE servers for the test call; nothing is added by the test |
 | `logLevel` | Device default (`'error'`) | Logging level for the device the test drives |
-| `signalingTimeoutMs` | `10000` | Deadline for registration before failing with a connection error |
+| `signalingTimeoutMs` | `10000` | Deadline for registration and call placement before failing with a connection error; time waiting for the microphone prompt is excluded |
 | `deviceOptions` | none | Extra `DeviceOptions` for the test device |
 | `deviceFactory` | SDK `Device` | `(token, options) => Device` factory for tests/custom devices |
 
