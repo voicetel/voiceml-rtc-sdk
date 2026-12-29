@@ -264,8 +264,12 @@ For each subscribe request it sends the desired layer for video. By default a
 shared screen takes the high layer (up to `policy.maxHighLayers.screen`), and
 otherwise the active speaker's camera takes the high layer (up to
 `policy.maxHighLayers.camera`, one by default) while other cameras use low.
-While a screen is shared, cameras receive low. `setLayer(trackId, layer)`
-overrides the choice within those limits:
+The default choice is re-evaluated when the active speaker changes: after the
+new speaker stays active for 250 ms the subscriber sends `/meet/v1/layers` for
+the cameras whose layer changed, so rapid alternation between speakers is
+debounced. It is not sent in `audio_only`/`blocked` mode or while a screen is
+shared. While a screen is shared, cameras receive low. `setLayer(trackId, layer)`
+overrides the choice within those limits and is kept across speaker changes:
 
 - `layer` must be `'high'` or `'low'`, otherwise the method rejects with
   `InvalidArgumentError`;

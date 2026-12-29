@@ -32,6 +32,8 @@ import { UsageReporter } from './usage.js';
 export const SUBSCRIBE_RETRY_BASE_DELAY_MS = 500;
 /** The longest delay between reconcile retries. */
 export const SUBSCRIBE_RETRY_MAX_DELAY_MS = 10_000;
+/** How long a new active speaker must stay before layers are re-evaluated. */
+export const SPEAKER_LAYER_DELAY_MS = 250;
 const REPORT_AFTER_FAILURES = 2;
 const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
   'removed',
@@ -89,6 +91,7 @@ export interface MeetingSubscriber {
   onMode(mode: MeetingBudgetMode): void;
   onTrackPublished(track: MeetingTrack): void;
   onTrackUnpublished(track: MeetingTrack): void;
+  onSpeaker(speakerId: string | null): void;
   onSnapshot(view: MeetingParticipantsView): void;
   onTerminal(): void;
   destroy(): void;
@@ -240,6 +243,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private abortController = new AbortController();
   private readonly pendingUnsubscribe = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private speakerTimer: ReturnType<typeof setTimeout> | undefined;
+  private knownSpeaker: string | null | undefined;
   private failureCount = 0;
   private errorReported = false;
   private speakingTrack: MediaStreamTrack | undefined;
@@ -250,6 +255,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.context = context;
     this.policy = context.policy;
     this.mode = context.policy.budgetMode;
+    this.knownSpeaker = context.getView().activeSpeakerId;
   }
 
   private run(operation: (signal: AbortSignal) => Promise<MeetingActionResult>): Promise<MeetingActionResult> {
@@ -279,6 +285,38 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
     }
+  }
+
+  private clearSpeakerTimer(): void {
+    if (this.speakerTimer !== undefined) {
+      clearTimeout(this.speakerTimer);
+      this.speakerTimer = undefined;
+    }
+  }
+
+  private hasScreenShare(): boolean {
+    for (const track of this.announced.values()) {
+      if (track.source === 'screen') return true;
+    }
+    return false;
+  }
+
+  onSpeaker(speakerId: string | null): void {
+    if (this.destroyed || speakerId === this.knownSpeaker) return;
+    this.knownSpeaker = speakerId;
+    this.clearSpeakerTimer();
+    if (this.isUnavailable() || this.mode !== 'normal' || this.hasScreenShare()) return;
+    const generation = this.generation;
+    this.speakerTimer = setTimeout(() => {
+      this.speakerTimer = undefined;
+      if (this.isUnavailable() || generation !== this.generation) return;
+      if (this.mode !== 'normal' || this.hasScreenShare()) return;
+      void this.run((signal) => this.applyDesiredLayers(signal)).then((result) => {
+        if (result.status !== 'ok' && generation === this.generation && !this.isUnavailable()) {
+          this.triggerReconcile();
+        }
+      });
+    }, SPEAKER_LAYER_DELAY_MS);
   }
 
   private afterReconcile(result: MeetingActionResult, generation: number): void {
@@ -427,6 +465,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   onSnapshot(view: MeetingParticipantsView): void {
     if (this.destroyed) return;
     this.mode = view.budgetMode;
+    this.knownSpeaker = view.activeSpeakerId;
+    this.clearSpeakerTimer();
     this.announced.clear();
     for (const track of Object.values(view.byTrack)) {
       if (track.participantId !== this.context.participantId) {
@@ -452,12 +492,14 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (this.destroyed) return;
     this.policy = policy;
     this.mode = policy.budgetMode;
+    this.clearSpeakerTimer();
     this.triggerReconcile();
   }
 
   onMode(mode: MeetingBudgetMode): void {
     if (this.destroyed) return;
     this.mode = mode;
+    this.clearSpeakerTimer();
     this.triggerReconcile();
   }
 
@@ -703,6 +745,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (this.destroyed) return;
     this.generation += 1;
     this.clearRetryTimer();
+    this.clearSpeakerTimer();
     this.failureCount = 0;
     this.errorReported = false;
     this.pendingUnsubscribe.clear();
@@ -744,6 +787,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.destroyed = true;
     this.generation += 1;
     this.clearRetryTimer();
+    this.clearSpeakerTimer();
     this.failureCount = 0;
     this.errorReported = false;
     this.pendingUnsubscribe.clear();
