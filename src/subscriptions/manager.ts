@@ -108,6 +108,8 @@ export const DEFAULT_MAX_SUBSCRIPTIONS = 50;
 /** The most a notification body may hold, in characters: 64 KB. */
 export const MAX_NOTIFICATION_BODY = 64 * 1024;
 
+const DESTROYED = 'The device has been destroyed.';
+
 function key(address: string, event: string): string {
   return `${address} ${event}`;
 }
@@ -153,6 +155,8 @@ export class SubscriptionManager {
   private readonly watches = new Map<string, WatchRecord>();
   private publication: TransportPublication | undefined = undefined;
   private publishedBody: string | undefined = undefined;
+  /** The last change of the publication asked for. It never rejects. */
+  private publishing: Promise<unknown> = Promise.resolve();
   private readonly log: Logger;
   private readonly own: () => string | undefined;
   private readonly ownsLog: boolean;
@@ -228,7 +232,7 @@ export class SubscriptionManager {
   async watch(targets: readonly string[], options: WatchOptions): Promise<SubscriptionResult> {
     checkWatchOptions(options);
     if (this.released) {
-      return notDone('failed', 'The device has been destroyed.');
+      return notDone('failed', DESTROYED);
     }
     if (!this.capabilities.subscriptions) {
       return notDone('unsupported', 'This transport cannot watch an event package.');
@@ -249,6 +253,7 @@ export class SubscriptionManager {
       }
       return notDone('failed', reasonOf(error));
     }
+    this.supersede(records);
     return ok();
   }
 
@@ -272,6 +277,17 @@ export class SubscriptionManager {
     return fresh;
   }
 
+  /** Lets go of what a target stood for in a domain the device has left. */
+  private supersede(records: readonly WatchRecord[]): void {
+    for (const { target, address, event } of records) {
+      for (const old of this.records(event)) {
+        if (old.state === 'refused' && old.target === target && old.address !== address) {
+          void this.remove(old);
+        }
+      }
+    }
+  }
+
   /** Removes the watches of the given targets, or of every target of the event package. None is asked for again. */
   async unwatch(event: TransportEventPackage, targets?: readonly string[]): Promise<SubscriptionResult> {
     const records = targets === undefined ? this.records(event) : this.find(event, targets);
@@ -285,8 +301,12 @@ export class SubscriptionManager {
    */
   async publish(contentType: string, body: string, expires?: number): Promise<SubscriptionResult> {
     checkDocument(contentType, body);
+    return this.inTurn(() => this.publishNow(contentType, body, expires));
+  }
+
+  private async publishNow(contentType: string, body: string, expires: number | undefined): Promise<SubscriptionResult> {
     if (this.released) {
-      return notDone('failed', 'The device has been destroyed.');
+      return notDone('failed', DESTROYED);
     }
     const seam = this.transport.subscriptions;
     if (!this.capabilities.publish || !seam) {
@@ -310,12 +330,35 @@ export class SubscriptionManager {
       }
       return notDone('failed', reasonOf(error));
     }
+    if (this.released) {
+      // The device was destroyed while the platform was answering.
+      this.dropPublication();
+      return notDone('failed', DESTROYED);
+    }
     this.publishedBody = body;
     return ok();
   }
 
+  /** Runs one change of the publication at a time: there is one, and the next change is to the one there is then. */
+  private inTurn(change: () => Promise<SubscriptionResult>): Promise<SubscriptionResult> {
+    const turn = this.publishing.then(change);
+    this.publishing = turn;
+    return turn;
+  }
+
+  private dropPublication(): void {
+    const publication = this.publication;
+    this.publication = undefined;
+    this.publishedBody = undefined;
+    void publication?.close().catch(() => undefined);
+  }
+
   /** Removes what was published. Nothing is published after it, whether the platform took the removal or not. */
-  async unpublish(): Promise<SubscriptionResult> {
+  unpublish(): Promise<SubscriptionResult> {
+    return this.inTurn(() => this.unpublishNow());
+  }
+
+  private async unpublishNow(): Promise<SubscriptionResult> {
     const publication = this.publication;
     this.publication = undefined;
     this.publishedBody = undefined;
@@ -345,10 +388,7 @@ export class SubscriptionManager {
       this.forget(record);
     }
     this.watches.clear();
-    const publication = this.publication;
-    this.publication = undefined;
-    this.publishedBody = undefined;
-    void publication?.close().catch(() => undefined);
+    this.dropPublication();
     if (this.ownsLog) {
       detachLogger(this.log);
     }
@@ -515,6 +555,13 @@ export class SubscriptionManager {
     try {
       asked = this.ask(record);
     } catch (error) {
+      if (error instanceof InvalidArgumentError) {
+        // The device is in another domain now: asking again cannot help.
+        record.state = 'refused';
+        record.detail = { reason: 'target' };
+        this.announce(record);
+        return;
+      }
       this.log.debug(`The subscription to ${record.address} ${record.event} could not be asked for: ${reasonOf(error)}`);
     }
     if (asked) {
@@ -523,7 +570,8 @@ export class SubscriptionManager {
     }
 
     record.state = 'terminated';
-    record.retry = setTimeout(() => this.retry(record), retryDelayMs(record.attempts + 1));
+    record.attempts += 1;
+    record.retry = setTimeout(() => this.retry(record), retryDelayMs(record.attempts));
   }
 
   /** Tells the surface of a watch the state it is in now. */

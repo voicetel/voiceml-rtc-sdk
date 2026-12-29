@@ -253,3 +253,20 @@ describe('on the SIP transport', () => {
     expect(registrar.subscriptions.size).toBe(0);
   });
 });
+
+describe('lines of a domain the device has left', () => {
+  it('are refused, and watched in the new domain when they are asked for there', async () => {
+    const { transport, blf, seen } = await watching('1001');
+    transport.texting.address = 'sip:bob@other.vml.voice.tel';
+    transport.state('1001', 'terminated', { reason: 'identity' });
+    transport.atOnce = () => {
+      throw new InvalidArgumentError('Another domain.');
+    };
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(seen()).toEqual(['1001 unknown terminated', '1001 unknown refused']);
+    transport.atOnce = undefined;
+    await expect(blf.watch(['1001'])).resolves.toEqual({ status: 'ok' });
+    expect([...blf.lines].map(([target, { subscription }]) => [target, subscription])).toEqual([['1001', 'pending']]);
+    expect(transport.made.at(-1)?.request.target).toBe('sip:1001@other.vml.voice.tel');
+  });
+});
