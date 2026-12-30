@@ -38,6 +38,7 @@ import {
   type MeetingLobbyEntry,
   type MeetingLocalPatch,
   type MeetingLocalSnapshot,
+  type MeetingLocalTrack,
   type MeetingMutedEvent,
   type MeetingNotice,
   type MeetingParticipantsView,
@@ -264,6 +265,14 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     return this.model.view();
   }
 
+  /**
+   * The tracks this participant publishes, frozen; empty after close. Show a
+   * camera or a shared screen to its own user with `srcObject = track.stream`.
+   */
+  get localTracks(): readonly MeetingLocalTrack[] {
+    return this.publisher?.getLocalTracks() ?? Object.freeze([]);
+  }
+
   /** The currently received remote tracks, frozen; empty after close. */
   get remoteTracks(): readonly MeetingRemoteTrack[] {
     return Object.freeze([...this.remoteTracksMap.values()]);
@@ -463,6 +472,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         getView: () => this.model.view(),
         onLocalPatch: (patch) => this.applyLocalPatch(patch),
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
+        onLocalTracks: (tracks) => this.emit('localTracks', tracks),
       });
       if (this.options.preview !== undefined) {
         this.adoption = this.publisher.adopt(this.options.preview);

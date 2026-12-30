@@ -68,6 +68,7 @@ interface Harness {
   stateRequests: MeetingStateRequest[];
   patches: Array<Record<string, unknown>>;
   audioCallbacks: Array<FakeMediaTrack | undefined>;
+  localCallbacks: string[][];
   setState(state: MeetingState): void;
 }
 
@@ -88,6 +89,7 @@ function harness(options: {
   const stateRequests: MeetingStateRequest[] = [];
   const patches: Array<Record<string, unknown>> = [];
   const audioCallbacks: Array<FakeMediaTrack | undefined> = [];
+  const localCallbacks: string[][] = [];
   let state: MeetingState = 'connected';
   const signaling = {
     publish: vi.fn(async (request: MeetingPublishRequest) => {
@@ -117,10 +119,11 @@ function harness(options: {
     getView: () => VIEW,
     onLocalPatch: (patch) => patches.push(patch as Record<string, unknown>),
     onLocalAudioTrack: (track) => audioCallbacks.push(track as FakeMediaTrack | undefined),
+    onLocalTracks: (tracks) => localCallbacks.push(tracks.map((local) => `${local.source}:${local.track.id}`)),
   };
   const publisher = createPublisher(context);
   return {
-    publisher, media, signaling, publishRequests, unpublishRequests, stateRequests, patches, audioCallbacks,
+    publisher, media, signaling, publishRequests, unpublishRequests, stateRequests, patches, audioCallbacks, localCallbacks,
     setState: (next) => { state = next; },
   };
 }
@@ -1776,5 +1779,84 @@ describe('ICE gathering before a publish', () => {
     // A late event reaches no listener and publishes nothing more.
     pc.completeGathering();
     expect(h.publishRequests).toHaveLength(1);
+  });
+});
+
+describe('the local tracks an application can show', () => {
+  it('lists what is published, each on a stream of its own, and tells when it changes', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const h = harness();
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+
+    const camera = videoStream('cam-a');
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    const [local] = h.publisher.getLocalTracks();
+    expect(local).toMatchObject({ source: 'camera', kind: 'video' });
+    expect(local?.track).toBe(camera.track);
+    expect(local?.stream.getTracks()).toEqual([camera.track]);
+    expect(Object.isFrozen(h.publisher.getLocalTracks())).toBe(true);
+
+    const screen = screenStream({ audio: 1 });
+    h.media.queueScreen(screen.stream);
+    await h.publisher.startScreenShare();
+    const shared = h.publisher.getLocalTracks();
+    expect(shared[0]).toBe(local);
+    expect(shared.map(({ source, kind }) => [source, kind])).toEqual([['camera', 'video'], ['screen', 'video'], ['screenAudio', 'audio']]);
+    expect(shared[1]?.stream.getTracks()).toEqual([screen.video]);
+
+    const other = videoStream('cam-b');
+    h.media.queueVideo(other.stream);
+    await h.publisher.selectCamera('cam-2');
+    await h.publisher.stopScreenShare();
+    other.track.end();
+    await waitFor(() => h.publisher.getLocalTracks().length === 0);
+    expect(h.localCallbacks).toEqual([
+      ['camera:cam-a'],
+      ['camera:cam-a', 'screen:screen-video', 'screenAudio:screen-audio-0'],
+      ['camera:cam-b', 'screen:screen-video', 'screenAudio:screen-audio-0'],
+      ['camera:cam-b'],
+      [],
+    ]);
+  });
+
+  it('leaves out a camera that could not be published, and says nothing of it', async () => {
+    const h = harness();
+    h.signaling.publish.mockRejectedValueOnce(new Error('refused'));
+    h.media.queueVideo(videoStream().stream);
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed' });
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+    expect(h.localCallbacks).toEqual([]);
+  });
+
+  it('keeps the list through a mute and a renewed connection, and empties it once at the close', async () => {
+    const h = harness();
+    h.media.queueAudio(audioStream('mic-a').stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    const before = h.publisher.getLocalTracks();
+    await h.publisher.setMicrophoneEnabled(false);
+    await h.publisher.restore();
+    expect(h.publisher.getLocalTracks()).toBe(before);
+    h.publisher.onTerminal('left');
+    h.publisher.destroy();
+    expect(h.localCallbacks).toEqual([['mic:mic-a'], []]);
+  });
+
+  it('stops a camera whose switch completes after the close', async () => {
+    const h = harness();
+    h.media.queueVideo(videoStream('cam-a').stream);
+    await h.publisher.startVideo();
+    const swap = deferred<void>();
+    const sender = FakeRTCPeerConnection.instances[0]!.transceivers[0]!.sender;
+    const replace = vi.spyOn(sender, 'replaceTrack').mockReturnValue(swap.promise);
+    const late = videoStream('cam-b');
+    h.media.queueVideo(late.stream);
+    const switching = h.publisher.selectCamera('cam-2');
+    await waitFor(() => replace.mock.calls.length === 1);
+    h.publisher.destroy();
+    swap.resolve();
+    expect(await switching).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
+    expect(late.track.stopCount).toBe(1);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
   });
 });

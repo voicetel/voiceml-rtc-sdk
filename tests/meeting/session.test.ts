@@ -534,6 +534,14 @@ describe('remote tracks, lobby and notices', () => {
     expect(publishBody?.tracks?.map((item) => item.source)).toEqual(['mic']);
     expect(preview.microphone).toBeNull();
     expect(session.local.micMuted).toBe(false);
+    await waitFor(() => session.localTracks.length === 1);
+    expect(session.localTracks[0]?.track).toBe(previewTrack);
+
+    const changes: number[] = [];
+    session.on('localTracks', (tracks) => changes.push(tracks.length));
+    session.destroy();
+    expect(changes).toEqual([0]);
+    expect(session.localTracks).toEqual([]);
   });
 
   it('raises an error once connect() has resolved when the preview cannot be published', async () => {

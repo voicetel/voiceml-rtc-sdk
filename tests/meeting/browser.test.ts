@@ -48,6 +48,8 @@ interface MeetingPageState extends Record<string, unknown> {
   setMic(enabled: boolean): Promise<unknown>;
   startVideo(): Promise<unknown>;
   stopVideo(): Promise<unknown>;
+  /** The width of the own camera's picture as a video element shows it, 0 without one. */
+  selfPicture(): Promise<number>;
   selectCamera(id: string): Promise<unknown>;
   setHand(raised: boolean): Promise<void>;
   sendChat(text: string): Promise<void>;
@@ -149,6 +151,17 @@ async function openPage(name: 'chromium' | 'firefox'): Promise<BrowserRun> {
       state.setMic = (enabled: boolean) => (session.setMicrophoneEnabled as (enabled: boolean) => Promise<unknown>)(enabled);
       state.startVideo = () => (session.startVideo as () => Promise<unknown>)();
       state.stopVideo = () => (session.stopVideo as () => Promise<unknown>)();
+      state.selfPicture = async () => {
+        const camera = (session.localTracks as Array<{ source: string; stream: MediaStream }>).find(({ source }) => source === 'camera');
+        if (camera === undefined) return 0;
+        const video = document.createElement('video');
+        video.muted = true;
+        video.srcObject = camera.stream;
+        await video.play();
+        const width = video.videoWidth;
+        video.srcObject = null;
+        return width;
+      };
       state.selectCamera = (id: string) => (session.selectCamera as (id: string) => Promise<unknown>)(id);
       state.setHand = (raised: boolean) => (session.setHand as (raised: boolean) => Promise<void>)(raised);
       state.sendChat = (text: string) => (session.sendChat as (text: string) => Promise<void>)(text);
@@ -233,8 +246,10 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
   // The camera starts again beside the media section the first one left.
   expect(await run.page.evaluate(async () => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
-    return [await meeting.startVideo(), await meeting.stopVideo()];
-  })).toEqual([{ status: 'ok' }, { status: 'ok' }]);
+    const started = await meeting.startVideo();
+    const picture = await meeting.selfPicture();
+    return [started, picture > 0, await meeting.stopVideo(), await meeting.selfPicture()];
+  })).toEqual([{ status: 'ok' }, true, { status: 'ok' }, 0]);
   await waitFor(() => run.server.requestsFor('unpublish').length === 2);
 
   expect(await run.page.evaluate(() => {

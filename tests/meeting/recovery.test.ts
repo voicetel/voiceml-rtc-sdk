@@ -97,6 +97,7 @@ function makeTools(options: { local?: MeetingLocalSnapshot } = {}): Tools {
     setOutputDevice: vi.fn(async () => ({ status: 'ok' as const })),
     reset,
     onLocalAudioTrack: vi.fn(),
+    onLocalTracks: vi.fn(),
     onPolicy: vi.fn(),
     onMode: vi.fn(),
     onTrackPublished: vi.fn(),
