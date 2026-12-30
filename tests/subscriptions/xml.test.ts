@@ -39,10 +39,35 @@ describe('the XML reader', () => {
     ['an entity of an object', '<a>&toString;</a>'],
     ['a character that is none', '<a>&#0;</a>'],
     ['a character out of range', '<a>&#x110000;</a>'],
+    ['a surrogate character', '<a>&#xD800;</a>'],
+    ['a high surrogate character', '<a>&#xDFFF;</a>'],
+    ['a decimal surrogate character', '<a>&#55296;</a>'],
+    ['a noncharacter', '<a>&#xFFFE;</a>'],
+    ['the last noncharacter', '<a>&#xFFFF;</a>'],
+    ['a C0 control', '<a>&#x1;</a>'],
+    ['a vertical tab control', '<a>&#xB;</a>'],
+    ['a form feed control', '<a>&#xC;</a>'],
+    ['a shift out control', '<a>&#xE;</a>'],
+    ['a unit separator control', '<a>&#x1F;</a>'],
+    ['a decimal control', '<a>&#1;</a>'],
     ['a character reference of letters', '<a>&#xyz;</a>'],
     ['a document type', '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>'],
   ])('refuses %s', (_what, source) => {
     expect(() => parseXml(source)).toThrow(SyntaxError);
+  });
+
+  it.each([
+    ['&#x9;', '\t'],
+    ['&#xA;', '\n'],
+    ['&#xD;', '\r'],
+    ['&#9;', '\t'],
+    ['&#x20;', ' '],
+    ['&#xD7FF;', '\uD7FF'],
+    ['&#xE000;', '\uE000'],
+    ['&#xFFFD;', '\uFFFD'],
+    ['&#x10FFFF;', '\u{10FFFF}'],
+  ])('accepts the XML Char boundary reference %s', (reference, value) => {
+    expect(parseXml(`<a b="${reference}"/>`).attributes.get('b')).toBe(value);
   });
 
   it('refuses deep nesting', () => {

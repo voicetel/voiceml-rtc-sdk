@@ -47,10 +47,18 @@ function character(reference: string): string {
   const hex = reference[1] === 'x';
   const digits = reference.slice(hex ? 2 : 1);
   const code = (hex ? /^[0-9a-f]{1,6}$/i : /^[0-9]{1,7}$/).test(digits) ? Number.parseInt(digits, hex ? 16 : 10) : 0;
-  if (code === 0 || code > 0x10ffff) {
+  if (!isXmlChar(code)) {
     malformed('a character reference that names no character');
   }
   return String.fromCodePoint(code);
+}
+
+/** XML 1.0 Char: tab, LF, CR, U+20..U+D7FF, U+E000..U+FFFD, U+10000..U+10FFFF. */
+function isXmlChar(code: number): boolean {
+  return code === 0x9 || code === 0xa || code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff);
 }
 
 /** Replaces the character references and the five entities XML defines. */
