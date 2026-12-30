@@ -65,6 +65,8 @@ Show `unknown` as unknown, not as idle.
 | `newUrgent`, `oldUrgent` | how many of those are urgent, when given |
 | `subscription`, `updatedAt` | as above |
 
+When the platform refuses the watch before it has said anything, `change` is raised with `waiting: false` and `subscription: 'refused'`, and `state` stays null: nothing is known of the messages. Call `watch()` to try once more.
+
 The state is kept while the subscription is made again. A device that takes a token for another user forgets it: `change` is raised with `waiting: false`, `state` is null, and the new user's address is watched.
 
 ## Presence

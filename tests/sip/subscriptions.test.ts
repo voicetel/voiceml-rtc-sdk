@@ -1018,6 +1018,23 @@ describe('what the transport cannot be asked, or the platform does not say', () 
     expect(answers(registrar, 'NOTIFY')).toEqual([200, 200]);
   });
 
+  it('hands over a presence NOTIFY without a document, which says that nobody publishes', async () => {
+    const { registrar, transport } = makeRig();
+    const seen = handlers();
+    transport.subscriptions.subscribe({ target: 'bob', event: 'presence', accept: [PIDF] }, seen);
+    await tick(10);
+    expect(seen.onNotify).toHaveBeenCalledTimes(1);
+    registrar.sendNotify({ body: '' });
+    await tick(10);
+    expect(seen.onNotify).toHaveBeenCalledTimes(2);
+    expect(seen.onNotify).toHaveBeenLastCalledWith({ body: '', contentType: '' });
+    // One that ends the subscription is told by its state.
+    registrar.sendNotify({ body: '', state: 'terminated', reason: 'noresource' });
+    await tick(10);
+    expect(seen.onNotify).toHaveBeenCalledTimes(2);
+    expect(states(seen).at(-1)).toBe('terminated');
+  });
+
   it('ends a subscription whose refresh is redirected', async () => {
     const { registrar, transport } = makeRig();
     registrar.script.subscribeExpires = '60';

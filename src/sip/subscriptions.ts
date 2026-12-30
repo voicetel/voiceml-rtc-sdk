@@ -411,7 +411,10 @@ export class SipSubscriptions implements TransportSubscriptions {
   private deliver(entry: SipSubscription, request: Core.IncomingNotifyRequest, initial: boolean): void {
     const contentType = request.message.getHeader('Content-Type');
     const { body } = request.message;
-    if (contentType === undefined && !body) {
+    // Without a document there is only the state, except of a presentity: that
+    // nobody publishes for it any longer. A subscription that ends says so itself.
+    const over = stateOf(request.message)?.state === 'terminated';
+    if (contentType === undefined && !body && (entry.event !== 'presence' || over)) {
       return;
     }
     const document = { body: body ?? '', contentType: contentType ?? '' };
