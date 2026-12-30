@@ -583,11 +583,14 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       return;
     }
     this.model.applySnapshot(snapshot);
-    this.policyValue = clonePolicy({
-      ...this.policyValue,
-      budgetMode: MODE_VALUES.includes(snapshot.budgetMode ?? 'normal') ? snapshot.budgetMode ?? 'normal' : 'normal',
-    });
-    this.subscriber?.onSnapshot(this.model.view());
+    const view = this.model.view();
+    const modeChanged = view.budgetMode !== this.policyValue.budgetMode;
+    this.policyValue = clonePolicy({ ...this.policyValue, budgetMode: view.budgetMode });
+    if (modeChanged) {
+      this.publisher?.onMode(view.budgetMode);
+    }
+    // The subscriber takes the mode from the view itself.
+    this.subscriber?.onSnapshot(view);
     this.emitParticipants();
   }
 
