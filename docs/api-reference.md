@@ -317,13 +317,13 @@ See [Meetings](meetings.md).
 | `Meeting.createPreview()` | static method | Creates a pre-join `MeetingPreview` (microphone/camera capture, level and device events) |
 | `Meeting.listDevices(kind?)` | static method | Lists `audioinput`, `videoinput` and `audiooutput` devices |
 | `Meeting.State` / `MeetingState` | static | `idle`, `connecting`, `connected`, `reconnecting`, `closed` |
-| `MeetingSession.state`, `policy`, `local`, `participants`, `remoteTracks` | accessor | Session state, frozen policy/local snapshots, frozen room view, and frozen received remote tracks |
+| `MeetingSession.state`, `policy`, `local`, `participants`, `localTracks`, `remoteTracks` | accessor | Session state, frozen policy/local snapshots, frozen room view, and frozen published local and received remote tracks |
 | `setMicrophoneEnabled()`, `startVideo()`, `stopVideo()`, `startScreenShare()`, `stopScreenShare()` | method | Capture and publish media; return `MeetingActionResult` |
 | `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose/swap devices; output selection delegates to the meeting playback implementation (`ok`, `unsupported`, `failed`) |
 | `setLayer(trackId, layer)`, `setHand(raised)`, `sendChat(text, id?)`, `sendReaction(emoji)` | method | Layers, hand, chat and reactions |
 | `createRecorder()` | method | Returns `MeetingRecorder` (`state`, `mimeType`, `start()`, `stop()`, `data` Blob parts) |
 | `leave()`, `destroy()` | method | Leave through the service or close locally |
-| `state`, `participants`, `track`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Typed session events; `lobby` carries `MeetingLobbyEntry[]`, `notice` carries `MeetingNotice` |
+| `state`, `participants`, `track`, `localTracks`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Typed session events; `lobby` carries `MeetingLobbyEntry[]`, `notice` carries `MeetingNotice` |
 
 ### Exported meeting types
 
@@ -349,6 +349,7 @@ Values and string unions:
 | `MeetingParticipantState` | `{ micMuted, cameraOff, hand, speaking: boolean }` |
 | `MeetingParticipant` | `{ id, displayName, role: MeetingRole, state: MeetingParticipantState }` |
 | `MeetingTrack` | `{ id, participantId, source: MeetingSource, mid?, layer?, muted? }` |
+| `MeetingLocalTrack` | `{ source, kind: 'audio' \| 'video', track, stream }` |
 | `MeetingRemoteTrack` | `{ trackId, participantId, source: MeetingSource, kind: 'audio' \| 'video', track: MediaStreamTrack, stream: MediaStream, layer? }` |
 | `MeetingSnapshot` | `{ roomId?, code?, participants: MeetingParticipant[], tracks: MeetingTrack[], activeSpeakerId?, recording?, budgetMode?, locked?, chatDisabled?, seq? }` |
 | `MeetingParticipantsView` | Read-only `{ byId, byTrack, bySource, activeSpeakerId, recording, budgetMode, locked, chatDisabled }` |
@@ -367,7 +368,7 @@ Values and string unions:
 | `MeetingRecordingState` | `{ active: boolean, recordingId?, participantId? }` |
 | `MeetingMutedEvent` | `{ participantId, mic?, camera?, screen?: boolean }` |
 | `MeetingTrackEvent` | `{ action: 'published' \| 'unpublished', track: MeetingTrack }` |
-| `MeetingSessionEvents` | Event map: `state(state, previous)`, `participants(view)`, `track(event)`, `trackSubscribed(track)`, `trackUnsubscribed(track)`, `speaker(participantId)`, `chat(message)`, `reaction(reaction)`, `hand(hand)`, `recording(recording)`, `mode(mode)`, `muted(event)`, `removed(reason?)`, `ended(reason?)`, `lobby(waiting)`, `notice(notice)`, `error(error)` |
+| `MeetingSessionEvents` | Event map: `state(state, previous)`, `participants(view)`, `track(event)`, `localTracks(tracks)`, `trackSubscribed(track)`, `trackUnsubscribed(track)`, `speaker(participantId)`, `chat(message)`, `reaction(reaction)`, `hand(hand)`, `recording(recording)`, `mode(mode)`, `muted(event)`, `removed(reason?)`, `ended(reason?)`, `lobby(waiting)`, `notice(notice)`, `error(error)` |
 | `MeetingActionResult` | `{ status: 'ok' \| 'unsupported' \| 'denied' \| 'failed', reason?, originalError? }` |
 | `MeetingRecorderEvents` | `{ data(part: Blob), state(state: MeetingRecorderState) }` |
 | `MeetingRecorder` | `state`, `mimeType`, `unsupportedReason?`, `start()`, `stop()`, `on`/`off`/`once` |

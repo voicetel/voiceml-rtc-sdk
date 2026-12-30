@@ -166,6 +166,7 @@ export type {
   MeetingLobbyEntry,
   MeetingLocalPatch,
   MeetingLocalSnapshot,
+  MeetingLocalTrack,
   MeetingMutedEvent,
   MeetingNotice,
   MeetingParticipantsView,

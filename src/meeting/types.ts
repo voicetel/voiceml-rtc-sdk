@@ -166,6 +166,15 @@ export interface MeetingRemoteTrack {
   readonly layer?: MeetingLayer;
 }
 
+/** A track this participant publishes, for a self view for example. */
+export interface MeetingLocalTrack {
+  readonly source: MeetingSource;
+  readonly kind: 'audio' | 'video';
+  readonly track: MediaStreamTrack;
+  /** A stream of this track alone, ready for `srcObject`; mute the element that shows it. */
+  readonly stream: MediaStream;
+}
+
 /** One person waiting in the lobby, as hosts see them. */
 export interface MeetingLobbyEntry {
   id: string;
@@ -440,6 +449,8 @@ export interface MeetingSessionEvents {
   muted: (event: MeetingMutedEvent) => void;
   removed: (reason?: string) => void;
   ended: (reason?: string) => void;
+  /** What this participant publishes changed: a track started, ended or was replaced. */
+  localTracks: (tracks: readonly MeetingLocalTrack[]) => void;
   trackSubscribed: (track: MeetingRemoteTrack) => void;
   trackUnsubscribed: (track: MeetingRemoteTrack) => void;
   lobby: (waiting: readonly MeetingLobbyEntry[]) => void;

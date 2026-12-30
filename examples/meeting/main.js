@@ -21,8 +21,6 @@ const element = (id) => document.getElementById(id);
 let session;
 /** @type {import('@voicetel.com/voiceml-rtc').MeetingRecorder | undefined} */
 let recorder;
-/** The preview's stream, kept after joining: it still shows the adopted camera. */
-let selfStream;
 /** Why the session closed, when an event or a click said so. */
 let closeReason;
 let lastError;
@@ -88,13 +86,19 @@ function stopPreviewCamera() {
 
 function showPreview() {
   // The preview replaces its stream whenever a track starts or stops.
-  selfStream = preview.stream;
-  element('self').srcObject = selfStream;
+  element('self').srcObject = preview.stream;
+  renderSelf();
+}
+
+// In the meeting the session has the camera, also one started or changed there.
+function showOwnTracks(tracks) {
+  const camera = tracks.find((local) => local.source === 'camera');
+  element('self').srcObject = camera?.stream ?? null;
   renderSelf();
 }
 
 function renderSelf() {
-  const live = selfStream?.getVideoTracks()[0]?.readyState === 'live' && !session?.local.cameraOff;
+  const live = element('self').srcObject?.getVideoTracks()[0]?.readyState === 'live';
   element('self').hidden = !live;
   element('self-caption').textContent = live ? 'Your camera' : 'No picture of your camera to show';
 }
@@ -132,7 +136,6 @@ async function chooseMicrophone() {
 async function chooseCamera() {
   if (session) {
     report('Camera', await session.selectCamera(element('cameras').value), 'changed');
-    renderSelf();
   } else if (preview.camera) {
     stopPreviewCamera();
     await previewCamera();
@@ -171,18 +174,18 @@ async function join() {
   listen(joined);
   // Tracks may have arrived before connect() resolved.
   for (const track of joined.remoteTracks) addTile(track);
+  showOwnTracks(joined.localTracks);
   // Drop what the session did not take. The preview still reports new devices.
   stopPreviewMicrophone();
   stopPreviewCamera();
   showRoom();
   await listDevices();
 
-  // Nothing reports how taking over the preview went. These calls wait for it,
-  // capture again only if it failed, and return a result.
+  // 'error' reports a preview that could not be taken over. These calls wait
+  // for it, capture again only if it failed, and return a result.
   if (hadMicrophone) report('Microphone', await joined.setMicrophoneEnabled(true), 'on');
   else report('Microphone', await joined.setMicrophoneEnabled(false), 'muted');
   if (hadCamera) report('Camera', await joined.startVideo(), 'on');
-  renderSelf();
 }
 
 // 4. Everything the session reports.
@@ -210,6 +213,7 @@ function listen(room) {
   });
 
   room.on('participants', renderRoom);
+  room.on('localTracks', showOwnTracks);
   room.on('trackSubscribed', addTile);
   room.on('trackUnsubscribed', (track) => {
     tiles.get(track.trackId)?.figure.remove();
@@ -259,7 +263,6 @@ function renderRoom(view) {
   element('room-facts').textContent = describeRoom(view);
   element('hand').textContent = local.hand ? 'Lower hand' : 'Raise hand';
   element('chat-send').disabled = view.chatDisabled || session.state !== MeetingState.Connected;
-  renderSelf();
 }
 
 function showRoom() {
@@ -375,10 +378,7 @@ element('join-form').addEventListener('submit', guarded(join));
 click('mic-on', async () => report('Microphone', await session.setMicrophoneEnabled(true), 'on'));
 click('mic-off', async () => report('Microphone', await session.setMicrophoneEnabled(false), 'muted'));
 click('camera-on', async () => report('Camera', await session.startVideo(), 'on'));
-click('camera-off', async () => {
-  report('Camera', await session.stopVideo(), 'off');
-  renderSelf();
-});
+click('camera-off', async () => report('Camera', await session.stopVideo(), 'off'));
 click('screen-on', async () => report('Screen share', await session.startScreenShare(), 'on'));
 click('screen-off', async () => report('Screen share', await session.stopScreenShare(), 'off'));
 click('hand', () => session.setHand(!session.local.hand));

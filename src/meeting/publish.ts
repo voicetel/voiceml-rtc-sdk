@@ -35,6 +35,7 @@ import {
   type MeetingIceServer,
   type MeetingLocalPatch,
   type MeetingLocalSnapshot,
+  type MeetingLocalTrack,
   type MeetingMutedEvent,
   type MeetingParticipantsView,
   type MeetingPolicy,
@@ -66,6 +67,8 @@ export interface MeetingPublishContext {
   getView(): MeetingParticipantsView;
   onLocalPatch(patch: MeetingLocalPatch): void;
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
+  /** What is published changed. Not told of a renewed connection, which keeps the tracks. */
+  onLocalTracks(tracks: readonly MeetingLocalTrack[]): void;
 }
 
 export interface MeetingPublisher {
@@ -77,6 +80,7 @@ export interface MeetingPublisher {
   selectCamera(deviceId: string): Promise<MeetingActionResult>;
   selectMicrophone(deviceId: string): Promise<MeetingActionResult>;
   getLocalAudioTrack(): MediaStreamTrack | undefined;
+  getLocalTracks(): readonly MeetingLocalTrack[];
   adopt(preview: MeetingPreview): Promise<MeetingActionResult>;
   restore(): Promise<MeetingActionResult>;
   onPolicy(policy: MeetingPolicy): void;
@@ -269,6 +273,17 @@ function negotiatedSdp(pc: RTCPeerConnection, offer: RTCSessionDescriptionInit):
   return pc.localDescription?.sdp ?? offer.sdp ?? '';
 }
 
+/** What the application gets of a published track: a stream of its own, so that a screen's audio is not in it. */
+function localTrackOf({ source, track, stream }: Pick<ManagedTrack, 'source' | 'track' | 'stream'>): MeetingLocalTrack {
+  const Stream = browserGlobal<typeof MediaStream>('MediaStream');
+  return Object.freeze({
+    source,
+    kind: source === 'camera' || source === 'screen' ? 'video' : 'audio',
+    track,
+    stream: typeof Stream === 'function' ? new Stream([track]) : stream,
+  });
+}
+
 function captureFailure(error: unknown, source: MeetingSource): MeetingActionResult {
   return classifyCaptureResult(error, source);
 }
@@ -278,6 +293,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private policy: MeetingPolicy;
   private mode: MeetingBudgetMode;
   private readonly managed = new Map<MeetingSource, ManagedTrack>();
+  /** The managed tracks whose publication succeeded, as the application sees them. */
+  private locals: readonly MeetingLocalTrack[] = Object.freeze([]);
   private pc: RTCPeerConnection | undefined;
   private destroyed = false;
   private micMuted = false;
@@ -560,6 +577,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     for (const entry of entries) {
       if (entry.source === 'mic') this.context.onLocalAudioTrack(entry.track);
     }
+    this.updateLocals();
     return published;
   }
 
@@ -588,6 +606,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     const removedSources = removed.map((managed) => managed.source);
     if (removedSources.includes('mic')) this.context.onLocalAudioTrack(undefined);
+    this.updateLocals();
     this.patchForSources(removedSources);
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
     const result = await this.negotiateUnpublish(mids);
@@ -595,6 +614,18 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.stopTransceiver(managed);
     }
     return result;
+  }
+
+  /** Brings the application's list in line with the managed tracks, and tells it when that changed the list. */
+  private updateLocals(): void {
+    const next = [...this.managed.values()].map((managed) => (
+      this.locals.find((local) => local.source === managed.source && local.track === managed.track) ?? localTrackOf(managed)
+    ));
+    if (next.length === this.locals.length && next.every((local) => this.locals.includes(local))) {
+      return;
+    }
+    this.locals = Object.freeze(next);
+    this.context.onLocalTracks(this.locals);
   }
 
   private patchForSources(sources: MeetingSource[]): void {
@@ -919,10 +950,6 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (!outcome.ok || outcome.stream === undefined || outcome.track === undefined) {
       return outcome.result ?? failed('The selected device returned no track.');
     }
-    if (this.isClosed()) {
-      stopStream(outcome.stream);
-      return closedFailure();
-    }
     if (current.closed === true) {
       // Nothing is sent until the microphone is published again: the kept capture is replaced.
       this.commitReplacement(current, outcome, deviceId);
@@ -938,6 +965,11 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     } catch (error) {
       stopStream(outcome.stream);
       return failed('The selected device could not replace the active track.', error);
+    }
+    if (this.isClosed()) {
+      // The close stopped the track it knew; this one came too late for it.
+      stopStream(outcome.stream);
+      return closedFailure();
     }
     this.commitReplacement(current, outcome, deviceId);
     return ok();
@@ -963,6 +995,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         if (track !== oldTrack) stopTrack(track);
       }
     }
+    this.updateLocals();
   }
 
   selectCamera(deviceId: string): Promise<MeetingActionResult> {
@@ -1012,6 +1045,10 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   getLocalAudioTrack(): MediaStreamTrack | undefined {
     return this.managed.get('mic')?.track;
+  }
+
+  getLocalTracks(): readonly MeetingLocalTrack[] {
+    return this.locals;
   }
 
   adopt(preview: MeetingPreview): Promise<MeetingActionResult> {
@@ -1216,6 +1253,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       // A closed connection is fine.
     }
     this.pc = undefined;
+    // Last: what a listener throws must not keep the connection open.
+    this.updateLocals();
   }
 }
 

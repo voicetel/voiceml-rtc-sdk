@@ -194,6 +194,28 @@ preview.stop();
   preview may be reused after `stop()`. Once a session adopts a track,
   `preview.stop()` leaves that track running and the publisher owns it.
 
+### Self view
+
+`session.localTracks` is the frozen list of the tracks this participant
+publishes, and the `localTracks` event passes the new list whenever one starts,
+ends or is replaced, by the application, a host or an unplugged device:
+
+```ts
+const showSelf = (tracks: readonly MeetingLocalTrack[]) => {
+  const camera = tracks.find((track) => track.source === 'camera');
+  selfVideo.srcObject = camera?.stream ?? null;
+};
+session.on('localTracks', showSelf);
+showSelf(session.localTracks); // an adopted preview may be there already
+```
+
+Each `MeetingLocalTrack` has a `source` (`mic`, `camera`, `screen` or
+`screenAudio`), `kind`, `track` and a `stream` of that track alone. Mute the
+element that shows it. A track is listed once its publication succeeded, a
+muted microphone stays listed, and a reconnection changes nothing. The list is
+empty after the session closes. The session owns the tracks: stop them with
+`stopVideo()` and `stopScreenShare()`, not with `track.stop()`.
+
 ### Microphone
 
 `setMicrophoneEnabled(true)` captures the selected/default microphone on first

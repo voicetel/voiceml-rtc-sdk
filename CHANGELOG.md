@@ -2,6 +2,23 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A meeting's own tracks, for a self view.** `session.localTracks` lists the
+  microphone, camera and shared screen this participant publishes, each with a
+  stream ready for a video element, and `localTracks` is raised when one starts,
+  ends or is replaced. The meeting example shows a camera started or changed
+  after joining.
+- **The token server example can allow direct calls.** Set
+  `VOICEML_ALLOW_DIRECT_CALLS=true`; it is off by default.
+
+### Fixed
+
+- **A device switch in a meeting that completes after leaving stops the new
+  capture.** The camera or microphone it had opened kept running.
+
 ## [0.10.2] - 2026-12-30
 
 ### Fixed

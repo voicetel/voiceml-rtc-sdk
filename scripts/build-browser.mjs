@@ -109,8 +109,11 @@ export const BUNDLES = Object.freeze({
  * nobody speaks in, a refused voicemail watch and a camera that ended by itself
  * bring the bundle to 668,491 bytes minified and 169,102 gzipped; both limits
  * rise for them.
+ *
+ * The local tracks of a meeting, for a self view, bring the bundle to about
+ * 669,200 bytes minified; that limit rises for them.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 669_000, gzipped: 170_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 670_000, gzipped: 170_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

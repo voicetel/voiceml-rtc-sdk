@@ -64,6 +64,9 @@ session.on('error', (error) => console.error(error.code, error.message));
 session.on('trackSubscribed', (track) => {
   if (track.kind === 'video') addTile(track.stream);
 });
+session.on('localTracks', (tracks) => { // your own camera, also when it is changed
+  selfVideo.srcObject = tracks.find((track) => track.source === 'camera')?.stream ?? null;
+});
 
 const camera = await session.stopVideo();
 if (camera.status !== 'ok') console.warn(camera.status, camera.reason);
@@ -76,9 +79,8 @@ await session.leave();
 - Media goes directly between the browser and the account's own media service. VoiceML hosts no media server or relay, so crossing a restrictive network depends on that service.
 - The lobby list goes to hosts only, and the SDK has no host methods: admitting, muting others and ending the meeting belong to the dashboard.
 - Chat messages have 1 to 2000 characters and are not stored after the meeting.
-- The SDK gives the page a picture of your own camera only through the preview. A camera started or changed after joining is sent to the others but not shown to you.
 - Choosing a speaker needs a browser with `setSinkId`.
-- A recording mixes your microphone with the audio you receive, and shows one 640x360 picture: a screen shared by someone else, or the active speaker's camera. Your own camera and screen are not in it. It needs at least one audio source: with your microphone never started and no one else's received, Chromium delivers no recording, and the page says so. A hidden tab may freeze the picture while the audio continues.
+- A recording mixes your microphone with the audio you receive, and shows one 640x360 picture: a screen shared by someone else, or the active speaker's camera. Your own camera and screen are not in it. A hidden tab may freeze the picture while the audio continues.
 - The recording stays on this computer and the page does not tell the others about it. Get everyone's consent first.
 
 See [Meetings](../../docs/meetings.md) for the whole interface.
