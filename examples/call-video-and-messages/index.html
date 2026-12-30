@@ -4,10 +4,82 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VoiceML RTC: camera video and in-call messages</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input, select { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      textarea { box-sizing: border-box; display: block; font-family: monospace; margin: 0.3rem 0; width: 100%; }
+      video { aspect-ratio: 4 / 3; background: #222; width: 100%; }
+      .videos { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+      figure { margin: 0.5rem 0; }
+      #messages { overflow-wrap: anywhere; }
+      #log { background: #f4f4f4; height: 14rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+      [hidden] { display: none !important; }
+    </style>
   </head>
   <body>
     <h1>Camera video and in-call messages</h1>
-    <p id="status"></p>
+
+    <fieldset>
+      <legend>Device <strong id="device-state">not started</strong></legend>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+      <button id="signout" disabled>Sign out</button>
+      <ul id="capabilities"></ul>
+    </fieldset>
+
+    <fieldset>
+      <legend>Call <strong id="call-state">none</strong></legend>
+      <label>To <input id="to" placeholder="client:bob or +12025550123" /></label>
+      <button id="call" disabled>Call</button>
+      <button id="hangup" disabled>Hang up</button>
+      <div>
+        <div><label><input type="radio" name="route" value="application" checked /> Through the TwiML application (messages)</label></div>
+        <div><label><input type="radio" name="route" value="direct" /> Direct to a client (camera video, no messages)</label></div>
+      </div>
+
+      <div id="incoming" hidden>
+        Incoming call from <strong id="from"></strong>
+        <button id="accept">Accept</button>
+        <button id="reject">Reject</button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Camera video</legend>
+      <label>Camera <select id="camera" disabled><option value="">Browser default</option></select></label>
+      <button id="refresh-cameras" disabled>Refresh list</button>
+      <div>
+        <button id="start-video" disabled>Start camera</button>
+        <button id="stop-video" disabled>Stop camera</button>
+      </div>
+      <p id="video-status" role="status"></p>
+      <div class="videos">
+        <!-- Both muted: the SDK already plays the call's audio. -->
+        <figure>
+          <video id="local-video" autoplay muted playsinline></video>
+          <figcaption>You</figcaption>
+        </figure>
+        <figure>
+          <video id="remote-video" autoplay muted playsinline></video>
+          <figcaption id="remote-status">Far end: no call</figcaption>
+        </figure>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>In-call messages</legend>
+      <form id="message-form">
+        <label>JSON body <textarea id="message-body" rows="3" spellcheck="false">{ "text": "Hello from this call" }</textarea></label>
+        <button id="send" disabled>Send</button>
+      </form>
+      <p id="message-status" role="status"></p>
+      <ul id="messages"></ul>
+    </fieldset>
+
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>
