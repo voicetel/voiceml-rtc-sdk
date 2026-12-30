@@ -15,7 +15,7 @@ import {
   nameOf,
 } from './words.js';
 
-const $ = (id) => document.getElementById(id);
+const element = (id) => document.getElementById(id);
 
 /** @type {import('@voicetel.com/voiceml-rtc').MeetingSession | undefined} */
 let session;
@@ -33,13 +33,13 @@ const tiles = new Map();
 function addLine(id, text) {
   const line = document.createElement('div');
   line.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
-  $(id).append(line);
-  $(id).scrollTop = $(id).scrollHeight;
+  element(id).append(line);
+  element(id).scrollTop = element(id).scrollHeight;
 }
 const log = (text) => addLine('log', text);
 
 function listItems(id, lines) {
-  $(id).replaceChildren(...lines.map((text) => {
+  element(id).replaceChildren(...lines.map((text) => {
     const item = document.createElement('li');
     item.textContent = text;
     return item;
@@ -47,7 +47,7 @@ function listItems(id, lines) {
 }
 
 function show(id, text) {
-  $(id).textContent = text;
+  element(id).textContent = text;
   log(text);
 }
 
@@ -59,17 +59,17 @@ const guarded = (action) => (event) => {
 
 // 1. Preview: the browser asks for permission here, before joining.
 const preview = Meeting.createPreview();
-preview.on('level', (level) => { $('level').value = level; });
+preview.on('level', (level) => { element('level').value = level; });
 preview.on('devices', showDevices);
 
 async function previewMicrophone() {
-  const result = await preview.startMicrophone($('microphones').value || undefined);
+  const result = await preview.startMicrophone(element('microphones').value || undefined);
   show('preview-mic-result', describeResult('Microphone', result, 'on'));
   await listDevices();
 }
 
 async function previewCamera() {
-  const result = await preview.startCamera($('cameras').value || undefined);
+  const result = await preview.startCamera(element('cameras').value || undefined);
   show('preview-camera-result', describeResult('Camera', result, 'on'));
   if (!session) showPreview();
   await listDevices();
@@ -77,26 +77,26 @@ async function previewCamera() {
 
 function stopPreviewMicrophone() {
   preview.stopMicrophone();
-  $('level').value = 0;
-  $('preview-mic-result').textContent = 'Microphone: not started';
+  element('level').value = 0;
+  element('preview-mic-result').textContent = 'Microphone: not started';
 }
 
 function stopPreviewCamera() {
   preview.stopCamera();
-  $('preview-camera-result').textContent = 'Camera: not started';
+  element('preview-camera-result').textContent = 'Camera: not started';
 }
 
 function showPreview() {
   // The preview replaces its stream whenever a track starts or stops.
   selfStream = preview.stream;
-  $('self').srcObject = selfStream;
+  element('self').srcObject = selfStream;
   renderSelf();
 }
 
 function renderSelf() {
   const live = selfStream?.getVideoTracks()[0]?.readyState === 'live' && !session?.local.cameraOff;
-  $('self').hidden = !live;
-  $('self-caption').textContent = live ? 'Your camera' : 'No picture of your camera to show';
+  element('self').hidden = !live;
+  element('self-caption').textContent = live ? 'Your camera' : 'No picture of your camera to show';
 }
 
 // 2. Devices. Browsers give names only after the first permission.
@@ -106,7 +106,7 @@ async function listDevices() {
 
 function showDevices(devices) {
   for (const [id, kind] of [['microphones', 'audioinput'], ['cameras', 'videoinput'], ['speakers', 'audiooutput']]) {
-    const select = $(id);
+    const select = element(id);
     const chosen = select.value;
     const usual = new Option('Browser default', '');
     // A running session takes a device id only, so the default is for the preview.
@@ -121,7 +121,7 @@ function showDevices(devices) {
 
 async function chooseMicrophone() {
   if (session) {
-    report('Microphone', await session.selectMicrophone($('microphones').value), 'changed');
+    report('Microphone', await session.selectMicrophone(element('microphones').value), 'changed');
   } else if (preview.microphone) {
     // A live preview keeps its device, so stop it and start the chosen one.
     stopPreviewMicrophone();
@@ -131,7 +131,7 @@ async function chooseMicrophone() {
 
 async function chooseCamera() {
   if (session) {
-    report('Camera', await session.selectCamera($('cameras').value), 'changed');
+    report('Camera', await session.selectCamera(element('cameras').value), 'changed');
     renderSelf();
   } else if (preview.camera) {
     stopPreviewCamera();
@@ -149,12 +149,12 @@ async function join() {
   const hadCamera = preview.camera?.readyState === 'live';
   closeReason = undefined;
   lastError = undefined;
-  $('join').disabled = true;
+  element('join').disabled = true;
   show('state', describeState(MeetingState.Connecting));
 
   let joined;
   try {
-    joined = await Meeting.connect({ url: $('url').value.trim(), token: $('token').value, preview });
+    joined = await Meeting.connect({ url: element('url').value.trim(), token: element('token').value, preview });
   } catch (error) {
     show('state', `Could not join. ${describeError(error)}`);
     // A session that got far enough has taken the preview's tracks and stopped them.
@@ -163,11 +163,11 @@ async function join() {
     showPreview();
     return;
   } finally {
-    $('join').disabled = false;
+    element('join').disabled = false;
   }
 
   session = joined;
-  $('token').value = '';
+  element('token').value = '';
   listen(joined);
   // Tracks may have arrived before connect() resolved.
   for (const track of joined.remoteTracks) addTile(track);
@@ -194,8 +194,8 @@ function listen(room) {
     }
     if (state === MeetingState.Connected) lastError = undefined;
     show('state', describeState(state));
-    $('controls').disabled = state !== MeetingState.Connected;
-    $('chat-send').disabled = state !== MeetingState.Connected || room.participants.chatDisabled;
+    element('controls').disabled = state !== MeetingState.Connected;
+    element('chat-send').disabled = state !== MeetingState.Connected || room.participants.chatDisabled;
   });
   // Always listen for 'error': an unhandled one is thrown.
   room.on('error', (error) => {
@@ -227,7 +227,7 @@ function listen(room) {
   });
   room.on('lobby', (waiting) => {
     listItems('lobby', waiting.map((entry) => `${entry.displayName || 'Unnamed'} (${entry.kind})`));
-    $('lobby-empty').textContent = waiting.length > 0 ? 'Waiting to be admitted:' : 'Nobody is waiting.';
+    element('lobby-empty').textContent = waiting.length > 0 ? 'Waiting to be admitted:' : 'Nobody is waiting.';
   });
   room.on('notice', ({ code, message }) => show('notice', `${message} (${code})`));
 }
@@ -243,7 +243,7 @@ function addTile(track) {
   video.playsInline = true;
   video.srcObject = track.stream;
   figure.append(video, caption);
-  $('tiles').append(figure);
+  element('tiles').append(figure);
   tiles.set(track.trackId, { figure, caption, track });
   renderRoom(session.participants);
 }
@@ -256,23 +256,23 @@ function renderRoom(view) {
   for (const { caption, track } of tiles.values()) {
     caption.textContent = describeTile(track, view.byId[track.participantId]);
   }
-  $('room-facts').textContent = describeRoom(view);
-  $('hand').textContent = local.hand ? 'Lower hand' : 'Raise hand';
-  $('chat-send').disabled = view.chatDisabled || session.state !== MeetingState.Connected;
+  element('room-facts').textContent = describeRoom(view);
+  element('hand').textContent = local.hand ? 'Lower hand' : 'Raise hand';
+  element('chat-send').disabled = view.chatDisabled || session.state !== MeetingState.Connected;
   renderSelf();
 }
 
 function showRoom() {
   show('state', describeState(session.state));
-  $('before').hidden = true;
-  $('room').hidden = false;
-  $('controls').disabled = false;
-  $('speakers').disabled = false;
-  $('result').textContent = '';
-  $('notice').textContent = 'None';
-  $('chat').replaceChildren();
+  element('before').hidden = true;
+  element('room').hidden = false;
+  element('controls').disabled = false;
+  element('speakers').disabled = false;
+  element('result').textContent = '';
+  element('notice').textContent = 'None';
+  element('chat').replaceChildren();
   listItems('lobby', []);
-  $('lobby-empty').textContent = 'Nobody announced. Only hosts receive this list.';
+  element('lobby-empty').textContent = 'Nobody announced. Only hosts receive this list.';
   listItems('unsupported', describeMissing(session.capabilities()));
   renderRoom(session.participants);
   prepareRecorder();
@@ -282,10 +282,10 @@ function closed() {
   session = undefined;
   const reason = closeReason ?? (lastError && describeError(lastError));
   show('state', reason ? `${describeState(MeetingState.Closed)}. ${reason}` : describeState(MeetingState.Closed));
-  $('before').hidden = false;
-  $('room').hidden = true;
-  $('speakers').disabled = true;
-  $('record').disabled = true;
+  element('before').hidden = false;
+  element('room').hidden = true;
+  element('speakers').disabled = true;
+  element('record').disabled = true;
   showPreview();
   listDevices().catch((error) => log(describeError(error)));
 }
@@ -294,8 +294,8 @@ function closed() {
 function prepareRecorder() {
   recorder = session.createRecorder();
   const supported = recorder.state !== 'unsupported';
-  $('record').disabled = !supported;
-  $('record-state').textContent = supported
+  element('record').disabled = !supported;
+  element('record-state').textContent = supported
     ? 'Not recording'
     : describeResult('Recording', { status: 'unsupported', reason: recorder.unsupportedReason });
 }
@@ -319,7 +319,7 @@ async function openTarget(current) {
 
 async function startRecording() {
   const current = recorder;
-  $('record').disabled = true;
+  element('record').disabled = true;
   let writer;
   try {
     writer = createPartWriter(await openTarget(current), () => void current.stop());
@@ -330,7 +330,7 @@ async function startRecording() {
       if (state === 'stopped') void finishRecording(writer);
     });
     await current.start();
-    $('record-stop').disabled = false;
+    element('record-stop').disabled = false;
     show('record-state', 'Recording');
   } catch (error) {
     await writer?.abort();
@@ -342,7 +342,7 @@ async function startRecording() {
 }
 
 async function finishRecording(writer) {
-  $('record-stop').disabled = true;
+  element('record-stop').disabled = true;
   let outcome;
   try {
     outcome = await writer.finish()
@@ -356,7 +356,7 @@ async function finishRecording(writer) {
 }
 
 // 7. The controls. Each media control returns a result, shown in words.
-const click = (id, action) => $(id).addEventListener('click', guarded(action));
+const click = (id, action) => element(id).addEventListener('click', guarded(action));
 
 click('preview-mic', previewMicrophone);
 click('preview-mic-stop', stopPreviewMicrophone);
@@ -365,12 +365,12 @@ click('preview-camera-stop', () => {
   stopPreviewCamera();
   showPreview();
 });
-$('microphones').addEventListener('change', guarded(chooseMicrophone));
-$('cameras').addEventListener('change', guarded(chooseCamera));
-$('speakers').addEventListener('change', guarded(async () => {
-  report('Speaker', await session.setOutputDevice($('speakers').value), 'changed');
+element('microphones').addEventListener('change', guarded(chooseMicrophone));
+element('cameras').addEventListener('change', guarded(chooseCamera));
+element('speakers').addEventListener('change', guarded(async () => {
+  report('Speaker', await session.setOutputDevice(element('speakers').value), 'changed');
 }));
-$('join-form').addEventListener('submit', guarded(join));
+element('join-form').addEventListener('submit', guarded(join));
 
 click('mic-on', async () => report('Microphone', await session.setMicrophoneEnabled(true), 'on'));
 click('mic-off', async () => report('Microphone', await session.setMicrophoneEnabled(false), 'muted'));
@@ -388,14 +388,14 @@ click('leave', () => {
   return session.leave().catch((error) => log(`The meeting service was not told: ${describeError(error)}`));
 });
 // The message appears when the service sends it back in a 'chat' event.
-$('chat-form').addEventListener('submit', guarded(async () => {
-  await session.sendChat($('chat-text').value);
-  $('chat-text').value = '';
+element('chat-form').addEventListener('submit', guarded(async () => {
+  await session.sendChat(element('chat-text').value);
+  element('chat-text').value = '';
 }));
 click('record', startRecording);
 click('record-stop', () => recorder.stop());
 
-$('url').value = window.location.origin;
-$('state').textContent = describeState(MeetingState.Idle);
+element('url').value = window.location.origin;
+element('state').textContent = describeState(MeetingState.Idle);
 renderSelf();
 guarded(listDevices)();

@@ -2,7 +2,7 @@
 
 /** A file name for a recording, with the extension of its container type. */
 export function recordingName(mimeType, now = new Date()) {
-  const stamp = now.toISOString().slice(0, 19).replaceAll(':', '-');
+  const stamp = now.toISOString().slice(0, 19).replace(/:/g, '-');
   return `meeting-${stamp}.${mimeType.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
 }
 
