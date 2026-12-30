@@ -14,7 +14,10 @@
 //       identity: 'alice',    // who the device registers as (client:alice)
 //       voice: {
 //         incoming: { allow: true },                   // may receive calls
-//         outgoing: { application_sid: 'AP…' },        // may place calls (optional)
+//         outgoing: {                                  // may place calls (optional)
+//           application_sid: 'AP…',
+//           direct: true,                              // also straight to a client (optional)
+//         },
 //       },
 //     },
 //   }
@@ -46,6 +49,8 @@ const base64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64
  * @param {string} options.identity     The identity the device registers as.
  * @param {string} [options.outgoingApplicationSid] The TwiML application (AP…) that answers
  *   the device's outgoing calls. Leave it out for a device that only receives calls.
+ * @param {boolean} [options.allowDirectCalls=false] Whether the device may also call a client
+ *   of the account directly, without the application (`connect({ direct: true })`).
  * @param {number} [options.ttlSeconds=3600] How long the token is valid, at most 24 hours.
  * @param {number} [options.now] The current time in seconds, for tests.
  * @returns {string} The JWT, ready for `new Device(token)`.
@@ -56,6 +61,7 @@ export function createAccessToken({
   apiKeySecret,
   identity,
   outgoingApplicationSid,
+  allowDirectCalls = false,
   ttlSeconds = 3600,
   now = Math.floor(Date.now() / 1000),
 }) {
@@ -68,13 +74,16 @@ export function createAccessToken({
   if (outgoingApplicationSid && !/^AP[0-9a-f]{32}$/i.test(outgoingApplicationSid)) {
     throw new Error('outgoingApplicationSid must be an application SID (AP…)');
   }
+  if (allowDirectCalls && !outgoingApplicationSid) {
+    throw new Error('allowDirectCalls needs outgoingApplicationSid');
+  }
   if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > MAX_TTL_SECONDS) {
     throw new Error(`ttlSeconds must be a whole number from 1 to ${MAX_TTL_SECONDS}`);
   }
 
   const voice = { incoming: { allow: true } };
   if (outgoingApplicationSid) {
-    voice.outgoing = { application_sid: outgoingApplicationSid };
+    voice.outgoing = { application_sid: outgoingApplicationSid, ...(allowDirectCalls ? { direct: true } : {}) };
   }
 
   const header = { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' };
