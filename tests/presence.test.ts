@@ -89,6 +89,23 @@ describe('watching presence', () => {
     expect(presence.entries.size).toBe(0);
     await expect(presence.watch(['bob@elsewhere.example'])).rejects.toThrow(InvalidArgumentError);
   });
+
+  it('hands out a copy of the entries, so mutating it cannot reach the surface', async () => {
+    const { transport, presence } = rig();
+    await presence.watch(['bob']);
+    transport.state('bob', 'active');
+    transport.notify('bob', writePidf(address('bob'), { status: 'away' }));
+    const view = presence.entries as Map<string, PresenceEntry>;
+    view.clear();
+    view.set('carol', { target: 'carol', status: 'busy', subscription: 'active', updatedAt: Date.now() });
+
+    // The surface is untouched, and still follows the platform.
+    expect(presence.entries.size).toBe(1);
+    expect(presence.entries.get('bob')?.status).toBe('away');
+    transport.notify('bob', writePidf(address('bob'), { status: 'dnd', note: 'Focus' }));
+    expect(presence.entries.get('bob')).toMatchObject({ status: 'dnd', note: 'Focus' });
+    expect(presence.entries.has('carol')).toBe(false);
+  });
 });
 
 describe('publishing presence', () => {
