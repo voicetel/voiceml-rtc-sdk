@@ -43,10 +43,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- **The XML reader refuses character references outside XML 1.0's Char range.**
-  Numeric references to surrogates, U+FFFE/U+FFFF and C0 controls other than
-  tab, LF and CR are no longer accepted, and the reader never emits lone
-  surrogates; the boundary characters of the Char production still parse.
+- **The XML reader refuses characters outside XML 1.0's Char range, literal or referenced.**
+  Numeric references and literal characters in text, attributes, CDATA,
+  comments, processing instructions and names that are surrogates, U+FFFE/U+FFFF
+  or C0 controls other than tab, LF and CR are no longer accepted, and the
+  reader never emits lone surrogates; the boundary characters of the Char
+  production, U+0085 and surrogate pairs still parse.
 
 - **Re-watching in a new domain before an old watch's retry is no longer refused by the watch cap.**
   The cap now counts only the watches that remain after a re-watch in the new
