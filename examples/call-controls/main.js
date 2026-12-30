@@ -9,7 +9,7 @@ import { describeError, describeResult } from './outcome.js';
 
 /** @typedef {import('@voicetel.com/voiceml-rtc').Call} Call */
 
-const $ = (id) => document.getElementById(id);
+const byId = (id) => document.getElementById(id);
 
 /** @type {Device | undefined} */
 let device;
@@ -19,13 +19,13 @@ let consultation;
 let busy = false;
 
 function log(message) {
-  $('log').textContent += `${new Date().toLocaleTimeString()}  ${message}\n`;
-  $('log').scrollTop = $('log').scrollHeight;
+  byId('log').textContent += `${new Date().toLocaleTimeString()}  ${message}\n`;
+  byId('log').scrollTop = byId('log').scrollHeight;
 }
 
 // The outcome of the last action, above the calls and in the log.
 function show(message) {
-  $('result').textContent = message;
+  byId('result').textContent = message;
   log(message);
 }
 
@@ -40,8 +40,8 @@ async function fetchToken(identity) {
 // 2. Create and register the device. Call this from a click: browsers only
 //    play audio after a user gesture.
 async function register() {
-  const identity = $('identity').value.trim();
-  $('register').disabled = true;
+  const identity = byId('identity').value.trim();
+  byId('register').disabled = true;
   let own;
   try {
     const token = await fetchToken(identity);
@@ -52,7 +52,7 @@ async function register() {
       allowIncomingWhileBusy: true,
     });
     device = own;
-    $('signout').disabled = false;
+    byId('signout').disabled = false;
     listenToDevice(own, identity);
     // What the device can do is known before there is any call.
     renderCapabilities(own.capabilities);
@@ -93,14 +93,14 @@ function signOut() {
   consultation = undefined;
   busy = false;
   own?.destroy();
-  $('register').disabled = false;
-  $('signout').disabled = true;
+  byId('register').disabled = false;
+  byId('signout').disabled = true;
   setDeviceState('signed out');
   render();
 }
 
 function setDeviceState(state) {
-  $('device-state').textContent = state;
+  byId('device-state').textContent = state;
   log(`Device ${state}`);
 }
 
@@ -153,7 +153,7 @@ async function run(action, control) {
 
 // The address to call, or nothing after asking for one.
 function target() {
-  const to = $('to').value.trim();
+  const to = byId('to').value.trim();
   if (!to) show('Enter a number, a client or an extension to call.');
   return to;
 }
@@ -253,7 +253,7 @@ const viewOf = (call) => ({ status: call.status(), onHold: call.isOnHold() });
 
 function render() {
   settleConsultation();
-  $('consult-state').textContent = consultationState();
+  byId('consult-state').textContent = consultationState();
 
   const calls = device?.calls ?? [];
   const views = new Map(calls.map((call) => [call, viewOf(call)]));
@@ -294,9 +294,9 @@ function render() {
 // An unsupported control stays on the page, disabled, with the reason beside
 // it. One that only has to wait has its reason in the tooltip.
 function apply(id, control) {
-  $(id).disabled = !control?.enabled;
-  $(id).title = control?.reason ?? 'Register first.';
-  const reason = $(`${id}-reason`);
+  byId(id).disabled = !control?.enabled;
+  byId(id).title = control?.reason ?? 'Register first.';
+  const reason = byId(`${id}-reason`);
   if (reason) reason.textContent = control && !control.supported ? `Not supported: ${control.reason}` : '';
 }
 
@@ -323,7 +323,7 @@ function row(text, buttons) {
 }
 
 function fill(id, rows) {
-  $(id).replaceChildren(...(rows.length > 0 ? rows : [element('li', 'none')]));
+  byId(id).replaceChildren(...(rows.length > 0 ? rows : [element('li', 'none')]));
 }
 
 function renderCapabilities(capabilities) {
@@ -332,20 +332,20 @@ function renderCapabilities(capabilities) {
   )));
 }
 
-$('register').addEventListener('click', () => void register());
-$('signout').addEventListener('click', () => {
+byId('register').addEventListener('click', () => void register());
+byId('signout').addEventListener('click', () => {
   signOut();
   show('Signed out');
 });
-$('call').addEventListener('click', placeCall);
-$('add-call').addEventListener('click', addCall);
-$('cancel-consult').addEventListener('click', cancelConsult);
+byId('call').addEventListener('click', placeCall);
+byId('add-call').addEventListener('click', addCall);
+byId('cancel-consult').addEventListener('click', cancelConsult);
 // The two below resolve `unsupported` today and change nothing. Their buttons
 // follow device.capabilities, so they stay disabled as long as that is so.
-$('complete-transfer').addEventListener('click', () => {
+byId('complete-transfer').addEventListener('click', () => {
   if (consultation) void run('Completing the transfer', (own) => own.completeConsultTransfer(consultation.call));
 });
-$('three-way').addEventListener('click', () => {
+byId('three-way').addEventListener('click', () => {
   void run('Three-way call', (own) => own.startThreeWay(...own.calls.filter((call) => call.status() === 'open')));
 });
 render();
