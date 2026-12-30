@@ -4,10 +4,97 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VoiceML RTC: busy lamps, voicemail waiting and presence</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input, select { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+      th, td { text-align: left; padding: 0.3rem 0.5rem; border-top: 1px solid #ddd; }
+      td { overflow-wrap: anywhere; }
+      td:has(> .lamp:not([hidden])), td:last-child { white-space: nowrap; }
+      .lamp { display: inline-block; width: 0.8rem; height: 0.8rem; margin-right: 0.4rem; border: 1px solid #666; border-radius: 50%; background: #fff; }
+      .lamp[data-state="idle"], .lamp[data-state="available"] { background: #2a9d3a; }
+      .lamp[data-state="ringing"], .lamp[data-state="away"], .lamp[data-state="waiting"] { background: #f0a000; }
+      .lamp[data-state="busy"], .lamp[data-state="dnd"] { background: #c62828; }
+      .lamp[data-state="offline"] { background: #888; }
+      #log { background: #f4f4f4; height: 14rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+      [hidden] { display: none !important; }
+    </style>
   </head>
   <body>
     <h1>Busy lamps, voicemail waiting and presence</h1>
-    <p id="status"></p>
+
+    <fieldset>
+      <legend>Device <strong id="device-state">not started</strong></legend>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <label>Most subscriptions <input id="max" type="number" min="1" value="50" /></label>
+      <button id="register">Register</button>
+      <button id="signout" disabled>Sign out</button>
+      <p id="stale" hidden>The device is not registered. What is shown below can be out of date.</p>
+    </fieldset>
+
+    <!-- Each panel is shown once there is a device to ask what it supports. -->
+    <div id="panels" hidden>
+      <fieldset>
+        <legend>Busy lamps</legend>
+        <p id="blf-unsupported" hidden></p>
+        <form id="blf-form">
+          <label>Extensions <input id="blf-targets" placeholder="1001, 1002" /></label>
+          <button>Watch</button>
+          <table>
+            <thead><tr><th>Extension</th><th>Lamp</th><th>Subscription</th><th></th></tr></thead>
+            <tbody id="blf-lines"></tbody>
+          </table>
+        </form>
+      </fieldset>
+
+      <fieldset>
+        <legend>Voicemail</legend>
+        <p id="voicemail-unsupported" hidden></p>
+        <div id="voicemail-controls">
+          <p><span id="voicemail-lamp" class="lamp"></span><span id="voicemail-state"></span></p>
+          <button id="voicemail-watch">Watch</button>
+          <button id="voicemail-unwatch">Stop</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Presence of others</legend>
+        <p id="presence-unsupported" hidden></p>
+        <form id="presence-form">
+          <label>Users <input id="presence-targets" placeholder="bob" /></label>
+          <button>Watch</button>
+          <table>
+            <thead><tr><th>User</th><th>Status</th><th>Note</th><th>Subscription</th><th></th></tr></thead>
+            <tbody id="presence-entries"></tbody>
+          </table>
+        </form>
+      </fieldset>
+
+      <fieldset>
+        <legend>My status: <strong id="published"></strong></legend>
+        <p id="publish-unsupported" hidden></p>
+        <form id="publish-form">
+          <label>Status
+            <select id="publish-status">
+              <option value="available">Available</option>
+              <option value="away">Away</option>
+              <option value="busy">Busy</option>
+              <option value="dnd">Do not disturb</option>
+              <option value="offline">Offline</option>
+            </select>
+          </label>
+          <label>Note <input id="publish-note" maxlength="256" placeholder="In a workshop" /></label>
+          <button>Publish</button>
+          <button id="unpublish" type="button">Remove</button>
+          <p>This does not change how calls are delivered to you.</p>
+        </form>
+      </fieldset>
+    </div>
+
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>
