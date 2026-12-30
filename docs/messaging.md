@@ -56,6 +56,8 @@ Receipts come from the recipient's application, by the `receipt` event as `{ id,
 
 For the texts you receive, the SDK sends `delivered` itself, once your handler has taken the text and if the sender asked. Say that a text was read with `device.messages.markRead(message)`; a message loaded from your store will do. A receipt that cannot be sent waits for the next registration, as long as the page lives.
 
+At most 100 receipts wait. A receipt of the identity that is signed in keeps the promise above: when the queue is full, the oldest receipt of a former identity makes room for it. Anything the queue cannot hold is dropped, said at debug level, and never held against a later registration.
+
 Receipts that arrive while no handler is set are refused with everything else and stay with the platform.
 
 ## Custom transports

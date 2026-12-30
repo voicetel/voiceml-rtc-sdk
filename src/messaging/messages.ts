@@ -359,9 +359,34 @@ export class Messages extends PublicEmitter<MessagesEvents> {
       }
     }
 
+    // Held for the next registration of this identity, bounded by the rule
+    // in enqueueWaiting().
+    this.enqueueWaiting(receipt);
+  }
+
+  /**
+   * Puts a receipt in the waiting queue, with the rule the documentation
+   * states: a hundred receipts wait, and when the queue is full, the oldest
+   * receipt of a former identity makes room for one of the identity signed
+   * in now. Says whether the receipt is held; a dropped one is said at debug.
+   */
+  private enqueueWaiting(receipt: WaitingReceipt): boolean {
     if (this.waiting.length < MAX_WAITING_RECEIPTS) {
       this.waiting.push(receipt);
+      return true;
     }
+
+    const current = this.user();
+    const stale = current === undefined ? -1 : this.waiting.findIndex((each) => each.user !== current);
+    if (receipt.user === current && stale >= 0) {
+      const evicted = this.waiting.splice(stale, 1)[0];
+      this.log.debug(`A receipt for ${evicted.user} made way for one for ${receipt.user}: the waiting queue is full.`);
+      this.waiting.push(receipt);
+      return true;
+    }
+
+    this.log.debug(`A receipt for ${receipt.user} is dropped: the waiting queue is full.`);
+    return false;
   }
 
   // One after the other, so that `delivered` stays ahead of `read`.

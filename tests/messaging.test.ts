@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device.js';
 import { ErrorCode, InvalidArgumentError, InvalidStateError, NotSupportedError } from '../src/errors.js';
 import { buildCpim, buildReceipt, parseCpim, parseReceipt } from '../src/messaging/cpim.js';
+import { Messages } from '../src/messaging/messages.js';
 import type { TextMessage, TextReceipt } from '../src/messaging/messages.js';
+import { Logger } from '../src/logger.js';
+import type { Transport } from '../src/transport.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf, parseSipMessage } from './helpers/fake-registrar.js';
 import type { ParsedSipMessage } from './helpers/fake-registrar.js';
@@ -442,6 +445,40 @@ describe('receipts', () => {
     await vi.waitFor(() => expect(receipts()).toEqual([{ to: BOB, messageId: 'm1', status: 'read' }]));
   });
 
+  it('a full queue gives the current identity room over a former one', async () => {
+    const { device, receipts } = makeRig();
+    // Alice, unregistered: one hundred receipts fill the waiting queue (each
+    // attempt to send one is refused locally, so the receipt waits).
+    for (let i = 0; i < 100; i += 1) {
+      device.messages.markRead({ id: `m${i}`, from: BOB, wantsReadReceipt: true });
+    }
+    // Bob registers: his registration leaves Alice's receipts alone.
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'bob'));
+    await device.register();
+    expect(receipts()).toEqual([]);
+
+    // Bob signs out, so his next receipt cannot go out and must wait.
+    await device.unregister();
+    device.messages.markRead({ id: 'mx', from: BOB, wantsReadReceipt: true });
+
+    // Alice's oldest receipt made room for it. Bob registers again and his
+    // receipt goes out.
+    await device.register();
+    await vi.waitFor(() => expect(receipts()).toEqual([{ to: BOB, messageId: 'mx', status: 'read' }]));
+
+    // Alice registers again: every receipt she still owns goes out, one short
+    // of the hundred that waited, and the queue never grew past its cap.
+    await device.unregister();
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'));
+    await device.register();
+    await vi.waitFor(() => {
+      const sent = receipts().map((receipt) => receipt.messageId);
+      expect(sent).toHaveLength(100);
+      expect(sent).toContain('mx');
+      expect(sent).not.toContain('m0');
+    }, { timeout: 10_000 });
+  }, 30_000);
+
   it('holds a read receipt requested in the handler until the text is taken', async () => {
     const { device, answersTo, text, receipts } = makeRig();
     let attempts = 0;
@@ -465,6 +502,56 @@ describe('receipts', () => {
       { to: BOB, messageId: 'm1', status: 'read' },
     ]));
     expect(receipts().filter((receipt) => receipt.status === 'read')).toHaveLength(1);
+  });
+});
+
+describe('the waiting receipt queue', () => {
+  // Only what Messages reads: its texting seam and the registered listeners.
+  function messagesWith(address: string | undefined) {
+    const logger = new Logger('messages', 'silent');
+    const texting = { address, ready: false, send: vi.fn(async (_to: string, _body: string, _contentType: string) => undefined), receiver: undefined };
+    const listeners: Array<() => void> = [];
+    const messages = new Messages(
+      { texting, on: (event: string, cb: () => void) => { if (event === 'registered') listeners.push(cb); } } as unknown as Transport,
+      logger,
+    );
+    return { messages, logger, texting, fireRegistered: (): void => listeners.forEach((cb) => cb()) };
+  }
+
+  it('a registered event with no address leaves the queue intact', async () => {
+    const { messages, texting, fireRegistered } = messagesWith('sip:alice@x');
+    messages.markRead({ id: 'm1', from: 'sip:bob@x', wantsReadReceipt: true });
+
+    // The address is unavailable when the registration lands: nothing is
+    // sent, and nothing is lost.
+    texting.address = undefined;
+    fireRegistered();
+    expect(texting.send).not.toHaveBeenCalled();
+
+    // A later registration of an identity that can be found sends it.
+    texting.address = 'sip:alice@x';
+    texting.ready = true;
+    fireRegistered();
+    await vi.waitFor(() => expect(texting.send).toHaveBeenCalledTimes(1));
+    expect(texting.send.mock.calls[0]?.[0]).toBe('sip:bob@x');
+  });
+
+  it('a drop and a former identity making room are said at debug', () => {
+    const { messages, logger, texting } = messagesWith('sip:alice@x');
+    const debug = vi.spyOn(logger, 'debug');
+    for (let i = 0; i < 100; i += 1) {
+      messages.markRead({ id: `m${i}`, from: 'sip:bob@x', wantsReadReceipt: true });
+    }
+
+    // One more for the identity that is signed in: the queue is full and
+    // nothing of a former identity is there to give way, so it is dropped.
+    messages.markRead({ id: 'mx', from: 'sip:bob@x', wantsReadReceipt: true });
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('is dropped'));
+
+    // A receipt of another identity makes the oldest of Alice's give way.
+    texting.address = 'sip:carol@x';
+    messages.markRead({ id: 'my', from: 'sip:bob@x', wantsReadReceipt: true });
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('made way'));
   });
 });
 
