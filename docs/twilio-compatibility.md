@@ -11,7 +11,7 @@ Twilio products may provide it separately. Likewise, a VoiceML method does
 not remove the need to configure the VoiceML application or remote peer.
 
 - Twilio reference: [`@twilio/voice-sdk` 2.19.2](https://www.npmjs.com/package/@twilio/voice-sdk/v/2.19.2)
-- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.10](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.10.0) and the `main` branch
+- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.10.1](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.10.1) and the `main` branch
 - Migration example: [twilio-migration](../examples/twilio-migration)
 
 ## Core compatibility
@@ -31,6 +31,7 @@ not remove the need to configure the VoiceML application or remote peer.
 | Local and remote media streams | Yes | Yes | VoiceML streams can contain camera video after an explicit upgrade |
 | Audio input selection and retained streams | Yes | Yes | The core `device.audio` model carries over |
 | Speaker/ringtone collections and output testing | Yes | Yes | Both have output collections and `test()`; VoiceML adds selected-output diagnostics |
+| Call sounds, custom URLs and toggles | Default incoming, outgoing, disconnect and DTMF sounds; custom `sounds` URLs; `incoming()`, `outgoing()` and `disconnect()` toggles; `disableAudioContextSounds` | Compatible sound names and URLs, the three toggles and `disableAudioContextSounds`; generated built-in tones plus `digits()` | VoiceML generates its tones instead of loading audio files; `digits()` is new and `disableAudioContextSounds` controls the default digit tones |
 | Local and remote `AudioProcessor` pipelines | Yes | Yes | Keep processor lifecycle and cleanup in mind during migration |
 | Call-quality samples, warnings and feedback | Yes | Yes | VoiceML publishes the same families of quality measures and warnings |
 | `Device.runPreflight()` | Yes | Yes | Compare report fields before replacing custom preflight UI |
@@ -69,7 +70,6 @@ unique across all Twilio products.
 | Direct client-to-client calls | `connect()` runs the token's TwiML application | `connect({ params: { To: 'client:<identity>' }, direct: true })` with `grants.voice.outgoing.direct: true`; no application, recording, callback or CallSid |
 | Sanitized incoming display name | Caller identity is carried on the call's parameters | `call.parameters.DisplayName` is the sanitized SIP `From` display name, separate from `From`, routing and identity |
 | Custom decline status | `reject()` sends one fixed response | `reject({ statusCode: 486 \| 603 \| 503 })`; a bare `reject()` sends `600 Busy Everywhere` |
-| SDK-generated call sounds | No equivalent built-in sound set | Generated ringtone, connected, ended and digit tones with `device.audio.incoming()`, `outgoing()`, `disconnect()`, `digits()` and custom `sounds` URLs |
 | Edge-hint diagnostics | No equivalent option or header | `reportEdgeHint` sends a bounded, sanitized `X-VoiceML-Edge-Hint` on REGISTER and outgoing INVITE for debugging only; it never affects routing |
 
 ## Twilio Voice SDK limitations this SDK addresses
