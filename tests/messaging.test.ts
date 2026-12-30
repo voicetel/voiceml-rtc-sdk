@@ -428,6 +428,20 @@ describe('receipts', () => {
     await vi.waitFor(() => expect(receipts()).toHaveLength(2));
   });
 
+  it('keeps a receipt for the previous identity until that identity registers', async () => {
+    const { device, receipts } = makeRig();
+    device.messages.markRead({ id: 'm1', from: BOB, wantsReadReceipt: true });
+
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'bob'));
+    await device.register();
+    expect(receipts()).toEqual([]);
+
+    await device.unregister();
+    device.updateToken(tokenExpiringAt(Math.floor(Date.now() / 1000) + 3600, 'alice'));
+    await device.register();
+    await vi.waitFor(() => expect(receipts()).toEqual([{ to: BOB, messageId: 'm1', status: 'read' }]));
+  });
+
   it('holds a read receipt requested in the handler until the text is taken', async () => {
     const { device, answersTo, text, receipts } = makeRig();
     let attempts = 0;

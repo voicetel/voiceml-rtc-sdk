@@ -368,7 +368,9 @@ export class Messages extends PublicEmitter<MessagesEvents> {
   private sendWaiting(): void {
     const user = this.user();
     const due = this.waiting.filter((receipt) => receipt.user === user);
-    this.waiting = [];
+    // A registration for another identity must not discard receipts waiting
+    // for the identity that will register later.
+    this.waiting = this.waiting.filter((receipt) => receipt.user !== user);
     void (async () => {
       for (const receipt of due) {
         await this.report(receipt);
