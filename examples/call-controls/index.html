@@ -4,10 +4,64 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VoiceML RTC: call controls</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input { padding: 0.3rem; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      h2 { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
+      ul { margin: 0; padding-left: 1.2rem; }
+      small { color: #555; }
+      #result { min-height: 1.4rem; font-weight: 600; }
+      #log { background: #f4f4f4; height: 12rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+    </style>
   </head>
   <body>
     <h1>Call controls</h1>
-    <p id="status"></p>
+
+    <fieldset>
+      <legend>Device <strong id="device-state">not started</strong></legend>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+      <button id="signout" disabled>Sign out</button>
+    </fieldset>
+
+    <p id="result" role="status"></p>
+
+    <fieldset>
+      <legend>Place a call</legend>
+      <label>To <input id="to" placeholder="+12025550123, client:bob or 1001" size="28" /></label>
+      <div>
+        <button id="call" disabled>Call</button>
+        <button id="add-call" disabled>Hold and call</button> <small id="add-call-reason"></small>
+      </div>
+      <small>Consult, on an open call below, calls this address too.</small>
+    </fieldset>
+
+    <fieldset>
+      <legend>Calls</legend>
+      <h2>Active (<code>activeCalls</code>)</h2>
+      <ul id="active"></ul>
+      <h2>On hold (<code>heldCalls</code>)</h2>
+      <ul id="held"></ul>
+      <h2>Waiting (<code>waitingCalls</code>)</h2>
+      <ul id="waiting"></ul>
+    </fieldset>
+
+    <fieldset>
+      <legend>Consultation <strong id="consult-state">none</strong></legend>
+      <div><button id="cancel-consult" disabled>End it and resume the first call</button> <small id="cancel-consult-reason"></small></div>
+      <div><button id="complete-transfer" disabled>Complete the transfer</button> <small id="complete-transfer-reason"></small></div>
+      <div><button id="three-way" disabled>Three-way call</button> <small id="three-way-reason"></small></div>
+    </fieldset>
+
+    <details>
+      <summary>What this device supports (<code>device.capabilities</code>)</summary>
+      <ul id="capabilities"><li>Register first.</li></ul>
+    </details>
+
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>
