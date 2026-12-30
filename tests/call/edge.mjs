@@ -42,6 +42,8 @@ const CONTACT = `<sip:edge@${EDGE_DOMAIN};transport=ws>`;
 const ALLOW = 'Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, MESSAGE, NOTIFY, REFER';
 const PARAM_TO = 'x-twilio-param-to';
 
+// codeql[js/weak-cryptographic-algorithm]: SIP Digest is defined over MD5 (RFC 3261 §22, RFC 2617) and the platform's edge challenges with MD5, so a stand-in for it has no other form to answer in. The "password" is the access token of one request; nothing is stored.
+// codeql[js/insufficient-password-hash]: not a password hash for storage: the MD5 of a SIP Digest response over one request's access token (RFC 3261 §22), which is never kept.
 const md5 = (input) => createHash('md5').update(input).digest('hex');
 const branch = () => `z9hG4bK${randomBytes(12).toString('hex')}`;
 const live = (socket) => socket !== undefined && socket !== null && socket.readyState === 1;
@@ -114,9 +116,9 @@ export function parseDigest(value) {
 export function verifyDigest(digest, method, password) {
   const { username, realm, nonce, uri, response, qop, nc, cnonce } = digest;
   if (!username || !realm || !nonce || !uri || !response) return false;
-  const ha1 = md5(`${username}:${realm}:${password}`);
-  const ha2 = md5(`${method}:${uri}`);
-  const expected = qop === 'auth' ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:auth:${ha2}`) : md5(`${ha1}:${nonce}:${ha2}`);
+  const ha1 = md5(`${username}:${realm}:${password}`); // codeql[js/weak-cryptographic-algorithm]: RFC 3261 §22 Digest over MD5; the password is the access token of one request, nothing stored.
+  const ha2 = md5(`${method}:${uri}`); // codeql[js/weak-cryptographic-algorithm]: RFC 3261 §22 Digest over MD5 (see the helper).
+  const expected = qop === 'auth' ? md5(`${ha1}:${nonce}:${nc}:${cnonce}:auth:${ha2}`) : md5(`${ha1}:${nonce}:${ha2}`); // codeql[js/weak-cryptographic-algorithm]: RFC 3261 §22 Digest over MD5 (see the helper).
   return expected === response;
 }
 
@@ -132,6 +134,7 @@ export function signToken(identity, { keySid = EDGE_KEY, secret, accountSid = ED
     jti: `${keySid}-${randomBytes(8).toString('hex')}`,
     grants: { identity, voice: { incoming: { allow: true }, outgoing: { application_sid: applicationSid } } },
   });
+  // codeql[js/insufficient-password-hash]: an HS256 JWT signature whose key is an API key secret, not a stored password, as the platform's key signs an access token.
   return `${head}.${claims}.${createHmac('sha256', secret).update(`${head}.${claims}`).digest('base64url')}`;
 }
 
@@ -140,6 +143,7 @@ export function verifyToken(value, { keySid = EDGE_KEY, secret, accountSid = EDG
   try {
     const [head, body, signature] = String(value).split('.');
     if (!head || !body || !signature) return undefined;
+    // codeql[js/insufficient-password-hash]: verifying an HS256 JWT signature keyed by an API key secret, not comparing stored passwords.
     const expected = createHmac('sha256', secret).update(`${head}.${body}`).digest();
     const given = Buffer.from(signature, 'base64url');
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return undefined;
