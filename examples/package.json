@@ -6,13 +6,19 @@
   "workspaces": [
     "token-server",
     "browser-quickstart",
+    "text-messages",
+    "presence",
+    "call-controls",
+    "preflight-and-audio",
+    "call-video-and-messages",
+    "meeting",
     "cloudflare-turn",
     "react",
     "electron",
     "capacitor"
   ],
   "scripts": {
-    "check": "npm run test --workspace token-server && node --test browser-quickstart/*.test.mjs && npm run build --workspaces --if-present"
+    "check": "node --test */*.test.mjs && npm run build --workspaces --if-present"
   },
   "overrides": {
     "plist": "^5.0.1"

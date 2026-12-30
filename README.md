@@ -242,6 +242,12 @@ Runnable examples and focused guides are in [`examples/`](https://github.com/voi
 | [Text messages and receipts](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/messaging.md) | Receive and send SMS or extension texts with `device.messages`, including delivered and read receipts |
 | [Busy lamps, voicemail waiting and presence](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/presence.md) | Follow extensions, a mailbox and other users' status, and publish your own |
 | [Meetings](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/meetings.md) | Preview and adopt capture, join a room with `Meeting.connect()`, publish and receive media, handle events and record locally |
+| [`text-messages`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/text-messages) | Receive texts, send one to a number or an extension, and follow delivery and read receipts with `device.messages` |
+| [`presence`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/presence) | Lamps for watched extensions, a voicemail indicator and a status picker with `device.blf`, `device.voicemail` and `device.presence` |
+| [`call-controls`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/call-controls) | Hold and resume, a second call, call waiting, swap and consult |
+| [`preflight-and-audio`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/preflight-and-audio) | A preflight test, device selection, microphone and speaker tests, audio diagnostics and feedback after a call |
+| [`call-video-and-messages`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/call-video-and-messages) | Local and remote camera video on a call, and JSON application messages within it |
+| [`meeting`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/meeting) | A multi-party meeting: preview before joining, remote video, sharing, chat and a local recording |
 | [`twilio-migration`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/twilio-migration) | The same call flow on `@twilio/voice-sdk` and on this SDK, side by side |
 | [`cloudflare-turn`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cloudflare-turn) | TURN relay through Cloudflare Realtime for networks that block UDP (VoiceML hosts no TURN) |
 | [`cdn-script-tag`](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples/cdn-script-tag) | The same from a `<script>` tag, with no build step |
