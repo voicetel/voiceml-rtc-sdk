@@ -43,6 +43,11 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A meeting snapshot that lowers the budget mode stops the local camera and screen share.**
+  A `mode` event did, but a `snapshot` event with `audio_only` or `blocked` only
+  changed what `policy` and `participants` report and left the publications
+  running. The VoiceML service sends neither today.
+
 - **The XML reader refuses characters outside XML 1.0's Char range, literal or referenced.**
   Numeric references and literal characters in text, attributes, CDATA,
   comments, processing instructions and names that are surrogates, U+FFFE/U+FFFF

@@ -683,6 +683,61 @@ describe('events and the room model', () => {
     await expect(session.setHand('yes' as unknown as boolean)).rejects.toBeInstanceOf(InvalidArgumentError);
   });
 
+  it('stops the local camera and refuses a new one when a snapshot lowers the budget mode', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const camera = new FakeMediaTrack('video', 'camera');
+    media.queueVideo(new FakeMediaStream([camera]));
+    const server = await startServer();
+    const session = await openSession(server);
+    await expect(session.startVideo()).resolves.toEqual({ status: 'ok' });
+
+    // A snapshot that keeps the mode leaves the publication alone.
+    server.sendEvent('snapshot', { ...server.snapshot, budgetMode: 'normal', locked: true });
+    await waitFor(() => session.participants.locked);
+    expect(camera.readyState).toBe('live');
+    expect(server.requestsFor('unpublish')).toHaveLength(0);
+
+    server.sendEvent('snapshot', { ...server.snapshot, budgetMode: 'audio_only' });
+    await waitFor(() => server.requestsFor('unpublish').length === 1);
+    expect(session.participants.budgetMode).toBe('audio_only');
+    expect(session.policy.budgetMode).toBe('audio_only');
+    await waitFor(() => camera.readyState === 'ended');
+    expect((await session.startVideo()).status).not.toBe('ok');
+
+    // Back at normal, the camera can start again.
+    server.sendEvent('snapshot', { ...server.snapshot, budgetMode: 'normal' });
+    await waitFor(() => session.policy.budgetMode === 'normal');
+    media.queueVideo(new FakeMediaStream([new FakeMediaTrack('video', 'camera-2')]));
+    await expect(session.startVideo()).resolves.toEqual({ status: 'ok' });
+  });
+
+  it('stops receiving video when a snapshot lowers the budget mode', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const server = await startServer();
+    server.snapshot = {
+      ...server.snapshot,
+      participants: [
+        ...server.snapshot.participants,
+        { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [
+        { id: 't1', participantId: 'p2', source: 'mic' },
+        { id: 't2', participantId: 'p2', source: 'camera' },
+      ],
+    };
+    const session = await openSession(server, { playAudio: false });
+    await waitFor(() => server.requestsFor('answer').length === 1);
+
+    server.sendEvent('snapshot', { ...server.snapshot, budgetMode: 'audio_only' });
+    await waitFor(() => server.requestsFor('unsubscribe').length === 1);
+    expect(server.lastRequest('unsubscribe')?.body).toEqual({ mids: ['mid-2'] });
+    expect(session.participants.budgetMode).toBe('audio_only');
+  });
+
   it('sends chat and reactions, validates input and maps service errors', async () => {
     const server = await startServer();
     const session = await openSession(server);
