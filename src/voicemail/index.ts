@@ -94,7 +94,10 @@ export class Voicemail extends PublicEmitter<VoicemailEvents> {
     this.subscription = state;
     if (state === 'terminated' || state === 'refused') {
       // A device that takes another address has it only just after this is said.
-      queueMicrotask(() => this.follow());
+      queueMicrotask(() => {
+        this.follow();
+        this.tellRefusal();
+      });
     }
     if (this.current) {
       this.show(this.current);
@@ -115,6 +118,14 @@ export class Voicemail extends PublicEmitter<VoicemailEvents> {
       detached(() => this.emit('change', state));
     }
     void this.watch();
+  }
+
+  /** Refused before anything was known: there is no state to show it on, so it is told alone. */
+  private tellRefusal(): void {
+    if (this.watched !== undefined && this.current === null && this.subscription === 'refused') {
+      const state: VoicemailState = Object.freeze({ waiting: false, subscription: 'refused', updatedAt: Date.now() });
+      detached(() => this.emit('change', state));
+    }
   }
 
   private show(summary: MessageSummary): void {

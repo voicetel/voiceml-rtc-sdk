@@ -94,11 +94,23 @@ describe('voicemail waiting', () => {
     await voicemail.watch();
     transport.state('alice', 'terminated', { reason: 'refused', status: 404 });
     await tick(600_000);
+    // Nothing is known of the messages, and the application hears why, once.
     expect(voicemail.state).toBeNull();
-    expect(seen()).toEqual([]);
+    expect(seen()).toMatchObject([{ waiting: false, subscription: 'refused' }]);
     expect(transport.made).toHaveLength(1);
     await voicemail.watch();
     expect(transport.made).toHaveLength(2);
+    transport.notify('alice', waiting('1/0'));
+    expect(seen()).toMatchObject([{ waiting: true, newMessages: 1 }]);
+  });
+
+  it('says nothing of a refusal once the application has stopped watching', async () => {
+    const { transport, voicemail, seen } = rig();
+    await voicemail.watch();
+    transport.state('alice', 'terminated', { reason: 'refused', status: 403 });
+    void voicemail.unwatch();
+    await tick(10);
+    expect(seen()).toEqual([]);
   });
 
   it('stops with unwatch and with the device', async () => {
