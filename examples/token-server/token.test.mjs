@@ -44,6 +44,13 @@ test('without an application there is no outgoing grant', () => {
   assert.deepEqual(part(token, 1).grants.voice, { incoming: { allow: true } });
 });
 
+test('direct calls are granted only when asked for', () => {
+  const outgoing = (options) => part(createAccessToken({ ...credentials, identity: 'bob', outgoingApplicationSid: app, ...options }), 1).grants.voice.outgoing;
+  assert.deepEqual(outgoing({ allowDirectCalls: true }), { application_sid: app, direct: true });
+  assert.deepEqual(outgoing({ allowDirectCalls: false }), { application_sid: app });
+  assert.throws(() => outgoing({ allowDirectCalls: true, outgoingApplicationSid: undefined }), /outgoingApplicationSid/);
+});
+
 test('the SDK reads the identity and expiry', () => {
   const now = Math.floor(Date.now() / 1000);
   const claims = decodeToken(createAccessToken({ ...credentials, identity: 'carol', now }));

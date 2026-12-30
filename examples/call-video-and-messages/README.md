@@ -20,15 +20,11 @@ The page offers both, because each carries something the other does not:
 | **Through the TwiML application** | Only if what answers the call negotiates video | Yes |
 | **Direct to a client** (`direct: true`) | Yes, when the other client accepts it | No: the call has no `CallSid`, and `sendMessage()` throws |
 
-A direct call rings `client:bob` without running the application. The access token must grant it with `grants.voice.outgoing.direct: true`; the platform refuses the call otherwise. The [token server](../token-server) does not add that grant. To try a direct call, add it in your copy of `token.mjs`, where the outgoing grant is made:
-
-```js
-voice.outgoing = { application_sid: outgoingApplicationSid, direct: true };
-```
+A direct call rings `client:bob` without running the application. The access token must grant it with `grants.voice.outgoing.direct: true`; the platform refuses the call otherwise. The [token server](../token-server) adds that grant when `VOICEML_ALLOW_DIRECT_CALLS=true` is set in its `.env`.
 
 ## Run it
 
-1. Start the [token server](../token-server) on port 3000, with `VOICEML_TWIML_APP_SID` set: placing a call needs it.
+1. Start the [token server](../token-server) on port 3000, with `VOICEML_TWIML_APP_SID` set, which placing a call needs, and `VOICEML_ALLOW_DIRECT_CALLS=true` for the direct call.
 2. Build the SDK once at the repository root (`npm ci && npm run build`), then install and start this page:
 
    ```bash

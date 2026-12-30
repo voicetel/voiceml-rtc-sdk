@@ -28,12 +28,24 @@ function required(name) {
   return value;
 }
 
+// A setting that widens what a token may do is on only when it says so exactly.
+function enabled(name) {
+  const value = process.env[name] || 'false';
+  if (value !== 'true' && value !== 'false') {
+    console.error(`${name} must be true or false.`);
+    process.exit(1);
+  }
+  return value === 'true';
+}
+
 const config = {
   accountSid: required('VOICEML_ACCOUNT_SID'),
   apiKeySid: required('VOICEML_SIGNING_KEY_SID'),
   apiKeySecret: required('VOICEML_SIGNING_KEY_SECRET'),
   // Optional: without it, devices can receive calls but not place them.
   outgoingApplicationSid: process.env.VOICEML_TWIML_APP_SID || undefined,
+  // Optional: also lets devices call a client directly, without the application.
+  allowDirectCalls: enabled('VOICEML_ALLOW_DIRECT_CALLS'),
   ttlSeconds: Number(process.env.TOKEN_TTL_SECONDS || 3600),
 };
 // Optional: Cloudflare Realtime TURN. Both stay on this server.
