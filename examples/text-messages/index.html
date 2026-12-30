@@ -4,10 +4,49 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VoiceML RTC: text messages</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input, textarea { padding: 0.3rem; font: inherit; }
+      textarea { display: block; box-sizing: border-box; width: 100%; margin: 0.5rem 0; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      h2 { font-size: 1rem; margin: 0.8rem 0 0; }
+      li { margin: 0.5rem 0; overflow-wrap: anywhere; }
+      .text { white-space: pre-wrap; }
+      .note { color: #555; font-size: 0.85rem; }
+      #log { background: #f4f4f4; height: 14rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+    </style>
   </head>
   <body>
     <h1>Text messages</h1>
-    <p id="status"></p>
+
+    <fieldset>
+      <legend>Device <strong id="device-state">not started</strong></legend>
+      <label>Identity <input id="identity" value="alice" /></label>
+      <button id="register">Register</button>
+      <button id="signout" disabled>Sign out</button>
+      <p>
+        <label><input type="checkbox" id="take" checked /> Take texts on this page</label><br />
+        <span class="note">While this is off no handler is set, and the platform keeps the texts.</span>
+      </p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Send a text</legend>
+      <label>To <input id="to" placeholder="+12025550123 or 1001" size="36" /></label>
+      <textarea id="text" rows="3" aria-label="Text"></textarea>
+      <button id="send" disabled>Send</button>
+      <ul id="sent"></ul>
+    </fieldset>
+
+    <fieldset>
+      <legend>Received</legend>
+      <div id="received"></div>
+      <button id="clear" disabled>Forget saved texts</button>
+    </fieldset>
+
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>

@@ -251,13 +251,10 @@ function roundTrip(
     return remote.roundTripTime * SECOND;
   }
 
-  const selected = entries.find((entry) => entry.type === 'transport')?.selectedCandidatePairId;
-  const pair =
-    (selected === undefined ? undefined : report.get(selected)) ??
-    entries.find(
-      (entry) => entry.type === 'candidate-pair' && (entry.selected || (entry.nominated && entry.state === 'succeeded')),
-    );
-
+  // The same pair the samples' addresses and the preflight's selected pair
+  // name: the newest transport entry's choice, else the succeeded nominated
+  // pair.
+  const pair = selectedPairOf(report, entries);
   return pair?.currentRoundTripTime === undefined ? undefined : pair.currentRoundTripTime * SECOND;
 }
 
