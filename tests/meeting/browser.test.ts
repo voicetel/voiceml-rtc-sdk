@@ -10,6 +10,7 @@ import { chromium, firefox, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
 import { BrowserFakeMeetingServer } from './browser/fake-server.js';
+import type { MeetingSession } from '../../src/meeting/session.js';
 import {
   openPairPage,
   type PairPageState,
@@ -178,6 +179,18 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
   });
   await run.server.waitForHello();
 
+  // Nobody is heard yet: the recording has its picture all the same.
+  expect(await run.page.evaluate(async () => {
+    const { session } = (window as unknown as { __meeting: { session: MeetingSession } }).__meeting;
+    const recorder = session.createRecorder();
+    let size = 0;
+    recorder.on('data', (part) => { size += part.size; });
+    await recorder.start();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await recorder.stop();
+    return size;
+  })).toBeGreaterThan(0);
+
   expect(await run.page.evaluate(() => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
     return meeting.setMic(true);
@@ -216,6 +229,13 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
     return meeting.stopVideo();
   })).toEqual({ status: 'ok' });
   await waitFor(() => run.server.requestsFor('unpublish').length === 1);
+
+  // The camera starts again beside the media section the first one left.
+  expect(await run.page.evaluate(async () => {
+    const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
+    return [await meeting.startVideo(), await meeting.stopVideo()];
+  })).toEqual([{ status: 'ok' }, { status: 'ok' }]);
+  await waitFor(() => run.server.requestsFor('unpublish').length === 2);
 
   expect(await run.page.evaluate(() => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;

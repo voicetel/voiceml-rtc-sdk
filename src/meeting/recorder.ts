@@ -205,6 +205,12 @@ class BrowserMeetingRecorder extends PublicEmitter<MeetingRecorderEvents> implem
     if (Ctor === undefined) throw new InvalidStateError('Web Audio is not available for meeting recording.');
     this.audioContext = new Ctor();
     this.destination = this.audioContext.createMediaStreamDestination();
+    // A destination nothing is connected to gives no audio, and MediaRecorder
+    // then writes no picture either: silence stands in until somebody is heard.
+    const silence = this.audioContext.createConstantSource();
+    silence.offset.value = 0;
+    silence.connect(this.destination);
+    silence.start();
   }
 
   private createCanvas(): void {

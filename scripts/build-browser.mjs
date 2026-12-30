@@ -104,8 +104,13 @@ export const BUNDLES = Object.freeze({
  * Re-watching a full set of watches before the old retry no longer counts the
  * replaced watches against the cap; that brings the bundle to 667,075 bytes
  * minified, so the minified limit rises for it.
+ *
+ * Reporting a preview that could not be published, silence for a recording
+ * nobody speaks in, a refused voicemail watch and a camera that ended by itself
+ * bring the bundle to 668,491 bytes minified and 169,102 gzipped; both limits
+ * rise for them.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 668_000, gzipped: 169_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 669_000, gzipped: 170_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

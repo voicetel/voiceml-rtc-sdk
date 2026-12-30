@@ -87,7 +87,8 @@ function answerSdp(offer: string): string {
     'o=- 1 1 IN IP4 127.0.0.1',
     's=-',
     't=0 0',
-    `a=group:BUNDLE ${mids.join(' ')}`,
+    // The offer's own group: media it rejects is not in it, and the order counts.
+    sessionAttributes.find((line) => line.startsWith('a=group:BUNDLE')) ?? `a=group:BUNDLE ${mids.join(' ')}`,
     ...(sessionAttributes.includes('a=extmap-allow-mixed') ? ['a=extmap-allow-mixed'] : []),
     'a=msid-semantic: WMS *',
   ];

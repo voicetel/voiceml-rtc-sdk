@@ -62,6 +62,17 @@ class FakeRecorderAudioContext {
     return this.destination as unknown as MediaStreamAudioDestinationNode;
   }
 
+  readonly silence = { offset: { value: 1 }, connectedTo: undefined as unknown, started: 0 };
+
+  createConstantSource(): ConstantSourceNode {
+    const { silence } = this;
+    return {
+      offset: silence.offset,
+      connect: (destination: unknown) => { silence.connectedTo = destination; },
+      start: () => { silence.started += 1; },
+    } as unknown as ConstantSourceNode;
+  }
+
   createMediaStreamSource(stream: MediaStream): MediaStreamAudioSourceNode {
     const node = new RecorderSourceNode();
     this.sources.push({ stream, node });
@@ -399,6 +410,15 @@ describe('meeting recorder support and lifecycle', () => {
     // Starting while already recording is a no-op.
     await h.recorder.start();
     expect(FakeMediaRecorder.instances).toHaveLength(1);
+  });
+
+  it('feeds silence to the recording, so that it has data while nobody is heard', async () => {
+    const h = makeHarness();
+    h.setLocalTrack(undefined);
+    await h.recorder.start();
+    const audioContext = FakeRecorderAudioContext.instances[0]!;
+    expect(audioContext.sources).toHaveLength(0);
+    expect(audioContext.silence).toEqual({ offset: { value: 0 }, connectedTo: audioContext.destination, started: 1 });
   });
 
   it('follows audio and video source changes without restarting the recording', async () => {
