@@ -13,6 +13,8 @@ Calls start **audio-only**. On the built-in SIP transport, an application can ex
 
 The remote SIP/WebRTC peer must also accept and negotiate video. A `supported` capability describes this SDK endpoint; it is not a guarantee that every deployed media service or destination accepts video. Test the intended deployment before enabling the control for users.
 
+A runnable page showing camera selection, local and remote video, and in-call messages is [call-video-and-messages](../examples/call-video-and-messages).
+
 ## Capability report
 
 Read the report before showing or enabling a meeting control. It is read fresh on every call, so it follows the runtime's browser APIs and the device's transport.

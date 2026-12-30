@@ -41,6 +41,15 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   published status does not change how calls are delivered.
   All three are described in [docs/presence.md](https://github.com/voicetel/voiceml-rtc-sdk/blob/main/docs/presence.md).
 
+- **Runnable examples for every feature.** Six new pages under
+  [examples](https://github.com/voicetel/voiceml-rtc-sdk/tree/main/examples)
+  show `device.messages` (`text-messages`), `device.blf`,
+  `device.voicemail` and `device.presence` (`presence`), hold, waiting calls,
+  swap and consult (`call-controls`), preflight, audio devices, diagnostics
+  and feedback (`preflight-and-audio`), camera video and in-call messages
+  (`call-video-and-messages`), and the standalone meeting client (`meeting`).
+  The documentation pages link to the matching runnable page.
+
 ### Fixed
 
 - **A meeting snapshot that lowers the budget mode stops the local camera and screen share.**

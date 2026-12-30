@@ -10,6 +10,10 @@ Every control is capability-detected. A browser that cannot do something
 reports `'unsupported'`; the SDK does not emulate a missing feature or claim
 success on the wrong device.
 
+A runnable page covering preflight, device selection, microphone and speaker
+tests, diagnostics and feedback is
+[preflight-and-audio](../examples/preflight-and-audio).
+
 ## Device selection
 
 Existing members keep working: `availableInputDevices` and

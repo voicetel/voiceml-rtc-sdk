@@ -1,8 +1,8 @@
 # Twilio Voice SDK compatibility matrix
 
 A practical comparison of **`@twilio/voice-sdk` 2.19.2** and **VoiceML RTC SDK
-0.8**, reviewed on 2026-12-21 and amended since, from their published packages, public
-TypeScript declarations and documentation.
+`main` (0.10 line)**, reviewed on 2026-12-21 and amended on 2026-12-30, from
+their published packages, public TypeScript declarations and documentation.
 
 This compares the browser Voice SDKs, not the whole Twilio and VoiceML
 platforms. “Not in the Voice SDK” does not mean the Twilio platform cannot do
@@ -11,12 +11,12 @@ Twilio products may provide it separately. Likewise, a VoiceML method does
 not remove the need to configure the VoiceML application or remote peer.
 
 - Twilio reference: [`@twilio/voice-sdk` 2.19.2](https://www.npmjs.com/package/@twilio/voice-sdk/v/2.19.2)
-- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.8](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc)
+- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.10](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.10.0) and the `main` branch
 - Migration example: [twilio-migration](../examples/twilio-migration)
 
 ## Core compatibility
 
-| Capability | Twilio Voice SDK 2.19.2 | VoiceML RTC SDK 0.8 | Migration note |
+| Capability | Twilio Voice SDK 2.19.2 | VoiceML RTC SDK 0.10 (`main`) | Migration note |
 | --- | --- | --- | --- |
 | Access-token identity and voice grants | Yes | Twilio-compatible shape | Change the token issuer; VoiceML outgoing grants still select a TwiML application |
 | `Device` registration and incoming calls | Yes | Yes | `register()`, `unregister()`, `incoming`, `accept()`, `reject()` and `ignore()` carry over |
@@ -47,7 +47,7 @@ not remove the need to configure the VoiceML application or remote peer.
 These are additions to the compatible core, not claims that every row is
 unique across all Twilio products.
 
-| Capability | Twilio browser Voice SDK 2.19.2 | VoiceML RTC SDK 0.8 |
+| Capability | Twilio browser Voice SDK 2.19.2 | VoiceML RTC SDK 0.10 (`main`) |
 | --- | --- | --- |
 | Camera video on a voice call | No video API in the Voice SDK | `device.meeting.startVideo()` / `stopVideo()`, with SIP renegotiation and remote video in `getRemoteStream()` |
 | Camera enumeration and selection | No camera-selection API in the Voice SDK | `availableCameras`, `selectCamera()` and capability reporting |
@@ -65,6 +65,12 @@ unique across all Twilio products.
 | Custom SIP WSS server/domain and digest credential resolver | Twilio service and edge model | `SipTransportOptions.server`, `domain` and `credentials` |
 | Application-supplied transport implementation | No public pluggable transport seam comparable to VoiceML | Exported `Transport`, `TransportCall`, capability and texting contracts |
 | Native push wake from the browser SDK | Not part of the published JS Voice SDK API | FCM/APNs/client-notification adapters and wake recovery for native shells |
+| Standalone multi-party meetings | No meeting-room client in the Voice SDK | `Meeting.connect()`, `MeetingSession`, pre-join `MeetingPreview` capture, room media, chat, reactions, hands, lobby/notice events and an in-browser `MeetingRecorder` |
+| Direct client-to-client calls | `connect()` runs the token's TwiML application | `connect({ params: { To: 'client:<identity>' }, direct: true })` with `grants.voice.outgoing.direct: true`; no application, recording, callback or CallSid |
+| Sanitized incoming display name | Caller identity is carried on the call's parameters | `call.parameters.DisplayName` is the sanitized SIP `From` display name, separate from `From`, routing and identity |
+| Custom decline status | `reject()` sends one fixed response | `reject({ statusCode: 486 \| 603 \| 503 })`; a bare `reject()` sends `600 Busy Everywhere` |
+| SDK-generated call sounds | No equivalent built-in sound set | Generated ringtone, connected, ended and digit tones with `device.audio.incoming()`, `outgoing()`, `disconnect()`, `digits()` and custom `sounds` URLs |
+| Edge-hint diagnostics | No equivalent option or header | `reportEdgeHint` sends a bounded, sanitized `X-VoiceML-Edge-Hint` on REGISTER and outgoing INVITE for debugging only; it never affects routing |
 
 ## Twilio Voice SDK limitations this SDK addresses
 

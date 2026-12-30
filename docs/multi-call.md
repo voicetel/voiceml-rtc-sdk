@@ -6,6 +6,8 @@ The platform signalling this SDK uses is SIP over WSS. It carries several concur
 
 The SDK controls browser calls and media only. Parking, pickup, presence, permissions, conference orchestration and other PBX behaviour stay in the application.
 
+A runnable page demonstrating these controls is [call-controls](../examples/call-controls).
+
 ## Capabilities
 
 `device.capabilities` is a frozen map from control name to `{ supported, reason? }`. A control that is not supported names the reason in `reason`. Camera video is a transport capability rather than a device control: `TransportCapabilities.video` enables `device.meeting.startVideo()`; see [meeting-media.md](meeting-media.md).

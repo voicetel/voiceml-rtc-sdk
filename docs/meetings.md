@@ -21,6 +21,9 @@ All capture, device listing and media connections belong to this SDK. A
 meeting application does not call `navigator.mediaDevices` or create peer
 connections itself.
 
+A runnable meeting page with preview, remote video, sharing, chat and local
+recording is [meeting](../examples/meeting).
+
 ## Quick start
 
 The dashboard's join page issues the participant token after it has checked
@@ -251,7 +254,7 @@ budget mode is not `normal`. A browser that does not provide
   current mute state is kept, the old track is stopped, and the speaking
   detector follows the new track.
 - `selectCamera(deviceId)` is described under Camera.
-- `setOutputDevice(deviceId)` delegates to the session's `MeetingPlayback`: it
+- `setOutputDevice(deviceId)` delegates to the session's meeting playback implementation: it
   applies `setSinkId` to current and later hidden audio elements, returns
   `failed` for an empty or rejected device, and reports `unsupported` where the
   browser has no output selection. With `playAudio: false` it reports
@@ -489,7 +492,7 @@ optional `fetch`/`webSocket` overrides for tests or non-browser hosts.
 | `startVideo()` / `stopVideo()` | method | Publish or remove the camera; returns `MeetingActionResult` |
 | `startScreenShare()` / `stopScreenShare()` | method | Publish or remove the screen (and optional screen audio) |
 | `selectCamera(deviceId)` / `selectMicrophone(deviceId)` | method | Choose or replace a capture device |
-| `setOutputDevice(deviceId)` | method | Delegates to `MeetingPlayback.setSinkId`; reports `ok`, `unsupported` or `failed` |
+| `setOutputDevice(deviceId)` | method | Delegates to the playback implementation's `setSinkId()`; reports `ok`, `unsupported` or `failed` |
 | `setLayer(trackId, layer)` | method | Request `high` or `low` for a subscribed video track |
 | `setHand(raised)` | method | Raise or lower the local hand |
 | `sendChat(text, id?)` | method | Send a meeting chat message |
