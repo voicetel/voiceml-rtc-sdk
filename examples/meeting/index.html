@@ -3,11 +3,100 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VoiceML RTC: meeting room</title>
+    <title>VoiceML RTC meeting room</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      label { display: inline-block; margin: 0.2rem 0.6rem 0.2rem 0; }
+      input, select { padding: 0.3rem; max-width: 100%; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      figure { margin: 0 0.5rem 0.5rem 0; }
+      video { background: #222; width: 16rem; aspect-ratio: 16 / 9; }
+      #tiles { display: flex; flex-wrap: wrap; }
+      #chat, #log { background: #f4f4f4; height: 9rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+      [hidden] { display: none !important; }
+    </style>
   </head>
   <body>
-    <h1>Meeting room</h1>
-    <p id="status"></p>
+    <h1>VoiceML RTC meeting room</h1>
+    <p role="status"><strong id="state"></strong></p>
+
+    <fieldset id="before">
+      <legend>Before joining</legend>
+      <button id="preview-mic">Start microphone</button>
+      <button id="preview-mic-stop">Stop microphone</button>
+      <label>Level <meter id="level" min="0" max="1" value="0"></meter></label>
+      <span id="preview-mic-result" role="status">Microphone: not started</span>
+      <br />
+      <button id="preview-camera">Start camera</button>
+      <button id="preview-camera-stop">Stop camera</button>
+      <span id="preview-camera-result" role="status">Camera: not started</span>
+
+      <form id="join-form" autocomplete="off">
+        <label>Meeting service URL <input id="url" type="url" size="32" required /></label>
+        <label>Participant token <input id="token" type="password" autocomplete="off" required /></label>
+        <button id="join">Join</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Devices</legend>
+      <label>Microphone <select id="microphones"></select></label>
+      <label>Camera <select id="cameras"></select></label>
+      <label>Speaker <select id="speakers" disabled></select></label>
+      <figure>
+        <video id="self" muted autoplay playsinline hidden></video>
+        <figcaption id="self-caption"></figcaption>
+      </figure>
+    </fieldset>
+
+    <section id="room" hidden>
+      <button id="leave">Leave</button>
+      <fieldset id="controls">
+        <legend>In the meeting</legend>
+        <button id="mic-on">Microphone on</button>
+        <button id="mic-off">Mute</button>
+        <button id="camera-on">Start camera</button>
+        <button id="camera-off">Stop camera</button>
+        <button id="screen-on">Share screen</button>
+        <button id="screen-off">Stop sharing</button>
+        <button id="hand">Raise hand</button>
+        <p id="result" role="status"></p>
+        <ul id="unsupported"></ul>
+      </fieldset>
+
+      <h2>Video</h2>
+      <div id="tiles"></div>
+
+      <h2>People</h2>
+      <ul id="people"></ul>
+      <p id="room-facts"></p>
+
+      <h2>Lobby</h2>
+      <p id="lobby-empty">Nobody announced. Only hosts receive this list.</p>
+      <ul id="lobby"></ul>
+
+      <h2>Notice</h2>
+      <p id="notice" role="status">None</p>
+
+      <h2>Chat</h2>
+      <div id="chat"></div>
+      <form id="chat-form" autocomplete="off">
+        <label>Message <input id="chat-text" maxlength="2000" required /></label>
+        <button id="chat-send">Send</button>
+      </form>
+    </section>
+
+    <fieldset>
+      <legend>Recording to a local file</legend>
+      <button id="record" disabled>Start recording</button>
+      <button id="record-stop" disabled>Stop recording</button>
+      <span id="record-state" role="status">Join a meeting first</span>
+    </fieldset>
+
+    <h2>Log</h2>
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>
