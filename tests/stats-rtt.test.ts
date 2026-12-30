@@ -64,6 +64,19 @@ describe('remote-inbound RTP round-trip selection', () => {
     expect(stats.rtt).toBe(30);
   });
 
+  it('reads the fallback pair from the newest transport entry when two are reported', async () => {
+    const stats = await read([
+      { id: 'O-current', type: 'outbound-rtp', kind: 'audio', ssrc: 202, timestamp: 20 },
+      { id: 'R-current', type: 'remote-inbound-rtp', kind: 'audio', ssrc: 202, timestamp: 20 },
+      { id: 'T-old', type: 'transport', timestamp: 10, selectedCandidatePairId: 'P-old' },
+      { id: 'T-new', type: 'transport', timestamp: 30, selectedCandidatePairId: 'P-new' },
+      { id: 'P-old', type: 'candidate-pair', timestamp: 10, nominated: true, state: 'succeeded', currentRoundTripTime: 0.8 },
+      { id: 'P-new', type: 'candidate-pair', timestamp: 30, currentRoundTripTime: 0.03 },
+    ]);
+
+    expect(stats.rtt).toBe(30);
+  });
+
   it('samples the current RTT and carries it forward while the current entry omits RTT', async () => {
     vi.useFakeTimers();
     const reports = [
