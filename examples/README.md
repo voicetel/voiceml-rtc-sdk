@@ -6,9 +6,15 @@ Runnable examples and focused guides for `@voicetel.com/voiceml-rtc`. Each runna
 | --- | --- |
 | [`token-server`](token-server) | A dependency-free Node server that mints short-lived VoiceML access tokens. **Start here:** every other example gets its token from it |
 | [`browser-quickstart`](browser-quickstart) | Plain HTML and an ES module: register, place a call, take an incoming call, mute, DTMF, hang up |
+| [`text-messages`](text-messages) | Receive texts, send one to a number or an extension, and follow delivery and read receipts with `device.messages` |
+| [`presence`](presence) | Lamps for watched extensions, a voicemail indicator and a status picker with `device.blf`, `device.voicemail` and `device.presence` |
+| [`call-controls`](call-controls) | Hold and resume, a second call, call waiting, swap and consult |
+| [`preflight-and-audio`](preflight-and-audio) | A preflight test, device selection, microphone and speaker tests, audio diagnostics and feedback after a call |
+| [`call-video-and-messages`](call-video-and-messages) | Local and remote camera video on a call, and JSON application messages within it |
+| [`meeting`](meeting) | A multi-party meeting: preview before joining, remote video, sharing, chat and a local recording |
 | [`twilio-migration`](twilio-migration) | The same call flow on `@twilio/voice-sdk` and this SDK, with option and error-class migration notes |
 | [Twilio compatibility matrix](../docs/twilio-compatibility.md) | Shared behavior, VoiceML extensions and remaining compatibility gaps |
-| [Camera video and in-call messaging](media-and-messaging.md) | Focused browser code for local/remote camera video and JSON application messages within a call |
+| [Camera video and in-call messaging](media-and-messaging.md) | Focused snippets for local/remote camera video and JSON application messages within a call; [`call-video-and-messages`](call-video-and-messages) is the page that runs |
 | [`cloudflare-turn`](cloudflare-turn) | Calls relayed through Cloudflare Realtime TURN on networks that block UDP: the token server returns TURN credentials with the token |
 | [`cdn-script-tag`](cdn-script-tag) | The same with no build step, from a `<script>` tag on jsDelivr |
 | [`react`](react) | A `useDevice` hook and a dialer component (Vite + React) |
@@ -48,7 +54,7 @@ npm ci && npm run build            # at the repository root
 npx eslint examples                # lint the examples
 cd examples
 npm ci                             # installs every example
-npm run check                      # token-server tests, then every type-check and build
+npm run check                      # every example's tests, then every type-check and build
 cd ..
 node examples/cdn-script-tag/check.mjs   # the CDN page, with the local bundle in place of jsDelivr
 ```

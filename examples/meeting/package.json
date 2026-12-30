@@ -1,0 +1,19 @@
+{
+  "name": "voiceml-rtc-example-meeting",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A multi-party meeting: preview, joining, remote video and recording",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@voicetel.com/voiceml-rtc": "file:../..",
+    "sip.js": "0.21.2"
+  },
+  "devDependencies": {
+    "vite": "8.4.4"
+  }
+}
