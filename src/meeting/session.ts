@@ -213,6 +213,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private stateValue: MeetingState = MeetingState.Idle;
   private participantId = '';
   private policyValue: MeetingPolicy;
+  /** What became of the preview, told once connect() has resolved. */
+  private adoption: Promise<MeetingActionResult> | undefined;
   private iceServersValue: readonly MeetingIceServer[] = [];
   private eventsUrl = '';
   private heartbeatSeconds = 0;
@@ -410,10 +412,29 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       this.applySessionResponse(response, true);
       await this.connectEvents();
       this.setState(MeetingState.Connected);
+      this.reportAdoption();
     } catch (error) {
       this.finish('destroyed');
       throw error;
     }
+  }
+
+  /**
+   * Raises `error` for a preview that could not be published. In a task of its
+   * own: connect() resolves first, so the application has its listeners on.
+   */
+  private reportAdoption(): void {
+    void this.adoption?.then((result) => {
+      if (result.status === 'ok') return;
+      setTimeout(() => {
+        if (this.isEnding()) return;
+        const cause = result.originalError;
+        const reason = `The meeting preview could not be published: ${result.reason ?? result.status}`;
+        this.emitError(cause instanceof MeetingError
+          ? new MeetingError(cause.code, reason, cause.status, { cause })
+          : new MeetingError('unavailable', reason, undefined, { cause }));
+      }, 0);
+    });
   }
 
   private applySessionResponse(response: MeetingSessionResponse, initial: boolean): void {
@@ -444,7 +465,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
       });
       if (this.options.preview !== undefined) {
-        void this.publisher.adopt(this.options.preview);
+        this.adoption = this.publisher.adopt(this.options.preview);
       }
       this.playback = this.options.playAudio ? new MeetingPlayback() : undefined;
       this.subscriber = createSubscriber({

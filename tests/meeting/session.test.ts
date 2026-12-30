@@ -536,6 +536,30 @@ describe('remote tracks, lobby and notices', () => {
     expect(session.local.micMuted).toBe(false);
   });
 
+  it('raises an error once connect() has resolved when the preview cannot be published', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const preview = Meeting.createPreview();
+    const track = new FakeMediaTrack('audio', 'preview-mic');
+    media.queueAudio(new FakeMediaStream([track]));
+    await preview.startMicrophone();
+    const server = await startServer();
+    server.failNext('publish', 403, 'not_allowed', 'Guests cannot publish.');
+
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor, preview });
+    sessions.push(session);
+    const errors: MeetingError[] = [];
+    session.on('error', (error) => errors.push(error));
+    await waitFor(() => errors.length > 0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(MeetingError);
+    expect(errors[0]?.code).toBe('not_allowed');
+    expect(errors[0]?.message).toContain('The meeting preview could not be published');
+    expect(session.state).toBe(MeetingState.Connected);
+  });
+
   it('closes with an error and does not retry when the service answers not_configured', async () => {
     const server = await startServer();
     server.failNext('session', 403, 'not_configured', 'Meetings are not configured.');
