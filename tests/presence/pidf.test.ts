@@ -94,7 +94,7 @@ describe('reading a presence document', () => {
 
   it('gives a note as one line of plain text, no longer than a note may be', () => {
     const note = (text: string): string | undefined => parsePidf(document(tuple('open', `<note>${text}</note>`))).note;
-    expect(note('Back\r\n  at&#9;5 &#7;')).toBe('Back at 5');
+    expect(note('Back\r\n  at&#9;5 \x07')).toBe('Back at 5');
     expect(note('&lt;img src=x onerror=alert(1)&gt;')).toBe('<img src=x onerror=alert(1)>');
     expect(note('😀'.repeat(MAX_NOTE))).toBe('😀'.repeat(MAX_NOTE));
     expect(note('😀'.repeat(MAX_NOTE + 1))).toBe(`${'😀'.repeat(MAX_NOTE - 1)}…`);
