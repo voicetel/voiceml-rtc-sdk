@@ -78,7 +78,7 @@ if (result.status === 'ok') {
 }
 ```
 
-`device.connectAdditional(options)` takes the same options as `device.connect()`. It requires the `multiCall` capability and places a new outgoing call while existing calls stay up. Before placing it, every active open call is held. If placing fails, the calls that were held are resumed and the failure rejects. A second call cannot be placed while another call is still being set up; `connect()` and `accept()` keep their existing single-call behaviour.
+`device.connectAdditional(options)` takes the same options as `device.connect()`. It requires the `multiCall` capability and places a new outgoing call while existing calls stay up. Before placing it, every active open call is held. If placing fails, the calls that were held are resumed and the failure rejects. Once the method has returned the call, nothing is resumed by itself: if that call is then refused, unanswered or fails, the held calls stay on hold until you resume one with `device.swapCall(call)` or `call.hold(false)`. A second call cannot be placed while another call is still being set up; `connect()` and `accept()` keep their existing single-call behaviour.
 
 `device.swapCall(call)` makes an open call the active one: every other active call is held, and `call` is resumed if it was held. It requires the `swap` capability. Calls that had to be held go back if resuming the target fails. The controls are serialized, so two swaps requested together run in order and the last requested call ends active.
 
@@ -90,7 +90,8 @@ To receive an incoming call while another call is active, set the existing `allo
 const device = new Device(token, { allowIncomingWhileBusy: true });
 
 device.on('incoming', async (waiting) => {
-  if (device.activeCalls.length > 0) {
+  // accept() ends the other calls, those on hold too, so look for any of them.
+  if (device.calls.some((call) => call !== waiting && call.status() !== 'pending')) {
     const answered = await device.answerWaiting(waiting);
     if (answered.status === 'ok') {
       // The previous active call is held; waiting is now active.
@@ -120,7 +121,7 @@ if (consult.status === 'ok') {
 }
 ```
 
-`device.consult(call, options)` requires the `consult` capability. It holds `call` (and any other active call) and places the consultation as an additional outgoing call. If placing fails, the held calls are resumed. `device.cancelConsult(consultation)` requires the `cancelConsult` capability: it disconnects the consultation call and resumes the original if it is still open. If the original ended meanwhile — for example on a remote hangup — the consultation is ended and the result is still `ok`; if the consultation ended remotely first, cancelling still resumes the original.
+`device.consult(call, options)` requires the `consult` capability. It holds `call` (and any other active call) and places the consultation as an additional outgoing call. If placing fails, the held calls are resumed. A consultation that fails or is refused after it was returned leaves them on hold: call `cancelConsult()` to resume the original. `device.cancelConsult(consultation)` requires the `cancelConsult` capability: it disconnects the consultation call and resumes the original if it is still open. If the original ended meanwhile — for example on a remote hangup — the consultation is ended and the result is still `ok`; if the consultation ended remotely first, cancelling still resumes the original.
 
 `device.completeConsultTransfer(consultation)` always returns `{ status: 'unsupported', reason }`: completing a consultation transfer is application-coordinated. `device.startThreeWay(first, second)` always returns `{ status: 'unsupported', reason }`: mixing three parties requires a platform bridge, and the SDK does not mix two calls into a three-way conversation. Neither method disconnects, holds or otherwise changes the calls.
 
@@ -158,7 +159,7 @@ It requires the `deviceHandoff` capability on both devices and a call with a `co
 ## Recovery and races
 
 - Hold and resume use the existing re-INVITE hold path; a refused re-INVITE leaves the call's hold state unchanged and rejects.
-- A second call or consultation that fails to set up resumes the calls held for it, in reverse order.
+- When `connectAdditional()` or `consult()` rejects, the calls held for it are resumed, in reverse order. A call that fails after the method returned it leaves them on hold; resume with `swapCall()`, `call.hold(false)` or `cancelConsult()`.
 - The new controls run one at a time per device, so hold, swap, answer, consult and cancel requests do not interleave on the wire.
 - A remote `BYE` ends the call as before: if the active call ends, held calls stay held and can be resumed with `swapCall()`; if a held call ends, the active call is unaffected. Cancelling a consultation whose original or consultation call ended remotely still cleans up and resumes what remains.
 - `handoffCall` restores the source audio if the target fails before opening, and leaves the source isolated once the target is open.

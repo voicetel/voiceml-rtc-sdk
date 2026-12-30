@@ -31,7 +31,7 @@ access to the room. Capture a preview and create the session from a user
 gesture when microphone or camera capture is wanted:
 
 ```ts
-import { Meeting, MeetingError, MeetingState } from '@voicetel.com/voiceml-rtc';
+import { Meeting, MeetingError, MeetingState, type MeetingRemoteTrack } from '@voicetel.com/voiceml-rtc';
 
 // Pre-join capture through the SDK: the application never calls
 // navigator.mediaDevices itself.
@@ -49,10 +49,13 @@ const session = await Meeting.connect({
   preview, // the session adopts the live preview tracks with no second prompt
 });
 
-const remoteVideo = document.querySelector('video#remote')!;
-session.on('trackSubscribed', (track) => {
+const remoteVideo = document.querySelector<HTMLVideoElement>('video#remote')!;
+const show = (track: MeetingRemoteTrack) => {
   if (track.kind === 'video') remoteVideo.srcObject = track.stream;
-});
+};
+session.on('trackSubscribed', show);
+// Tracks can arrive before connect() resolves, and so before the listener.
+session.remoteTracks.forEach(show);
 // Remote audio plays by itself unless playAudio: false is passed.
 session.on('lobby', (waiting) => console.log('waiting', waiting));
 session.on('notice', (notice) => console.log(notice.code, notice.message));
@@ -73,7 +76,9 @@ events, so call `setMicrophoneEnabled(true)` and `startVideo()` explicitly when
 the application needs the result or must run from a click handler. With
 `preview`, the publisher adopts the preview's live tracks after the session
 opens instead of capturing again; ended or missing preview tracks fall back to
-normal capture for the requested sources.
+normal capture for the requested sources. When the preview's tracks cannot be
+published, the session raises `error` after `connect()` has resolved, and the
+meeting goes on without them.
 
 `playAudio` defaults to `true`: the session plays received remote audio through
 hidden audio elements. Pass `playAudio: false` to leave audio playback entirely
@@ -366,6 +371,9 @@ audio track through Web Audio, draws one 640x360 video (the shared screen when
 one is present, otherwise the active speaker's camera) onto a canvas, and
 encodes both with `MediaRecorder`. The server never receives media bytes; the
 application listens for `data` events and uploads each part in order.
+
+The picture is made of received tracks only: the participant's own camera and
+own shared screen are never in their recording.
 
 ```ts
 const recorder = session.createRecorder();

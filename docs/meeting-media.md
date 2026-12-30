@@ -93,9 +93,10 @@ localVideo.srcObject = null;
 
 ### Start result and ownership
 
-- `{ status: 'supported' }` means the camera was attached and the transport accepted the video re-INVITE. Starting again while this device already owns video on that call is an idempotent success: it acquires nothing and sends no second offer.
+- `{ status: 'supported' }` means the camera was attached and the transport accepted the video re-INVITE. Starting again while this device already owns video on that call is an idempotent success: it acquires nothing and sends no second offer. A camera that ended by itself, because it was unplugged for example, does not count: it is taken off the call and a new one is captured.
 - `unsupported` means browser capture, WebRTC or the transport is unavailable. No permission prompt is shown.
 - `denied` means camera permission was refused. `failed` covers an unavailable camera, a capture with no video track, a call that is not open, and a failed re-INVITE. Capture and negotiation errors are available as `originalError` where one exists.
+- A [direct call](../README.md#direct-calls-between-clients) can carry video but no in-call messages: it has no CallSid, and `call.sendMessage()` throws `InvalidStateError` without one.
 - Only the first acquired video track is used. Any unexpected audio or extra video tracks in that capture are stopped immediately and never replace the call's microphone.
 - A capture, permission or negotiation failure leaves the established audio call and its local audio track unchanged. A refused video offer is not emitted as a fatal call error.
 
