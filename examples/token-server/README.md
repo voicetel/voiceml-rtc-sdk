@@ -24,6 +24,7 @@ The browser never holds a SIP password or a key secret. Your backend signs a tok
 | `grants.identity` | Who the device registers as: 1 to 121 ASCII letters, digits or underscores. Calls to `client:alice` ring it |
 | `grants.voice.incoming.allow` | `true`: the device may receive calls |
 | `grants.voice.outgoing.application_sid` | Optional. The TwiML application (`AP…`) whose Voice URL answers the device's outgoing calls. The `params` of `device.connect({ params })` reach it as request parameters |
+| `grants.voice.outgoing.direct` | Optional, off by default. `true`: the device may also call a client of the account directly, with `device.connect({ params, direct: true })`. No application runs for such a call |
 
 The token is signed with HMAC-SHA256 using the signing key's secret. A library that mints access tokens of this shape produces the same result, if you already have one.
 
@@ -43,7 +44,7 @@ Set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` and the answer also carries `iceServe
    ```
 
    The answer's `sid` (`SK…`) is `VOICEML_SIGNING_KEY_SID`, and its `secret` is `VOICEML_SIGNING_KEY_SECRET`.
-3. **Optional: for outgoing calls**, create a TwiML application whose Voice URL returns the TwiML for the call (for example a `<Dial>` to the `To` parameter), and set its SID as `VOICEML_TWIML_APP_SID`. Without it, devices can register and receive calls but not place them.
+3. **Optional: for outgoing calls**, create a TwiML application whose Voice URL returns the TwiML for the call (for example a `<Dial>` to the `To` parameter), and set its SID as `VOICEML_TWIML_APP_SID`. Without it, devices can register and receive calls but not place them. Set `VOICEML_ALLOW_DIRECT_CALLS=true` as well to let them call each other [directly](../call-video-and-messages), without the application. It applies to every token this server issues, so leave it off unless you want that.
 4. **Configure and run:**
 
    ```bash
@@ -59,7 +60,7 @@ Set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` and the answer also carries `iceServe
 npm test
 ```
 
-The tests use made-up credentials. They check the header, claims and signature, that the SDK's own `decodeToken` reads the identity and expiry, and the Cloudflare TURN request against a fake `fetch`, and that the server listens on this machine alone unless `HOST` is set.
+The tests use made-up credentials. They check the header, claims and signature, that the SDK's own `decodeToken` reads the identity and expiry, and the Cloudflare TURN request against a fake `fetch`, and that the server listens on this machine alone unless `HOST` is set, and that its tokens allow direct calls only when the setting is on.
 
 ## Before production
 
