@@ -6,6 +6,7 @@ const DOMAIN = 'example.vml.voice.tel';
 const TOKEN_ALICE = 'eyJhbGciOiJub25lIn0.eyJncmFudHMiOnsiaWRlbnRpdHkiOiJhbGljZSJ9fQ.';
 const TOKEN_BOB = 'eyJhbGciOiJub25lIn0.eyJncmFudHMiOnsiaWRlbnRpdHkiOiJib2IifX0.';
 
+// MD5 implements SIP Digest (RFC 3261 §22, RFC 2617) against the platform edge, which challenges with MD5; the "password" is a per-request access token, never stored.
 function md5(input: string): string {
   return createHash('md5').update(input).digest('hex');
 }

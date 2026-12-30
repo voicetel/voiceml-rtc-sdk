@@ -34,6 +34,7 @@ test('the header and claims are the platform format', () => {
 test('the signature is HMAC-SHA256 with the key secret', () => {
   const token = createAccessToken({ ...credentials, identity: 'alice' });
   const [header, payload, signature] = token.split('.');
+  // HS256 signature keyed by the API key secret, not a stored password.
   const expected = createHmac('sha256', credentials.apiKeySecret).update(`${header}.${payload}`).digest('base64url');
   assert.equal(signature, expected);
 });

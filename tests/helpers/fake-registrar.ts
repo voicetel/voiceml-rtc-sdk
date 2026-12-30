@@ -126,6 +126,7 @@ function uriUser(header: string | undefined): string | undefined {
   return match?.[1];
 }
 
+// MD5 implements SIP Digest (RFC 3261 §22, RFC 2617) against the platform edge, which challenges with MD5; the "password" is a per-request access token, never stored.
 function md5(input: string): string {
   return createHash('md5').update(input).digest('hex');
 }

@@ -88,6 +88,7 @@ export function createAccessToken({
   };
 
   const unsigned = `${base64url(header)}.${base64url(payload)}`;
+  // HS256 signature of a short-lived access token, keyed by the API key secret, not a stored password.
   const signature = createHmac('sha256', apiKeySecret).update(unsigned).digest('base64url');
   return `${unsigned}.${signature}`;
 }
