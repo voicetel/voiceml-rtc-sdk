@@ -204,6 +204,31 @@ describe('a token for another user', () => {
     expect(targets(registrar)).toEqual([]);
   });
 
+  it('re-watches a full cap of lamps in the new domain before the old retry', async () => {
+    const { registrar, device, blf } = rig();
+    device.updateOptions({ maxSubscriptions: 2 });
+    await Promise.all([device.register(), tick(20)]);
+    await blf.watch(['1001', '1002']);
+    await tick(20);
+    expect(lamps(device)).toEqual([['1001', 'active'], ['1002', 'active']]);
+
+    registrar.script.registeredDomain = OTHER;
+    device.updateToken(tokenFor('bob'));
+    await tick(200);
+    expect(lamps(device)).toEqual([['1001', 'terminated'], ['1002', 'terminated']]);
+    await expect(blf.watch(['1001', '1002'])).resolves.toEqual({ status: 'ok' });
+    await tick(20);
+    expect(lamps(device)).toEqual([['1001', 'active'], ['1002', 'active']]);
+    await tick(2_500);
+    expect(lamps(device)).toEqual([['1001', 'active'], ['1002', 'active']]);
+
+    await expect(blf.watch(['1003'])).resolves.toMatchObject({ status: 'refused' });
+    expect(blf.lines.size).toBe(2);
+    await blf.unwatch();
+    await tick(20);
+    expect(blf.lines.size).toBe(0);
+  });
+
   it.each([0, 5_000])('in a different domain ends them as refused, with an answer after %i ms, and follows that user\'s own mailbox', async (wait) => {
     const { registrar, device, blf, presence } = await watching();
     registrar.script.registeredDomain = OTHER;

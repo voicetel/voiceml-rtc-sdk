@@ -263,8 +263,11 @@ export class SubscriptionManager {
       return notDone('unsupported', 'This transport cannot watch an event package.');
     }
     const fresh = this.place(targets, options.event);
-    if (this.count + fresh.size > this.maxSubscriptions) {
-      return notDone('refused', `At most ${this.maxSubscriptions} addresses can be watched at once; ${this.count + fresh.size} were asked for.`);
+    const planned = [...fresh].map(([address, target]) => ({ target, address, event: options.event }));
+    const supersededLive = this.superseding(planned).filter((old) => old.state !== 'refused').length;
+    const live = this.count - supersededLive;
+    if (live + fresh.size > this.maxSubscriptions) {
+      return notDone('refused', `At most ${this.maxSubscriptions} addresses can be watched at once; ${live + fresh.size} were asked for.`);
     }
 
     const records = [...fresh].map(([address, target]) => this.arm(target, address, options));
@@ -301,14 +304,23 @@ export class SubscriptionManager {
     return fresh;
   }
 
-  /** Lets go of what a target stood for in a domain the device has left, including a watch waiting for its retry. */
-  private supersede(records: readonly WatchRecord[]): void {
+  /** Records that watch in the device's previous domain for the same target, where the new records would supersede them. */
+  private superseding(records: readonly Pick<WatchRecord, 'target' | 'address' | 'event'>[]): WatchRecord[] {
+    const superseded = new Set<WatchRecord>();
     for (const { target, address, event } of records) {
       for (const old of this.records(event)) {
         if (old.state !== 'active' && old.target === target && old.address !== address) {
-          void this.remove(old);
+          superseded.add(old);
         }
       }
+    }
+    return [...superseded];
+  }
+
+  /** Lets go of what a target stood for in a domain the device has left, including a watch waiting for its retry. */
+  private supersede(records: readonly WatchRecord[]): void {
+    for (const old of this.superseding(records)) {
+      void this.remove(old);
     }
   }
 

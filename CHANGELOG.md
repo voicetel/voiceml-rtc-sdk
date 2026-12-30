@@ -43,6 +43,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Re-watching in a new domain before an old watch's retry is no longer refused by the watch cap.**
+  The cap now counts only the watches that remain after a re-watch in the new
+  domain replaces the ended watches of the old one, so a full set of lamps or
+  entries can be watched again without first waiting for the retry to make the
+  old watches refused. A watch that is genuinely over the cap is still refused
+  as a whole.
+
 - **Re-watching a target in a new domain no longer leaves an old watch's retry turning its lamp or entry refused.**
   A watch from the domain the device left that had ended and was waiting to be
   asked for again is let go when the same target is watched in the new domain.
