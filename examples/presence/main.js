@@ -89,19 +89,19 @@ function listen(created, identity) {
 //    reason in place of its controls.
 function showPanels() {
   const presence = device.presence.capabilities();
-  showPanel('blf-form', 'blf-unsupported', device.blf.capabilities());
-  showPanel('voicemail-controls', 'voicemail-unsupported', device.voicemail.capabilities());
-  showPanel('presence-form', 'presence-unsupported', presence.watch);
-  showPanel('publish-form', 'publish-unsupported', presence.publish);
+  showPanel($('blf-form'), $('blf-unsupported'), device.blf.capabilities());
+  showPanel($('voicemail-controls'), $('voicemail-unsupported'), device.voicemail.capabilities());
+  showPanel($('presence-form'), $('presence-unsupported'), presence.watch);
+  showPanel($('publish-form'), $('publish-unsupported'), presence.publish);
   $('panels').hidden = false;
   render();
 }
 
 function showPanel(controls, message, capability) {
   const supported = capability.status === 'supported';
-  $(controls).hidden = !supported;
-  $(message).hidden = supported;
-  $(message).textContent = supported ? '' : `Not supported: ${capability.reason ?? 'no reason given'}`;
+  controls.hidden = !supported;
+  message.hidden = supported;
+  message.textContent = supported ? '' : `Not supported: ${capability.reason ?? 'no reason given'}`;
 }
 
 // 4. Show what the SDK holds now. Adding and removing a watch raises no
@@ -239,7 +239,7 @@ const guarded = (action) => () => Promise.resolve().then(action).catch((error) =
 
 function onSubmit(form, action) {
   const run = guarded(action);
-  $(form).addEventListener('submit', (event) => {
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
     run();
   });
@@ -247,9 +247,9 @@ function onSubmit(form, action) {
 
 $('register').addEventListener('click', guarded(register));
 $('signout').addEventListener('click', guarded(signOut));
-onSubmit('blf-form', () => watchTargets(device.blf, $('blf-targets')));
-onSubmit('presence-form', () => watchTargets(device.presence, $('presence-targets')));
+onSubmit($('blf-form'), () => watchTargets(device.blf, $('blf-targets')));
+onSubmit($('presence-form'), () => watchTargets(device.presence, $('presence-targets')));
 $('voicemail-watch').addEventListener('click', guarded(watchMailbox));
 $('voicemail-unwatch').addEventListener('click', guarded(unwatchMailbox));
-onSubmit('publish-form', publish);
+onSubmit($('publish-form'), publish);
 $('unpublish').addEventListener('click', guarded(() => control('Remove my status', () => device.presence.unpublish())));
