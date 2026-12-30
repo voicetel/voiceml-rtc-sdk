@@ -337,7 +337,8 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
    * successful result means the transport accepted the video re-INVITE.
    * Permission denial, capture failure and negotiation failure leave audio
    * untouched. A second start while this device already sends video on the
-   * call is an idempotent success.
+   * call is an idempotent success; a camera that ended by itself, unplugged for
+   * example, is replaced.
    */
   async startVideo(call: Call): Promise<MeetingResult> {
     return this.inTurn(() => this.startVideoNow(call));
@@ -349,13 +350,13 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     if (capability.status === 'unsupported') {
       return capability;
     }
-    this.forgetEndedVideo(call);
-    if (this.videos.has(call)) {
+    if (this.sendsVideo(call)) {
       return supported();
     }
     if (call.status() !== 'open') {
       return { status: 'failed', reason: VIDEO_NOT_OPEN_REASON };
     }
+    await this.clearEndedVideo(call);
 
     const transport = callTransport(call);
     if (typeof transport?.startVideo !== 'function' || typeof transport.stopVideo !== 'function') {
@@ -379,15 +380,24 @@ export class MeetingMedia extends PublicEmitter<MeetingMediaEvents> {
     return this.negotiateVideo(call, transport as VideoTransportCall, track);
   }
 
+  private sendsVideo(call: Call): boolean {
+    const active = this.videos.get(call);
+    return active !== undefined && active.track.readyState !== 'ended';
+  }
+
   /**
-   * A transfer of the call by the far end ends its camera with the old peer,
-   * and the call stays open: its camera can be started again.
+   * Lets go of a camera that ended by itself, so that another can start. One
+   * that was unplugged is still on the call and comes off it first. A transfer
+   * by the far end has already ended its camera with the old peer.
    */
-  private forgetEndedVideo(call: Call): void {
+  private async clearEndedVideo(call: Call): Promise<void> {
     const track = this.videos.get(call)?.track;
-    if (track?.readyState === 'ended' && !this.getVideoTracks(call).includes(track)) {
-      this.releaseVideo(call);
+    if (track && this.getVideoTracks(call).includes(track)) {
+      await this.stopVideoNow(call);
+      this.assertNotDestroyed();
+      return;
     }
+    this.releaseVideo(call);
   }
 
   private async openCamera(): Promise<CameraCapture> {

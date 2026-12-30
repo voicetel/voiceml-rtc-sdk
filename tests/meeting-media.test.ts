@@ -525,6 +525,28 @@ describe('camera video', () => {
     expect(second.stopped).toBe(false);
   });
 
+  it('replaces a camera that ended by itself while it was on the call', async () => {
+    const rig = cameraRig();
+    const { device, call, media } = await openVideoCall(rig);
+    const unplugged = Object.assign(new Track('video', 'unplugged'), { readyState: 'live' });
+    const next = new Track('video', 'next');
+    rig.getUserMedia.mockResolvedValueOnce(streamOf(unplugged)).mockResolvedValueOnce(streamOf(next));
+    await device.meeting.startVideo(call);
+    await expect(device.meeting.startVideo(call)).resolves.toEqual({ status: 'supported' });
+    expect(media.videoStarts).toEqual([unplugged]);
+
+    unplugged.readyState = 'ended';
+    await expect(device.meeting.startVideo(call)).resolves.toEqual({ status: 'supported' });
+    expect(media.videoStops).toEqual([unplugged]);
+    expect(media.videoStarts).toEqual([unplugged, next]);
+    expect(device.meeting.getVideoTracks(call)).toEqual([next]);
+
+    // The disconnect listener of the camera that ended is gone with it.
+    call.disconnect();
+    await flush();
+    expect(next.stopped).toBe(true);
+  });
+
   it('maps camera permission denial without touching the call or its audio', async () => {
     const rig = cameraRig();
     const { device, call, media, audio } = await openVideoCall(rig);
