@@ -39,7 +39,10 @@ await audio?.speakerDevices.test(); // a short tone on the chosen outputs
 `listDevices()` returns the devices with human labels and no `deviceId` or
 `groupId`. A browser hides labels until the page has microphone permission
 (the browser's privacy rule); until then the entries have `labelAvailable:
-false` and positional labels such as `Microphone 1` and `Speaker 1`.
+false` and positional labels such as `Microphone 1` and `Speaker 1`. A browser
+that hides the identifiers as well, as Chromium does, has nothing that could
+be chosen yet: the SDK leaves those devices out, so the lists are empty until
+permission is given.
 
 ```ts
 const { microphones, speakers, selectedInput, selectedSpeakers, labelsAvailable } =
@@ -59,7 +62,9 @@ The helper listens to `devicechange`:
 - When the selected microphone disappears, it releases the stream, chooses the
   default microphone or the first one listed, and raises `deviceChange` with
   the lost devices. Calls in progress change over through the transport; a
-  call that cannot change over keeps the input it had.
+  call that cannot change over keeps the input it had. The event does not wait
+  for the replacement to open, so `device.audio.inputDevice` may still be
+  `null` in its listener.
 - When the device behind `default` changes (the OS default switch, or a
   device added or removed), the chosen `default` microphone is reacquired in a
   later task so its tracks are not stale.

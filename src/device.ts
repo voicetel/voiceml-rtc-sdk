@@ -898,7 +898,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * stay up. The call that was active is put on hold first, and the new
    * call opens as the active one. Requires the `multiCall` capability; a
    * transport that cannot carry several calls reports unsupported and
-   * changes nothing. A setup failure resumes the call that was held.
+   * changes nothing. When this rejects, the call that was held is resumed;
+   * a call that fails after it was returned leaves it on hold.
    */
   async connectAdditional(options: ConnectOptions = {}): Promise<CallControlResult<Call>> {
     this.throwIfDestroyed();
@@ -1026,7 +1027,8 @@ export class Device extends PublicEmitter<DeviceEvents> {
    * Starts a consultation: holds the given open call (and any other active
    * call), then places another outgoing call. The consultation call is kept
    * with its original so cancelConsult() can end it and resume the original.
-   * A setup failure resumes the calls that were held. Requires the
+   * When this rejects, the calls that were held are resumed; a consultation
+   * that fails after it was returned leaves them on hold. Requires the
    * `consult` capability; unsupported transports report unsupported.
    */
   async consult(call: Call, options: ConnectOptions = {}): Promise<CallControlResult<Call>> {

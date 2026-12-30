@@ -501,6 +501,15 @@ Events: `connected()`, `sample(sample: PreflightSample)`,
 `warning(warning: PreflightWarning)`,
 `completed(report: PreflightReport)`, `failed(error: VoiceMLError)`.
 
+A test call that is declined or not answered is not a failure of the test: it
+ends with `completed` and a report that has no samples and no `callQuality`.
+Check `report.samples.length` before reading a result from it.
+
+`callQuality` comes from the average MOS: above 4.2 `excellent`, 4.1 to 4.2
+`great`, 3.7 to 4 `good`, 3.1 to 3.6 `fair`, anything else `degraded`. A score
+between two ranges, such as 4.05 or 3.65, therefore reads `degraded`; use
+`report.stats.mos` where that matters.
+
 ### `PreflightReport` and supporting types
 
 `PreflightReport` fields:

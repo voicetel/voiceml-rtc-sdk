@@ -2,6 +2,29 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Presence shows `unknown` when nobody publishes any more.** A notification
+  with no document and no `Content-Type` was dropped, so the last status stayed
+  on screen.
+- **A voicemail watch that is refused at once says so.** `device.voicemail`
+  raises `change` with `subscription: 'refused'` even when nothing was known
+  before; `state` stays `null`.
+- **`device.meeting.startVideo()` replaces a camera that has ended.** With an
+  unplugged camera still on the call it reported success and sent nothing.
+- **A meeting preview that cannot be published is reported.** The session
+  raises `error` after `connect()` has resolved; the failure was discarded.
+- **A meeting recording in which nobody is heard has data.** The recorder gave
+  no parts when neither the participant nor anyone else had audio.
+
+### Documentation
+
+- Which calls stay on hold when an additional call fails, what a preflight test
+  reports for an unanswered call, when device lists are empty, what a meeting
+  recording leaves out, and that direct calls carry no in-call messages.
+
 ## [0.10.1] - 2026-12-30
 
 ### Added

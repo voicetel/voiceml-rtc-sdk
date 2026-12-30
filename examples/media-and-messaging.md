@@ -70,7 +70,9 @@ The complete ownership, permission, recovery and browser guidance is in
 
 `call.sendMessage()` exchanges JSON application data **inside an existing SIP
 call**. Attach listeners as soon as the application has the `Call`, before
-sending. This is not SMS and does not send texts outside a call.
+sending. This is not SMS and does not send texts outside a call. A direct call
+(`direct: true`) has no CallSid and cannot carry these messages:
+`call.sendMessage()` throws `InvalidStateError`.
 
 ```html
 <form id="message-form">
