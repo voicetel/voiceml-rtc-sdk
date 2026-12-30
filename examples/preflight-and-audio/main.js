@@ -178,8 +178,11 @@ function showDevices() {
   $('microphone').replaceChildren(new Option('Browser default', ''), ...options(microphones, audio.availableInputDevices));
   $('microphone').value = audio.inputDevice?.deviceId ?? '';
 
-  $('speaker').replaceChildren(...options(speakers, audio.availableOutputDevices));
-  if (speakers.length === 0 || !audio.isOutputSelectionSupported) $('speaker').prepend(new Option('Browser default', ''));
+  const canChoose = speakers.length > 0 && audio.isOutputSelectionSupported;
+  $('speaker').replaceChildren(
+    ...(canChoose ? [] : [new Option('Browser default', '')]),
+    ...options(speakers, audio.availableOutputDevices),
+  );
   $('speaker').value = audio.outputDevice?.deviceId ?? '';
 
   const notes = [];
@@ -372,7 +375,8 @@ function updateControls() {
 // Runs the action of a control once at a time, and reports a failure instead
 // of leaving an unhandled rejection.
 function handle(id, event, action) {
-  $(id).addEventListener(event, async () => {
+  const control = document.getElementById(id);
+  control.addEventListener(event, async () => {
     if (running.has(id)) return;
     running.add(id);
     updateControls();
@@ -406,5 +410,8 @@ $('feedback').addEventListener('submit', (event) => event.preventDefault());
 handle('feedback', 'submit', () => sendFeedback(Number($('score').value), $('issue').value || undefined));
 handle('feedback-skip', 'click', () => sendFeedback());
 
-$('issue').append(...Object.values(Call.FeedbackIssue).map((issue) => new Option(issue.replaceAll('-', ' '), issue)));
+$('issue').replaceChildren(
+  new Option('none', ''),
+  ...Object.values(Call.FeedbackIssue).map((issue) => new Option(issue.replace(/-/g, ' '), issue)),
+);
 updateControls();
