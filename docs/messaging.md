@@ -2,6 +2,8 @@
 
 `device.messages` receives and sends text messages at the device's own address: SMS that reach its extension, and messages between extensions. It is a VoiceML extension, separate from `call.sendMessage()`, which carries an application's data inside a call.
 
+A runnable version is [text-messages](../examples/text-messages); in-call application messages are shown in [call-video-and-messages](../examples/call-video-and-messages).
+
 ```ts
 device.messages.setHandler(async (message) => {
   await store.add(message); // keyed by message.from and message.id
@@ -20,7 +22,7 @@ The platform stores a text until a device takes it, and lets go of it when one d
 |---|---|
 | returns or resolves | considers the text delivered to this device |
 | throws, rejects, or takes longer than 4 seconds | keeps the text and delivers it again after a later registration |
-| is not set | keeps the text for another device, or until there is a handler |
+| is not set | refuses the text, so the platform keeps it for another device or a later registration |
 
 **Save the text before the handler returns.** Afterwards nothing else may have a copy.
 
@@ -41,7 +43,7 @@ const { id } = await device.messages.send('+16315550104', 'On my way');
 
 `to` is an extension, a phone number, or a SIP address. Texts between extensions stay within one SIP domain. The device must be registered. The promise resolves with `{ id, to }` when the platform took the text. That means **sent**, not delivered. `SendTextOptions` accepts a retry `id` and `media` links (`{ sid, type }[]`).
 
-It rejects when the platform refused the text, and also when no answer came within 15 seconds. In that case the text may have gone out: send it again with `{ id }` set to an ID of your own that you used the first time, so that the recipient's application can tell it is the same one.
+It rejects when the platform refused the text, when the signalling connection was lost while it was being sent (`TemporarilyUnavailable`, 31480), and when no answer came within 15 seconds (`SignalingConnectionError`, 53000). In the last two cases the text may have gone out: send it again with `{ id }` set to an ID of your own that you used the first time, so that the recipient's application can tell it is the same one.
 
 ## Receipts
 

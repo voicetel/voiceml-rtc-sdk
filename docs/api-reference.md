@@ -171,6 +171,8 @@ Extends `AcceptOptions`:
 | `callEndedPush` | `(notification: PushCallEndedNotification)` | A pushed call ended elsewhere or was cancelled/timed out; not raised on the device that answered |
 | `wakeTimeout` | `(notification: PushIncomingCallNotification)` | No matching INVITE arrived before the push wake timeout (45 seconds by default) |
 
+`DeviceEvents` is the exported event-map type for this table, including the push events it inherits from `TransportEvents`.
+
 ## Call
 
 `Call` objects are created by `Device` and returned by `connect()`,
@@ -243,6 +245,8 @@ them.
 | `warning` | `(name: string, data?: WarningData)` | Quality threshold crossed or ICE connectivity lost |
 | `warning-cleared` | `(name: string, data?: WarningData \| null)` | Quality back within threshold or connectivity restored |
 
+`CallEvents` is the exported event-map type for this table; `CallCancel` is the payload of `cancel`.
+
 ## `device.audio` (`AudioHelper`)
 
 `device.audio` is `null` when the browser exposes no media devices, the
@@ -296,11 +300,12 @@ Events: `deviceChange(lostActiveDevices: MediaDeviceInfo[])` and
 
 `HardwareControls` (at `device.audio.hardwareControls`):
 `capabilities` (`mediaSession`, `microphoneActivity`,
-`bluetoothHeadsetControl`), `isMuted`, `setHandlers(handlers)` where handlers
-are `{ onToggleMute?(muted), onHangUp?() }`, `setMuted(muted)`, and `clear()`.
-`setHandlers()` returns `HardwareControlRegistration`:
-`{ status, mediaSession, actions, unsupported }`, where `actions` are
-`'togglemicrophone'` and `'hangup'`.
+`bluetoothHeadsetControl`), `isMuted`, `setHandlers(handlers)`, `setMuted(muted)`,
+and `clear()`. `HardwareControlHandlers` is
+`{ onToggleMute?: (muted: boolean) => void; onHangUp?: () => void }`, and
+`HardwareControlAction` is `'togglemicrophone' | 'hangup'`. `setHandlers()`
+returns `HardwareControlRegistration`: `{ status, mediaSession, actions,
+unsupported }`, where `actions` and `unsupported` are `HardwareControlAction[]`.
 
 ## `Meeting` and `MeetingSession`
 
@@ -314,16 +319,58 @@ See [Meetings](meetings.md).
 | `Meeting.State` / `MeetingState` | static | `idle`, `connecting`, `connected`, `reconnecting`, `closed` |
 | `MeetingSession.state`, `policy`, `local`, `participants`, `remoteTracks` | accessor | Session state, frozen policy/local snapshots, frozen room view, and frozen received remote tracks |
 | `setMicrophoneEnabled()`, `startVideo()`, `stopVideo()`, `startScreenShare()`, `stopScreenShare()` | method | Capture and publish media; return `MeetingActionResult` |
-| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose/swap devices; output selection delegates to `MeetingPlayback` (`ok`, `unsupported`, `failed`) |
+| `selectCamera(id)`, `selectMicrophone(id)`, `setOutputDevice(id)` | method | Choose/swap devices; output selection delegates to the meeting playback implementation (`ok`, `unsupported`, `failed`) |
 | `setLayer(trackId, layer)`, `setHand(raised)`, `sendChat(text, id?)`, `sendReaction(emoji)` | method | Layers, hand, chat and reactions |
 | `createRecorder()` | method | Returns `MeetingRecorder` (`state`, `mimeType`, `start()`, `stop()`, `data` Blob parts) |
 | `leave()`, `destroy()` | method | Leave through the service or close locally |
 | `state`, `participants`, `track`, `trackSubscribed`, `trackUnsubscribed`, `speaker`, `chat`, `reaction`, `hand`, `recording`, `mode`, `muted`, `removed`, `ended`, `lobby`, `notice`, `error` | event | Typed session events; `lobby` carries `MeetingLobbyEntry[]`, `notice` carries `MeetingNotice` |
 
-Public meeting types include `MeetingRemoteTrack`, `MeetingPreview`,
-`MeetingDeviceInfo`, `MeetingLobbyEntry`, `MeetingNotice`,
-`MeetingConnectOptions`, `MeetingError`, `MeetingErrorCode` and
-`MeetingSessionEvents`.
+### Exported meeting types
+
+Values and string unions:
+
+- `MeetingState` (`idle`, `connecting`, `connected`, `reconnecting`, `closed`)
+  and `MeetingError`.
+- `MeetingRole = 'host' | 'member' | 'guest' | 'phone'`.
+- `MeetingSource = 'mic' | 'camera' | 'screen' | 'screenAudio'`.
+- `MeetingLayer = 'high' | 'low'`.
+- `MeetingBudgetMode = 'normal' | 'audio_only' | 'blocked'`.
+- `MeetingErrorCode`: the stable signaling error codes listed in
+  [Meetings](meetings.md#signaling-contract-voiceml-meetingv1).
+- `MeetingRecorderState = 'idle' | 'recording' | 'stopped' | 'unsupported'`.
+
+| Type | Shape / meaning |
+| --- | --- |
+| `MeetingConnectOptions` | `{ url, token, audio?, video?, playAudio?, preview?, fetch?, webSocket? }` |
+| `MeetingClientInfo` | `{ name: string, version: string }` sent in the session request |
+| `MeetingClientCapabilities` | `{ audio, video, screenShare, recorder: boolean }` |
+| `MeetingVideoEncoding` | `{ rid: string, width, height, frameRate, maxBitrate: number }` |
+| `MeetingPolicy` | Server limits and mode: `camera: { high, low }` and `screen` as `MeetingVideoEncoding`, `microphone: { codec, maxBitrate, dtx }`, `maxHighLayers: { camera, screen }`, `budgetMode` |
+| `MeetingParticipantState` | `{ micMuted, cameraOff, hand, speaking: boolean }` |
+| `MeetingParticipant` | `{ id, displayName, role: MeetingRole, state: MeetingParticipantState }` |
+| `MeetingTrack` | `{ id, participantId, source: MeetingSource, mid?, layer?, muted? }` |
+| `MeetingRemoteTrack` | `{ trackId, participantId, source: MeetingSource, kind: 'audio' \| 'video', track: MediaStreamTrack, stream: MediaStream, layer? }` |
+| `MeetingSnapshot` | `{ roomId?, code?, participants: MeetingParticipant[], tracks: MeetingTrack[], activeSpeakerId?, recording?, budgetMode?, locked?, chatDisabled?, seq? }` |
+| `MeetingParticipantsView` | Read-only `{ byId, byTrack, bySource, activeSpeakerId, recording, budgetMode, locked, chatDisabled }` |
+| `MeetingLocalSnapshot` | Read-only `{ participantId, role, displayName, micMuted, cameraOff, hand, sharingScreen }` |
+| `MeetingLocalPatch` | `{ micMuted?, cameraOff?, hand?, sharingScreen? }` |
+| `MeetingFeatureCapability` | `{ supported: boolean, reason?: string }` |
+| `MeetingSessionCapabilities` | `{ audio, video, screenShare, recorder: MeetingFeatureCapability }` |
+| `MeetingDeviceInfo` | `{ deviceId, kind: 'audioinput' \| 'videoinput' \| 'audiooutput', label }` |
+| `MeetingPreview` | Pre-join capture object; see [Meetings](meetings.md#meetingpreview-meetingremotetrack-and-related-types) |
+| `MeetingLobbyEntry` | `{ id, displayName, kind: 'guest' \| 'phone' }` |
+| `MeetingNotice` | `{ code, message }` |
+| `MeetingChatRequest` | `{ id: string, text: string }` |
+| `MeetingChatMessage` | `{ id, participantId, text }` |
+| `MeetingReaction` | `{ participantId, emoji }` |
+| `MeetingHand` | `{ participantId, raised: boolean }` |
+| `MeetingRecordingState` | `{ active: boolean, recordingId?, participantId? }` |
+| `MeetingMutedEvent` | `{ participantId, mic?, camera?, screen?: boolean }` |
+| `MeetingTrackEvent` | `{ action: 'published' \| 'unpublished', track: MeetingTrack }` |
+| `MeetingSessionEvents` | Event map: `state(state, previous)`, `participants(view)`, `track(event)`, `trackSubscribed(track)`, `trackUnsubscribed(track)`, `speaker(participantId)`, `chat(message)`, `reaction(reaction)`, `hand(hand)`, `recording(recording)`, `mode(mode)`, `muted(event)`, `removed(reason?)`, `ended(reason?)`, `lobby(waiting)`, `notice(notice)`, `error(error)` |
+| `MeetingActionResult` | `{ status: 'ok' \| 'unsupported' \| 'denied' \| 'failed', reason?, originalError? }` |
+| `MeetingRecorderEvents` | `{ data(part: Blob), state(state: MeetingRecorderState) }` |
+| `MeetingRecorder` | `state`, `mimeType`, `unsupportedReason?`, `start()`, `stop()`, `on`/`off`/`once` |
 
 ## `device.meeting` (`MeetingMedia`)
 
@@ -615,6 +662,7 @@ happens on the wire.
 `send(to, body, contentType): Promise<void>`. `TransportText` is
 `{ from, contentType: string | undefined, body, requestId }`.
 
+`TransportEventPackage` is `'dialog' | 'message-summary' | 'presence'`.
 `TransportSubscriptions`: `subscribe(request, handlers): TransportSubscription`
 and `publish(request): Promise<TransportPublication>`, and optionally
 `domain: string | undefined`, the name that stands for the device's domain also

@@ -10,6 +10,8 @@ Three controls of a `Device` show the state of other people and of a mailbox wit
 
 They are VoiceML additions: the Twilio Voice SDK has nothing like them, and `Device` and `Call` behave the same whether you use them or not. Nothing is subscribed or published until you ask.
 
+A runnable page with lamps, a mailbox indicator and a status picker is [presence](../examples/presence).
+
 ```ts
 await device.register();
 
