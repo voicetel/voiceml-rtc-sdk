@@ -624,6 +624,31 @@ describe('a watch that ended', () => {
     over.release();
   });
 
+  it('replaces waiting watches from the previous domain without counting them twice at the cap', async () => {
+    const transport = new PresenceTransport();
+    let own = OWN;
+    const over = new SubscriptionManager(transport, { ownAddress: () => own, log: new Logger('test', 'silent'), maxSubscriptions: 2 });
+    const seen = surface();
+    await expect(over.watch(['1001', '1002'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    own = 'sip:bob@other.vml.voice.tel';
+    for (const target of ['1001', '1002']) {
+      transport.subscriptions.state(address(target), 'dialog', 'terminated', { reason: 'identity' });
+    }
+    await expect(over.watch(['1001', '1002'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    expect(over.count).toBe(2);
+    expect(over.all('dialog').map((watch) => [watch.address, watch.state])).toEqual([
+      ['sip:1001@other.vml.voice.tel', 'pending'],
+      ['sip:1002@other.vml.voice.tel', 'pending'],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A new target beyond the cap is still refused as a whole, dropping nothing.
+    await expect(over.watch(['1003'], watchOptions(seen))).resolves.toMatchObject({ status: 'refused' });
+    expect(over.count).toBe(2);
+    expect(over.all('dialog')).toHaveLength(2);
+    over.release();
+  });
+
   it('is asked for again no more once the device is destroyed', async () => {
     const transport = new PresenceTransport();
     const over = manager(transport);

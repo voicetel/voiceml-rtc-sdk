@@ -100,8 +100,12 @@ export const BUNDLES = Object.freeze({
  *
  * Keeping watches and the publication when the registrar names the domain
  * brings the bundle to 666,875 bytes minified; that limit rises for it.
+ *
+ * Re-watching a full set of watches before the old retry no longer counts the
+ * replaced watches against the cap; that brings the bundle to 667,075 bytes
+ * minified, so the minified limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 667_000, gzipped: 169_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 667_500, gzipped: 169_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
