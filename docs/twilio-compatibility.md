@@ -11,7 +11,7 @@ Twilio products may provide it separately. Likewise, a VoiceML method does
 not remove the need to configure the VoiceML application or remote peer.
 
 - Twilio reference: [`@twilio/voice-sdk` 2.19.2](https://www.npmjs.com/package/@twilio/voice-sdk/v/2.19.2)
-- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.10.1](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.10.1) and the `main` branch
+- VoiceML reference: [`@voicetel.com/voiceml-rtc` 0.10.2](https://www.npmjs.com/package/@voicetel.com/voiceml-rtc/v/0.10.2) and the `main` branch
 - Migration example: [twilio-migration](../examples/twilio-migration)
 
 ## Core compatibility
