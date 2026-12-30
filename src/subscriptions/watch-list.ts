@@ -47,9 +47,9 @@ export class WatchList<Known, Entry extends WatchedEntry> {
     private readonly options: WatchListOptions<Known, Entry>,
   ) {}
 
-  /** The entries, by target as the application gave it. */
+  /** The entries, by target as the application gave it. A copy: mutating it cannot reach the surface. */
   get entries(): ReadonlyMap<string, Entry> {
-    return this.shown;
+    return new Map(this.shown);
   }
 
   capability(): SubscriptionCapability {

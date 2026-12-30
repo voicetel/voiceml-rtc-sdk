@@ -71,6 +71,21 @@ describe('watching lines', () => {
     expect(blf.lines.size).toBe(2);
   });
 
+  it('hands out a copy of the lines, so mutating it cannot reach the surface', async () => {
+    const { blf, transport } = await watching('1001');
+    const view = blf.lines as Map<string, BlfLine>;
+    view.clear();
+    view.set('9999', { target: '9999', state: 'busy', subscription: 'active', updatedAt: Date.now() });
+    view.delete('1001');
+
+    // The surface is untouched, and still follows the platform.
+    expect(blf.lines.size).toBe(1);
+    expect(blf.lines.get('1001')?.state).toBe('unknown');
+    transport.notify('1001', info(1, [['a', 'confirmed']]));
+    expect(blf.lines.get('1001')?.state).toBe('busy');
+    expect(blf.lines.has('9999')).toBe(false);
+  });
+
   it('hears a platform that answers before subscribe returned', async () => {
     const { transport, blf, seen } = rig();
     transport.atOnce = (handlers) => {
