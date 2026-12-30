@@ -4,10 +4,94 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VoiceML RTC: preflight and audio</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin-bottom: 1rem; }
+      input, select { padding: 0.3rem; max-width: 100%; }
+      button { margin: 0.2rem 0.2rem 0.2rem 0; padding: 0.3rem 0.8rem; }
+      table { border-collapse: collapse; margin-top: 0.5rem; font-size: 0.9rem; }
+      th, td { border: 1px solid #ccc; padding: 0.2rem 0.5rem; text-align: left; vertical-align: top; }
+      th { font-weight: 500; }
+      meter { width: 14rem; vertical-align: middle; }
+      pre { background: #f4f4f4; height: 12rem; overflow-y: auto; padding: 0.5rem; font-size: 0.85rem; white-space: pre-wrap; }
+      [hidden] { display: none !important; }
+    </style>
   </head>
   <body>
     <h1>Preflight and audio</h1>
-    <p id="status"></p>
+
+    <p><label>Identity <input id="identity" value="alice" /></label></p>
+
+    <fieldset>
+      <legend>1. Preflight test <strong id="preflight-status">not started</strong></legend>
+      <label><input type="checkbox" id="fake-mic" checked /> Send a test tone instead of the microphone (ends by itself after 20 seconds)</label>
+      <div>
+        <button id="preflight-start">Start test</button>
+        <button id="preflight-stop" disabled>Stop test</button>
+      </div>
+      <p id="preflight-sample"></p>
+      <p id="preflight-result" role="status"></p>
+      <table id="preflight-report" hidden></table>
+    </fieldset>
+
+    <fieldset>
+      <legend>2. Audio devices <strong id="device-state">not set up</strong></legend>
+      <button id="setup">Set up audio</button>
+      <button id="signout" disabled>Sign out</button>
+
+      <h3>Microphone permission</h3>
+      <button id="permission-check" disabled>Check</button>
+      <button id="permission-request" disabled>Ask for access</button>
+      <p id="permission-result" role="status"></p>
+      <ul id="permission-steps"></ul>
+
+      <h3>Devices</h3>
+      <p><label>Microphone <select id="microphone" disabled></select></label></p>
+      <p><label>Speaker <select id="speaker" disabled></select></label></p>
+      <p id="device-note"></p>
+
+      <h3>Tests</h3>
+      <p>
+        <button id="test-microphone" disabled>Test microphone</button>
+        <meter id="level" min="0" max="1" value="0">0</meter>
+      </p>
+      <p id="microphone-result" role="status"></p>
+      <p><button id="test-output" disabled>Play test tone</button></p>
+      <p id="output-result" role="status"></p>
+
+      <h3>Diagnostics</h3>
+      <label><input type="checkbox" id="include-input" /> Include the microphone test</label>
+      <label><input type="checkbox" id="include-output" /> Include the test tone</label>
+      <div><button id="diagnostics" disabled>Run diagnostics</button></div>
+      <table id="diagnostics-report" hidden></table>
+    </fieldset>
+
+    <fieldset>
+      <legend>3. Call and feedback <strong id="call-state">none</strong></legend>
+      <label>To <input id="to" placeholder="+12025550123 or client:bob" /></label>
+      <button id="call" disabled>Call</button>
+      <button id="hangup" disabled>Hang up</button>
+
+      <form id="feedback" hidden>
+        <p>How was the call?</p>
+        <label>Score
+          <select id="score">
+            <option value="5">5 (excellent)</option>
+            <option value="4">4</option>
+            <option value="3">3</option>
+            <option value="2">2</option>
+            <option value="1">1 (bad)</option>
+          </select>
+        </label>
+        <label>Issue <select id="issue"></select></label>
+        <button type="submit">Send feedback</button>
+        <button type="button" id="feedback-skip">No thanks</button>
+      </form>
+      <p id="feedback-result" role="status"></p>
+    </fieldset>
+
+    <pre id="log"></pre>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>
