@@ -51,9 +51,22 @@ describe('the XML reader', () => {
     ['a unit separator control', '<a>&#x1F;</a>'],
     ['a decimal control', '<a>&#1;</a>'],
     ['a character reference of letters', '<a>&#xyz;</a>'],
+    ['a literal C0 control', '<a>\x07</a>'],
+    ['a literal noncharacter in an attribute', '<a b="\uFFFE"/>'],
+    ['a literal lone surrogate', '<a>\uD800</a>'],
+    ['a literal control in a comment', '<!-- \x07 --><a/>'],
+    ['a literal control in CDATA', '<a><![CDATA[\x07]]></a>'],
+    ['a literal control in an instruction', '<?pi \x07?><a/>'],
+    ['a literal control in a name', '<a\x07/>'],
     ['a document type', '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>'],
   ])('refuses %s', (_what, source) => {
     expect(() => parseXml(source)).toThrow(SyntaxError);
+  });
+
+  it('accepts legal literal characters, including U+0085 and a surrogate pair', () => {
+    const root = parseXml('<a b="\t\u0085😀">\u0085😀\uFFFD</a>');
+    expect(root.attributes.get('b')).toBe('\t\u0085😀');
+    expect(root.text).toBe('\u0085😀\uFFFD');
   });
 
   it.each([

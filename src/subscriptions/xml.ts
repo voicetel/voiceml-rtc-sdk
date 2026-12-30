@@ -61,8 +61,19 @@ function isXmlChar(code: number): boolean {
     (code >= 0x10000 && code <= 0x10ffff);
 }
 
+/** Refuses literal characters outside XML 1.0 Char; a surrogate pair is one allowed character. */
+function legal(text: string): string {
+  for (const symbol of text) {
+    if (!isXmlChar(symbol.codePointAt(0)!)) {
+      malformed('a character that is not allowed in XML');
+    }
+  }
+  return text;
+}
+
 /** Replaces the character references and the five entities XML defines. */
 function decode(text: string): string {
+  legal(text);
   const [first, ...rest] = text.split('&');
   return first + rest.map((part) => {
     const end = part.indexOf(';');
@@ -104,11 +115,11 @@ class Reader {
 
   private markup(): void {
     if (this.skips('<!--')) {
-      this.upTo('-->');
+      legal(this.upTo('-->'));
     } else if (this.skips('<![CDATA[')) {
-      this.inner.raw += this.upTo(']]>');
+      this.inner.raw += legal(this.upTo(']]>'));
     } else if (this.skips('<?')) {
-      this.upTo('?>');
+      legal(this.upTo('?>'));
     } else if (this.skips('<!')) {
       malformed('a document type declaration is not read');
     } else if (this.skips('</')) {
@@ -171,7 +182,7 @@ class Reader {
     while (this.at < this.source.length && !NAME_END.includes(this.source[this.at])) {
       this.at += 1;
     }
-    return this.at > start ? this.source.slice(start, this.at) : malformed('a name is missing');
+    return this.at > start ? legal(this.source.slice(start, this.at)) : malformed('a name is missing');
   }
 
   /** Skips white space, and says whether there was any. */
