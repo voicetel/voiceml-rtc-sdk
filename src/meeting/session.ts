@@ -549,7 +549,6 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         publisher: this.publisher,
         subscriber: this.subscriber,
         getState: () => this.stateValue,
-        getLocal: () => this.model.localView(),
         getPolicy: () => clonePolicy(this.policyValue),
         getView: () => this.model.view(),
       });

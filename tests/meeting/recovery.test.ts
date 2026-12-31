@@ -17,7 +17,6 @@ import {
   MeetingError,
   MeetingState,
   type MeetingErrorCode,
-  type MeetingLocalSnapshot,
   type MeetingParticipantsView,
   type MeetingPolicy,
   type MeetingState as MeetingStateValue,
@@ -47,14 +46,6 @@ function view(): MeetingParticipantsView {
   };
 }
 
-function local(overrides: Partial<MeetingLocalSnapshot> = {}): MeetingLocalSnapshot {
-  return {
-    participantId: 'p1', role: 'member', displayName: 'Alice',
-    micMuted: false, cameraOff: false, hand: false, sharingScreen: true,
-    ...overrides,
-  };
-}
-
 interface Tools {
   recovery: MeetingRecovery;
   context: MeetingRecoveryContext;
@@ -65,11 +56,9 @@ interface Tools {
   setMicrophoneEnabled: ReturnType<typeof vi.fn>;
   stopVideo: ReturnType<typeof vi.fn>;
   stopScreenShare: ReturnType<typeof vi.fn>;
-  setLocal(local: MeetingLocalSnapshot): void;
 }
 
-function makeTools(options: { local?: MeetingLocalSnapshot } = {}): Tools {
-  let currentLocal = options.local ?? local();
+function makeTools(): Tools {
   const reconnect = vi.fn(async () => undefined);
   const end = vi.fn();
   const reset = vi.fn();
@@ -115,14 +104,12 @@ function makeTools(options: { local?: MeetingLocalSnapshot } = {}): Tools {
     publisher,
     subscriber,
     getState: () => MeetingState.Connected,
-    getLocal: () => currentLocal,
     getPolicy: () => policy(),
     getView: () => view(),
   };
   const recovery = createRecovery(context);
   return {
     recovery, context, reconnect, end, reset, restore, setMicrophoneEnabled, stopVideo, stopScreenShare,
-    setLocal: (next) => { currentLocal = next; },
   };
 }
 
@@ -161,9 +148,9 @@ afterEach(async () => {
 });
 
 describe('recovery controller', () => {
-  it('resets, reconnects, restores and applies forced local state in order', async () => {
+  it('resets, reconnects and restores in order, and leaves what is live to the publisher', async () => {
     vi.useFakeTimers();
-    const tools = makeTools({ local: local({ micMuted: true, cameraOff: true, sharingScreen: false }) });
+    const tools = makeTools();
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
     await flush();
     expect(tools.reconnect).not.toHaveBeenCalled();
@@ -172,20 +159,13 @@ describe('recovery controller', () => {
     expect(tools.reset).toHaveBeenCalledTimes(1);
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
     expect(tools.restore).toHaveBeenCalledTimes(1);
-    expect(tools.setMicrophoneEnabled).toHaveBeenCalledWith(false);
-    expect(tools.stopVideo).toHaveBeenCalledTimes(1);
-    expect(tools.stopScreenShare).toHaveBeenCalledTimes(1);
+    expect(tools.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(tools.stopVideo).not.toHaveBeenCalled();
+    expect(tools.stopScreenShare).not.toHaveBeenCalled();
     expect(tools.end).not.toHaveBeenCalled();
     expect(tools.reset.mock.invocationCallOrder[0]).toBeLessThan(tools.reconnect.mock.invocationCallOrder[0]!);
     expect(tools.reconnect.mock.invocationCallOrder[0]).toBeLessThan(tools.restore.mock.invocationCallOrder[0]!);
 
-    const relaxed = makeTools({ local: local({ micMuted: false, cameraOff: false, sharingScreen: true }) });
-    relaxed.recovery.onDisconnected({ code: 4000, reason: 'lost' });
-    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
-    await flush();
-    expect(relaxed.setMicrophoneEnabled).not.toHaveBeenCalled();
-    expect(relaxed.stopVideo).not.toHaveBeenCalled();
-    expect(relaxed.stopScreenShare).not.toHaveBeenCalled();
     tools.recovery.onConnected();
     tools.recovery.destroy();
   });

@@ -2,6 +2,15 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A screen share goes on through a reconnect.** The SDK stopped it once the
+  session was connected again.
+- **A camera or screen share started right after a reconnect is no longer
+  cancelled.** The SDK turned it off again because it had been off before.
+
 ## [0.10.4] - 2026-12-31
 
 ### Added
