@@ -320,9 +320,10 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     return cloneCapabilities(this.capabilitiesValue);
   }
 
-  /** Turns the local microphone on or off (a publishing task captures it). */
+  /** Turns the local microphone on or off. Off acts at once, also while the session reconnects. */
   async setMicrophoneEnabled(enabled: boolean): Promise<MeetingActionResult> {
-    this.requireConnected();
+    if (enabled) this.requireConnected();
+    else this.requireJoined();
     return this.publisher!.setMicrophoneEnabled(enabled);
   }
 
@@ -331,8 +332,9 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     return this.publisher!.startVideo();
   }
 
+  /** Turns the camera off at once, also while the session reconnects. */
   async stopVideo(): Promise<MeetingActionResult> {
-    this.requireConnected();
+    this.requireJoined();
     return this.publisher!.stopVideo();
   }
 
@@ -341,8 +343,9 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     return this.publisher!.startScreenShare();
   }
 
+  /** Ends the screen share at once, also while the session reconnects. */
   async stopScreenShare(): Promise<MeetingActionResult> {
-    this.requireConnected();
+    this.requireJoined();
     return this.publisher!.stopScreenShare();
   }
 
@@ -936,6 +939,11 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (this.model.setLocalPatch(patch)) {
       this.emitParticipants();
     }
+  }
+
+  /** Turning something off is never refused to somebody who is in the meeting. */
+  private requireJoined(): void {
+    if (this.stateValue !== MeetingState.Reconnecting) this.requireConnected();
   }
 
   private requireConnected(): void {

@@ -111,6 +111,8 @@ interface ManagedTrack {
   trackId?: string;
   /** The service closed this publication: the capture is kept, and has to be published again to be received. */
   closed?: boolean;
+  /** Turned off while a queued step ran: its capture has ended, and the next step removes it. */
+  stopped?: boolean;
   onEnded?: (() => void) | undefined;
 }
 
@@ -140,6 +142,8 @@ interface StartFlight {
   superseded: boolean;
   /** A device choice made while the capture waited: it replaces the start, which reports its result. */
   successor: Promise<MeetingActionResult> | undefined;
+  /** For an unmute: how many mutes were asked for before it. A later mute wins. */
+  mutes?: number;
 }
 
 /** What applying a start settles with: a result, or the start that replaced it. */
@@ -325,6 +329,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private micMuted = false;
   /** Counts a host's microphone mutes, so an unmute can tell one that arrived while it published. */
   private forcedMicrophoneMutes = 0;
+  /** Counts the mutes asked for here, so an unmute still waiting cannot undo a later one. */
+  private muteRequests = 0;
   private selectedCameraId: string | undefined;
   private selectedMicrophoneId: string | undefined;
   private adoptRequested = false;
@@ -696,7 +702,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.detachEnded(managed);
       this.managed.delete(managed.source);
       await this.deactivateTransceiver(managed);
-      stopTrack(managed.track);
+      if (managed.stopped !== true) stopTrack(managed.track);
     }
     const removedSources = removed.map((managed) => managed.source);
     // Finish every local notification before negotiating the removal. In
@@ -707,19 +713,26 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     });
     detached(() => this.updateLocals());
     detached(() => this.patchForSources(removedSources));
-    const state: MeetingStateRequest = {};
-    if (removedSources.includes('mic')) state.micMuted = true;
-    if (removedSources.includes('camera')) state.cameraOff = true;
-    if (state.micMuted !== undefined || state.cameraOff !== undefined) {
-      await this.reportState(state);
-    }
+    await this.reportOff(removedSources);
+    // restore() publishes on a new connection, without what was removed here.
+    if (this.isReconnecting()) return ok();
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
     return this.negotiateUnpublish(mids);
   }
 
+  /** Tells the service what is off. A restore waits behind this step, so the step does not wait for the old connection. */
+  private async reportOff(sources: MeetingSource[]): Promise<void> {
+    const state: MeetingStateRequest = {};
+    if (sources.includes('mic')) state.micMuted = true;
+    if (sources.includes('camera')) state.cameraOff = true;
+    if (Object.keys(state).length === 0) return;
+    const reported = this.reportState(state);
+    if (!this.isReconnecting()) await reported;
+  }
+
   /** Brings the application's list in line with the managed tracks, and tells it when that changed the list. */
   private updateLocals(): void {
-    const next = [...this.managed.values()].map((managed) => (
+    const next = [...this.managed.values()].filter((managed) => managed.stopped !== true).map((managed) => (
       this.locals.find((local) => local.source === managed.source && local.track === managed.track) ?? localTrackOf(managed)
     ));
     if (next.length === this.locals.length && next.every((local) => this.locals.includes(local))) {
@@ -803,7 +816,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   /** Starts a source: the capture waits outside the queue, and only the step that applies it is queued. */
   private startSource(source: StartSource, unmute = false): Promise<MeetingActionResult> {
-    const flight: StartFlight = { superseded: false, successor: undefined };
+    const flight: StartFlight = { superseded: false, successor: undefined, mutes: this.muteRequests };
     return this.beginStart(source, flight, unmute);
   }
 
@@ -837,10 +850,10 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (this.isClosed()) return closedFailure();
     if (source !== 'mic' && !this.videoAllowed()) return this.modeFailure(source);
     const active = this.managed.get(source);
-    if (active !== undefined) return unmute ? this.unmuteMicrophone(active) : ok();
+    if (active !== undefined) return unmute ? this.unmuteMicrophone(active, flight) : ok();
     // The intent to be live is recorded in call order, so a mute that arrives
     // while the microphone is captured is the later word and the track is muted.
-    if (unmute) this.micMuted = false;
+    if (unmute && flight.mutes === this.muteRequests) this.micMuted = false;
     this.trackStart(source, flight);
     return undefined;
   }
@@ -910,12 +923,41 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   setMicrophoneEnabled(enabled: boolean): Promise<MeetingActionResult> {
     if (!enabled) {
+      this.muteAtOnce();
       return this.run(async () => {
         if (this.isClosed()) return closedFailure();
         return this.muteMicrophone();
       });
     }
     return this.startSource('mic', true);
+  }
+
+  /** Nothing more is recorded from here on, whatever step the queue is on. The queued step tells the service. */
+  private muteAtOnce(): void {
+    if (this.isClosed()) return;
+    this.muteRequests++;
+    this.micMuted = true;
+    const mic = this.managed.get('mic');
+    if (mic !== undefined) mic.track.enabled = false;
+  }
+
+  /**
+   * Ends the capture of these sources at once, whatever step the queue is on,
+   * and keeps a restore from publishing them. Returns whether there was one:
+   * a restore may have dropped it by the time the queued step looks for it.
+   */
+  private stopAtOnce(sources: MeetingSource[]): boolean {
+    let found = false;
+    for (const source of sources) {
+      const managed = this.managed.get(source);
+      if (managed === undefined || managed.stopped === true) continue;
+      found = true;
+      managed.stopped = true;
+      this.detachEnded(managed);
+      stopTrack(managed.track);
+    }
+    if (found) detached(() => this.updateLocals());
+    return found;
   }
 
   private async muteMicrophone(): Promise<MeetingActionResult> {
@@ -925,15 +967,16 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       managed.track.enabled = false;
     }
     detached(() => this.context.onLocalPatch({ micMuted: true }));
-    await this.reportState({ micMuted: true });
+    await this.reportOff(['mic']);
     return ok();
   }
 
-  private async unmuteMicrophone(managed: ManagedTrack): Promise<MeetingActionResult> {
+  private async unmuteMicrophone(managed: ManagedTrack, flight: StartFlight): Promise<MeetingActionResult> {
     if (managed.closed === true) {
       const published = await this.republishMicrophone(managed);
       if (published.status !== 'ok') return published;
     }
+    if (flight.mutes !== this.muteRequests) return ok();
     managed.track.enabled = true;
     this.micMuted = false;
     detached(() => this.context.onLocalPatch({ micMuted: false }));
@@ -983,10 +1026,21 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   stopVideo(): Promise<MeetingActionResult> {
+    return this.stopSource('camera', ['camera']);
+  }
+
+  private stopSource(source: 'camera' | 'screen', sources: MeetingSource[]): Promise<MeetingActionResult> {
+    this.supersede(source);
+    const stopped = !this.isClosed() && this.stopAtOnce(sources);
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
-      this.supersede('camera');
-      return this.removeSources(['camera']);
+      this.supersede(source);
+      if (stopped && !this.managed.has(source)) {
+        // A restore that ran meanwhile has already left it out.
+        detached(() => this.patchForSources(sources));
+        await this.reportOff([source]);
+      }
+      return this.removeSources(sources);
     });
   }
 
@@ -1013,11 +1067,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   stopScreenShare(): Promise<MeetingActionResult> {
-    return this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      this.supersede('screen');
-      return this.removeSources(['screen', 'screenAudio']);
-    });
+    return this.stopSource('screen', ['screen', 'screenAudio']);
   }
 
   private validateDeviceId(deviceId: string): MeetingActionResult | undefined {
@@ -1044,7 +1094,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       return closedFailure();
     }
     const current = this.managed.get(source);
-    if (current === undefined) {
+    if (current === undefined || current.stopped === true) {
       // The source was removed while the device was captured: keep the choice for its next start.
       this.rememberDevice(source, deviceId);
       stopStream(outcome.stream);
@@ -1083,10 +1133,20 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       stopStream(outcome.stream);
       return failed('The selected device could not replace the active track.', error);
     }
-    if (this.isClosed()) {
-      // The close stopped the track it knew; this one came too late for it.
+    return this.finishReplacement(current, source, outcome, deviceId);
+  }
+
+  /** The close or a stop may have ended the track it knew meanwhile: this one came too late for it. */
+  private finishReplacement(
+    current: ManagedTrack,
+    source: ReplaceSource,
+    outcome: CaptureOutcome,
+    deviceId: string,
+  ): MeetingActionResult {
+    if (this.isClosed() || current.stopped === true) {
+      this.rememberDevice(source, deviceId);
       stopStream(outcome.stream);
-      return closedFailure();
+      return this.isClosed() ? closedFailure() : ok();
     }
     this.commitReplacement(current, outcome, deviceId);
     return ok();
@@ -1279,7 +1339,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
       this.reopened = false;
-      const active = [...this.managed.values()].map((managed) => ({
+      const active = [...this.managed.values()].filter((managed) => managed.stopped !== true).map((managed) => ({
         source: managed.source, track: managed.track, stream: managed.stream,
       }));
       for (const managed of this.managed.values()) {
