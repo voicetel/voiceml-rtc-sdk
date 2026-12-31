@@ -220,6 +220,15 @@ export class SubscriptionManager {
     return resolveTarget(target, this.home(), splitAddress(this.own())?.domain).address;
   }
 
+  /** The lasting address a target is placed at now, when it can be placed. */
+  addressOf(target: string): string | undefined {
+    try {
+      return this.placed(target);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Whether the transport can subscribe and publish. */
   get capabilities(): { readonly subscriptions: boolean; readonly publish: boolean } {
     const declared = this.transport.capabilities;

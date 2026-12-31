@@ -164,6 +164,26 @@ describe('watching lines', () => {
     expect(blf.lines.size).toBe(0);
   });
 
+  it('drops an evicted refused line on unwatch with another spelling of its target', async () => {
+    const cases: Array<[string, string]> = [
+      [address('1002'), '1002'],
+      ['1002', address('1002')],
+    ];
+    for (const [watched, unwatched] of cases) {
+      const { transport, blf, seen } = rig({ maxSubscriptions: 1 });
+      await expect(blf.watch([watched])).resolves.toEqual({ status: 'ok' });
+      transport.state('1002', 'terminated', { reason: 'refused', status: 404 });
+      await expect(blf.watch(['1003'])).resolves.toEqual({ status: 'ok' });
+      transport.state('1003', 'terminated', { reason: 'refused', status: 404 });
+      expect(blf.lines.has(watched)).toBe(true);
+      expect(seen()).toEqual([`${watched} unknown refused`, '1003 unknown refused']);
+
+      await expect(blf.unwatch([unwatched])).resolves.toEqual({ status: 'ok' });
+      expect([...blf.lines.keys()]).toEqual(['1003']);
+      expect(seen()).toEqual([]);
+    }
+  });
+
   it('is over with the device', async () => {
     const { transport, device, blf, seen } = await watching('1001');
     device.destroy();

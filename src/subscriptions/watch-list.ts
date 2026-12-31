@@ -103,17 +103,32 @@ export class WatchList<Known, Entry extends WatchedEntry> {
       return;
     }
     const watches = new Map(this.manager.all(this.options.event).map((watch) => [watch.address, watch]));
-    this.dropAbsent(watches, prune);
+    this.dropAbsent(watches, prune, this.pruneAddresses(prune));
     this.takeOn(watches);
   }
 
+  /** The resolved addresses of explicit unwatch targets, when they can be placed. */
+  private pruneAddresses(prune: true | readonly string[]): ReadonlySet<string> | undefined {
+    if (prune === true) {
+      return undefined;
+    }
+    const resolved = new Set<string>();
+    for (const target of prune) {
+      const address = this.manager.addressOf(target);
+      if (address !== undefined) {
+        resolved.add(address);
+      }
+    }
+    return resolved;
+  }
+
   /** Lets go of rows the manager no longer has, except refused rows the cap forgot until asked. */
-  private dropAbsent(watches: Map<string, Watch>, prune: true | readonly string[]): void {
+  private dropAbsent(watches: Map<string, Watch>, prune: true | readonly string[], resolved: ReadonlySet<string> | undefined): void {
     for (const [address, { entry }] of this.rows) {
       if (watches.has(address)) {
         continue;
       }
-      if (entry.subscription === 'refused' && !this.asked(entry, address, prune)) {
+      if (entry.subscription === 'refused' && !this.asked(entry, address, prune, resolved)) {
         continue;
       }
       this.rows.delete(address);
@@ -121,8 +136,8 @@ export class WatchList<Known, Entry extends WatchedEntry> {
     }
   }
 
-  private asked(entry: Entry, address: string, prune: true | readonly string[]): boolean {
-    return prune === true || prune.includes(entry.target) || prune.includes(address);
+  private asked(entry: Entry, address: string, prune: true | readonly string[], resolved: ReadonlySet<string> | undefined): boolean {
+    return prune === true || prune.includes(entry.target) || prune.includes(address) || resolved?.has(address) === true;
   }
 
   /** Adds the manager's watches and brings existing rows in line with their current state. */
