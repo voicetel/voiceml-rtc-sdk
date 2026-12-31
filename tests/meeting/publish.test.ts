@@ -483,7 +483,8 @@ describe('camera and screen publishing', () => {
     expect(result).toMatchObject({ status: 'failed', reason: 'The meeting media could not be published.' });
     expect(result.originalError).toBeInstanceOf(Error);
     expect(failedCamera.track.stopCount).toBe(1);
-    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.stopped).toBe(1);
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.sender.track).toBeNull();
     expect(failure.patches.at(-1)).toEqual({ cameraOff: true });
   });
 
@@ -559,7 +560,8 @@ describe('camera and screen publishing', () => {
     expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1', 'mid-2'] });
     expect(screen.video.stopCount).toBe(1);
     expect(screen.audio[0]?.stopCount).toBe(1);
-    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 0 && transceiver.direction === 'inactive')).toBe(true);
+    expect(pc.transceivers.every((transceiver) => transceiver.sender.track === null)).toBe(true);
     expect(h.patches.at(-1)).toEqual({ sharingScreen: false });
 
     // Stop again is a no-op.
@@ -599,7 +601,8 @@ describe('camera and screen publishing', () => {
     const stopped = await failure.publisher.stopScreenShare();
     expect(stopped).toMatchObject({ status: 'failed', reason: 'The meeting media could not be unpublished.' });
     expect(screen2.video.stopCount).toBe(1);
-    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.stopped).toBe(1);
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.sender.track).toBeNull();
   });
 
   it('auto-starts requested video and stops a pending screen capture after destroy', async () => {
@@ -623,6 +626,33 @@ describe('camera and screen publishing', () => {
   });
 });
 
+describe('renegotiating a published track without stopping its transceiver', () => {
+  it('keeps a camera that was the first transceiver in the BUNDLE group when it is stopped and started again', async () => {
+    const h = harness();
+    const first = videoStream('first-camera');
+    h.media.queueVideo(first.stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers).toHaveLength(1);
+
+    expect(await h.publisher.stopVideo()).toEqual({ status: 'ok' });
+    expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1'] });
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
+    expect(pc.transceivers[0]!.sender.track).toBeNull();
+    expect(first.track.stopCount).toBe(1);
+
+    const second = videoStream('second-camera');
+    h.media.queueVideo(second.stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    expect(h.publishRequests[1]).toMatchObject({ tracks: [{ mid: 'mid-2', source: 'camera' }] });
+    expect(pc.transceivers.map((transceiver) => [transceiver.mid, transceiver.stopped, transceiver.direction])).toEqual([
+      ['mid-1', 0, 'inactive'],
+      ['mid-2', 0, 'sendonly'],
+    ]);
+    expect(pc.transceivers[1]!.sender.track).toBe(second.track);
+  });
+});
+
 describe('a microphone muted by a host', () => {
   /** The service closes the publication of a microphone a host mutes, and says so with this event. */
   async function hostMuted(): Promise<{ h: Harness; mic: ReturnType<typeof audioStream>; pc: FakeRTCPeerConnection }> {
@@ -639,7 +669,8 @@ describe('a microphone muted by a host', () => {
     const { h, mic, pc } = await hostMuted();
     expect(mic.track.enabled).toBe(false);
     expect(mic.track.stopCount).toBe(0);
-    expect(pc.transceivers[0]!.stopped).toBe(1);
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
+    expect(pc.transceivers[0]!.sender.track).toBeNull();
     expect(h.patches.at(-1)).toEqual({ micMuted: true });
     expect(h.publisher.getLocalAudioTrack()).toBe(mic.track);
 
@@ -648,6 +679,10 @@ describe('a microphone muted by a host', () => {
     expect(h.publishRequests.map((request) => request.tracks)).toEqual([
       [{ mid: 'mid-1', source: 'mic' }], [{ mid: 'mid-2', source: 'mic' }],
     ]);
+    expect(pc.transceivers.map((transceiver) => transceiver.mid)).toEqual(['mid-1', 'mid-2']);
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
+    expect(pc.transceivers[1]).toMatchObject({ stopped: 0, direction: 'sendonly' });
+    expect(pc.transceivers[1]!.sender.track).toBe(mic.track);
     expect(mic.track.enabled).toBe(true);
     expect(h.patches.at(-1)).toEqual({ micMuted: false });
     expect(h.stateRequests.at(-1)).toEqual({ micMuted: false });
@@ -1220,7 +1255,7 @@ describe('a capture that waits on the user', () => {
     pending.resolve(late.stream);
     expect(await selecting).toEqual({ status: 'ok' });
     expect(late.track.stopCount).toBe(1);
-    expect(FakeRTCPeerConnection.instances[0]?.transceivers[1]?.sender.replaceCalls).toEqual([]);
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[1]?.sender.replaceCalls).toEqual([null]);
     expect(h.publishRequests).toHaveLength(3);
   });
 
@@ -1897,7 +1932,7 @@ describe('listener failures during meeting media changes', () => {
     throwing = true;
     await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
     expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1']);
-    expect(pc.transceivers[0]?.stopped).toBe(1);
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
     expect(camera.track.stopCount).toBe(1);
     expect(h.patches.at(-1)).toEqual({ cameraOff: true });
     expect(h.publisher.getLocalTracks()).toEqual([]);
@@ -1926,7 +1961,7 @@ describe('listener failures during meeting media changes', () => {
     throwing = true;
     await expect(h.publisher.stopScreenShare()).resolves.toEqual({ status: 'ok' });
     expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1', 'mid-2']);
-    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 0 && transceiver.direction === 'inactive')).toBe(true);
     expect(h.patches.at(-1)).toEqual({ sharingScreen: false });
     expect(h.publisher.getLocalTracks()).toEqual([]);
     expect(errors).toContain(trackError);
@@ -1955,7 +1990,7 @@ describe('listener failures during meeting media changes', () => {
     camera.track.end();
     await waitFor(() => h.unpublishRequests.length === 1);
     expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1']);
-    expect(pc.transceivers[0]?.stopped).toBe(1);
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
     expect(h.patches.at(-1)).toEqual({ cameraOff: true });
     expect(errors).toContain(trackError);
     expect(errors).toContain(patchError);
@@ -1984,7 +2019,7 @@ describe('listener failures during meeting media changes', () => {
     h.publisher.onMuted({ participantId: 'p1', camera: true, screen: true });
     await waitFor(() => h.unpublishRequests.length === 1);
     expect(h.unpublishRequests[0]?.mids).toEqual(expect.arrayContaining(['mid-1', 'mid-2', 'mid-3']));
-    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 0 && transceiver.direction === 'inactive')).toBe(true);
     expect(h.patches.at(-1)).toEqual({ cameraOff: true, sharingScreen: false });
     expect(errors).toContain(trackError);
     expect(errors).toContain(patchError);
