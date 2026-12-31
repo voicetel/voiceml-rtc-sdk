@@ -112,8 +112,13 @@ export const BUNDLES = Object.freeze({
  *
  * The local tracks of a meeting, for a self view, bring the bundle to about
  * 669,200 bytes minified; that limit rises for them.
+ *
+ * Reporting a meeting's published mute and camera state on adoption, stop,
+ * ended track and forced removal, and keeping the local microphone and camera
+ * intent across a reconnect so the server is told it, brings the bundle to
+ * 670,506 bytes minified; the minified limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 670_000, gzipped: 170_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 671_000, gzipped: 170_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
