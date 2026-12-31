@@ -1219,4 +1219,59 @@ describe('listener failures in session event handling', () => {
     expect(session.localTracks.map((track) => track.source)).toEqual(['camera']);
     expect(errors).toContain(trackError);
   });
+
+  it('keeps the local microphone and camera intent across a reconnect and reports it to the server', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const preview = Meeting.createPreview();
+    const previewTrack = new FakeMediaTrack('audio', 'reconnect-intent-mic');
+    media.queueAudio(new FakeMediaStream([previewTrack]));
+    await expect(preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+    const cameraTrack = new FakeMediaTrack('video', 'reconnect-intent-camera');
+    media.queueVideo(new FakeMediaStream([cameraTrack]));
+
+    const server = await startServer();
+    server.snapshot = {
+      roomId: 'room-1',
+      code: 'abc',
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: true, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [],
+    };
+    const session = await openSession(server, { audio: true, preview });
+    session.on('error', () => undefined);
+    await waitFor(() => session.localTracks.length === 1 && server.requestsFor('publish').length === 1 &&
+      server.requestsFor('state').length > 0);
+    expect(session.local).toMatchObject({ micMuted: false, cameraOff: false });
+    expect(previewTrack.enabled).toBe(true);
+    expect(server.lastRequest('state')?.body).toEqual({ micMuted: false });
+
+    await expect(session.startVideo()).resolves.toEqual({ status: 'ok' });
+    expect(previewTrack.enabled).toBe(true);
+
+    server.snapshot = {
+      ...server.snapshot,
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: true, cameraOff: true, hand: false, speaking: false } },
+      ],
+    };
+    const stateBefore = server.requestsFor('state').length;
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Connected &&
+      server.requestsFor('session').length === 2 &&
+      server.requestsFor('publish').length === 3 &&
+      server.requestsFor('state').length > stateBefore);
+    expect(session.local).toMatchObject({ micMuted: false, cameraOff: false });
+    expect(session.localTracks.map((track) => track.source)).toEqual(['mic', 'camera']);
+    expect(previewTrack.enabled).toBe(true);
+    expect(previewTrack.stopCount).toBe(0);
+    expect(cameraTrack.stopCount).toBe(0);
+    expect(server.lastRequest('state')?.body).toEqual({ micMuted: false, cameraOff: false });
+    expect(server.lastRequest('publish')?.body).toMatchObject({
+      tracks: [{ source: 'mic' }, { source: 'camera' }],
+    });
+  });
 });
