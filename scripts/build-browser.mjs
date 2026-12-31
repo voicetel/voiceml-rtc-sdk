@@ -122,8 +122,13 @@ export const BUNDLES = Object.freeze({
  * with the capture kept meanwhile and the same re-checks as a late one, brings
  * the bundle to about 672,600 bytes minified and 170,200 gzipped; both limits
  * rise for it.
+ *
+ * Trying a failed presence refresh again, telling the holder when it is given
+ * up, and removing a publication under the entity tag of a change that was
+ * still under way bring the bundle to about 674,800 bytes minified; the
+ * minified limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 673_000, gzipped: 171_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 676_000, gzipped: 171_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
