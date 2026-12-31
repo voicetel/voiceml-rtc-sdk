@@ -16,6 +16,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A meeting keeps its publish connection when a microphone, camera or screen
+  share ends.** Ending a publication deactivates its transceiver in place
+  instead of stopping it, so the next offer keeps the BUNDLE and ICE transport
+  the SFU knows. Previously a host-muted microphone that was published again,
+  or a camera stopped and started again, reset the browser connection; the
+  SFU lost the session and could not subscribe to the new track.
 - **A device switch in a meeting that completes after leaving stops the new
   capture.** The camera or microphone it had opened kept running.
 

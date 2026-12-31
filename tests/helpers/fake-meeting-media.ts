@@ -161,6 +161,7 @@ export class FakeSender {
 export class FakeTransceiver {
   stopped = 0;
   removed = false;
+  direction: RTCRtpTransceiverDirection = 'sendonly';
 
   constructor(
     readonly mid: string,

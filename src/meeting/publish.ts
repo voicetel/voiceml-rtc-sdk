@@ -536,7 +536,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return managed;
   }
 
-  private rollbackStaged(entries: TrackEntry[]): void {
+  private async rollbackStaged(entries: TrackEntry[]): Promise<void> {
     for (const entry of entries) {
       const managed = this.managed.get(entry.source);
       if (managed === undefined || managed.track !== entry.track) {
@@ -544,7 +544,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       }
       this.detachEnded(managed);
       this.managed.delete(entry.source);
-      this.stopTransceiver(managed);
+      await this.deactivateTransceiver(managed);
     }
   }
 
@@ -553,6 +553,22 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       managed.transceiver?.stop?.();
     } catch {
       // A stopped transceiver is fine.
+    }
+  }
+
+  /** Leaves a transceiver in the BUNDLE group without stopping it, so the ICE transport survives. */
+  private async deactivateTransceiver(managed: ManagedTrack): Promise<void> {
+    if (managed.sender !== undefined && typeof managed.sender.replaceTrack === 'function') {
+      try {
+        await managed.sender.replaceTrack(null);
+      } catch {
+        // A sender on a closed connection is fine.
+      }
+    }
+    try {
+      if (managed.transceiver !== undefined) managed.transceiver.direction = 'inactive';
+    } catch {
+      // A transceiver on a closed connection is fine.
     }
   }
 
@@ -565,14 +581,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     for (const entry of entries) {
       const managed = this.stageTrack(pc, entry);
       if (managed === undefined) {
-        this.rollbackStaged(entries);
+        await this.rollbackStaged(entries);
         return failed('The capture track could not be added to the publish connection.');
       }
       staged.push(managed);
     }
     const published = await this.negotiatePublish();
     if (published.status !== 'ok') {
-      this.rollbackStaged(entries);
+      await this.rollbackStaged(entries);
       return published;
     }
     // The publication is already applied. A listener failure is reported
@@ -600,14 +616,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     for (const managed of removed) {
       this.detachEnded(managed);
       this.managed.delete(managed.source);
+      await this.deactivateTransceiver(managed);
       stopTrack(managed.track);
-      if (managed.sender !== undefined) {
-        try {
-          this.pc?.removeTrack(managed.sender);
-        } catch {
-          // The sender may already be removed.
-        }
-      }
     }
     const removedSources = removed.map((managed) => managed.source);
     // Finish every local notification before negotiating the removal. In
@@ -619,11 +629,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     detached(() => this.updateLocals());
     detached(() => this.patchForSources(removedSources));
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
-    const result = await this.negotiateUnpublish(mids);
-    for (const managed of removed) {
-      this.stopTransceiver(managed);
-    }
-    return result;
+    return this.negotiateUnpublish(mids);
   }
 
   /** Brings the application's list in line with the managed tracks, and tells it when that changed the list. */
@@ -858,9 +864,9 @@ class BrowserMeetingPublisher implements MeetingPublisher {
    * is kept, muted, so an unmute asks for no permission again. Only the
    * publication the mute was about is given up, not one made since.
    */
-  private closeMicrophonePublication(mic: ManagedTrack): void {
+  private async closeMicrophonePublication(mic: ManagedTrack): Promise<void> {
     if (this.isClosed() || this.managed.get('mic') !== mic) return;
-    this.stopTransceiver(mic);
+    await this.deactivateTransceiver(mic);
     mic.closed = true;
     mic.transceiver = undefined;
     mic.sender = undefined;
