@@ -4,6 +4,9 @@ export class FakeMediaTrack {
   enabled = true;
   readyState: 'live' | 'ended' = 'live';
   readonly stopCalls: number[] = [];
+  /** The constraints asked of the track, and what the device answers them with. */
+  readonly constraintCalls: MediaTrackConstraints[] = [];
+  constraintReply: Promise<void> = Promise.resolve();
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly settings: MediaTrackSettings;
 
@@ -13,6 +16,11 @@ export class FakeMediaTrack {
 
   getSettings(): MediaTrackSettings {
     return { ...this.settings };
+  }
+
+  applyConstraints(constraints: MediaTrackConstraints): Promise<void> {
+    this.constraintCalls.push(constraints);
+    return this.constraintReply;
   }
 
   stop(): void {

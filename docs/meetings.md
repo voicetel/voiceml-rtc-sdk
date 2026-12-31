@@ -198,6 +198,10 @@ preview.stop();
   `startMicrophone()` or `startCamera()` again afterwards re-attaches it, so a
   preview may be reused after `stop()`. Once a session adopts a track,
   `preview.stop()` leaves that track running and the publisher owns it.
+- The preview captures the camera at 640x360 and 24 fps, before the session's
+  policy is known. An adopted camera is then asked for the policy's size and
+  rate. It is published without waiting for that, and keeps its picture when
+  the camera refuses.
 
 ### Self view
 
