@@ -19,6 +19,7 @@
 // closed session is sent nothing, has nothing applied to its connection and is
 // told nothing more about the local state.
 
+import { detached } from '../emitter.js';
 import {
   cameraConstraints,
   classifyCaptureResult,
@@ -574,10 +575,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.rollbackStaged(entries);
       return published;
     }
-    for (const entry of entries) {
-      if (entry.source === 'mic') this.context.onLocalAudioTrack(entry.track);
-    }
-    this.updateLocals();
+    // The publication is already applied. A listener failure is reported
+    // without turning a successful publish into a rejected action.
+    detached(() => {
+      for (const entry of entries) {
+        if (entry.source === 'mic') this.context.onLocalAudioTrack(entry.track);
+      }
+    });
+    detached(() => this.updateLocals());
     return published;
   }
 
@@ -605,9 +610,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       }
     }
     const removedSources = removed.map((managed) => managed.source);
-    if (removedSources.includes('mic')) this.context.onLocalAudioTrack(undefined);
-    this.updateLocals();
-    this.patchForSources(removedSources);
+    // Finish every local notification before negotiating the removal. In
+    // particular, a throwing participants or localTracks listener must not
+    // leave the service publication and the transceiver behind.
+    detached(() => {
+      if (removedSources.includes('mic')) this.context.onLocalAudioTrack(undefined);
+    });
+    detached(() => this.updateLocals());
+    detached(() => this.patchForSources(removedSources));
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
     const result = await this.negotiateUnpublish(mids);
     for (const managed of removed) {
@@ -670,17 +680,17 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     state?: MeetingStateRequest,
   ): Promise<MeetingActionResult> {
     if (!outcome.ok || outcome.stream === undefined || outcome.track === undefined) {
-      this.context.onLocalPatch(failurePatch);
+      detached(() => this.context.onLocalPatch(failurePatch));
       return outcome.result ?? failed('The capture returned no media.');
     }
     const added = await this.addTracks(entries);
     if (added.status !== 'ok') {
       stopStream(outcome.stream);
       // A closed session has no participants left to tell.
-      if (!this.isClosed()) this.context.onLocalPatch(failurePatch);
+      if (!this.isClosed()) detached(() => this.context.onLocalPatch(failurePatch));
       return added;
     }
-    this.context.onLocalPatch(successPatch);
+    detached(() => this.context.onLocalPatch(successPatch));
     if (state !== undefined) {
       await this.reportState(state);
     }
@@ -1101,7 +1111,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     const patch: MeetingLocalPatch = {};
     if (entries.some((entry) => entry.source === 'mic')) patch.micMuted = this.micMuted;
     if (entries.some((entry) => entry.source === 'camera')) patch.cameraOff = false;
-    if (Object.keys(patch).length > 0) this.context.onLocalPatch(patch);
+    if (Object.keys(patch).length > 0) detached(() => this.context.onLocalPatch(patch));
     return ok();
   }
 
