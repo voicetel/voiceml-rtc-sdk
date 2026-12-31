@@ -1304,7 +1304,12 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         this.keepTracksOnly(active);
         return failed('The active tracks could not be added to the new publish connection.');
       }
-      return this.negotiatePublish();
+      const restored = await this.negotiatePublish();
+      // The new session's snapshot was taken before the share was published again.
+      if (restored.status === 'ok' && this.managed.has('screen')) {
+        detached(() => this.context.onLocalPatch({ sharingScreen: true }));
+      }
+      return restored;
     });
   }
 

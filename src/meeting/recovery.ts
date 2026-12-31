@@ -1,9 +1,13 @@
 // The recovery implementation of a meeting session: reconnects after an
 // event-socket loss with exponential backoff, replaces the failed publish and
 // receive connections through the fresh session snapshot, restores active
-// publications without duplicates, applies forced mute/camera/screen state
-// locally, and treats removed, ended, unauthorized and blocked answers as
-// terminal with the error exposed.
+// publications without duplicates, and treats removed, ended, unauthorized and
+// blocked answers as terminal with the error exposed.
+//
+// What is live after a restore is the publisher's to say: a host's mute or stop
+// reaches it as an event, and it restores only what it still holds. Nothing is
+// stopped here from recorded state, which would undo what the person asked for
+// while the restore ran.
 
 import { reportUncaught } from '../emitter.js';
 import type { MeetingPublisher } from './publish.js';
@@ -11,7 +15,6 @@ import type { MeetingSubscriber } from './subscribe.js';
 import { MeetingError, MeetingState } from './types.js';
 import type {
   MeetingErrorCode,
-  MeetingLocalSnapshot,
   MeetingParticipantsView,
   MeetingPolicy,
 } from './types.js';
@@ -42,7 +45,6 @@ export interface MeetingRecoveryContext {
   readonly publisher: MeetingPublisher;
   readonly subscriber: MeetingSubscriber;
   getState(): MeetingState;
-  getLocal(): MeetingLocalSnapshot;
   getPolicy(): MeetingPolicy;
   getView(): MeetingParticipantsView;
 }
@@ -88,7 +90,7 @@ class RecoveryController implements MeetingRecovery {
 
   onConnected(): void {
     // Session.reconnect calls this before restoring the media; the backoff resets
-    // only after the whole attempt, including restore and forced-state sync, succeeds.
+    // only after the whole attempt, including the restore, succeeds.
   }
 
   destroy(): void {
@@ -169,7 +171,6 @@ class RecoveryController implements MeetingRecovery {
           cause: restored.originalError,
         });
       }
-      await this.applyForcedState();
       return undefined;
     } catch (error) {
       return error;
@@ -191,19 +192,6 @@ class RecoveryController implements MeetingRecovery {
     const delay = Math.min(RECOVERY_MAX_DELAY_MS, RECOVERY_BASE_DELAY_MS * 2 ** this.attempt);
     this.attempt += 1;
     this.schedule(delay);
-  }
-
-  private async applyForcedState(): Promise<void> {
-    const local = this.context.getLocal();
-    if (local.micMuted) {
-      await this.context.publisher.setMicrophoneEnabled(false);
-    }
-    if (local.cameraOff) {
-      await this.context.publisher.stopVideo();
-    }
-    if (!local.sharingScreen) {
-      await this.context.publisher.stopScreenShare();
-    }
   }
 }
 
