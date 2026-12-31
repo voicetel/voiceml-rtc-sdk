@@ -16,7 +16,9 @@ import type {
   MeetingPolicy,
 } from './types.js';
 
-/** The delay before the first retry after an immediate reconnect attempt fails. */
+/** The delay before the first reconnect attempt, so a page that is going away stops it first. */
+export const RECOVERY_FIRST_DELAY_MS = 250;
+/** The delay before the first retry after a reconnect attempt fails. */
 export const RECOVERY_BASE_DELAY_MS = 500;
 /** The longest delay between reconnect attempts. */
 export const RECOVERY_MAX_DELAY_MS = 10_000;
@@ -75,7 +77,7 @@ class RecoveryController implements MeetingRecovery {
     if (this.inactive()) return;
     this.pending = true;
     if (!this.attempting && this.timer === undefined) {
-      void this.runAttempt();
+      this.schedule(RECOVERY_FIRST_DELAY_MS);
     }
   }
 

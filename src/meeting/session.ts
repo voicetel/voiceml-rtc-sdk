@@ -221,6 +221,9 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private heartbeatSeconds = 0;
   private lastSeq = -1;
   private closing = false;
+  private readonly onPageLeave = (): void => {
+    this.destroy();
+  };
 
   private constructor(options: NormalizedOptions, capabilities: MeetingSessionCapabilities) {
     super();
@@ -234,6 +237,23 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       webSocket: options.webSocket,
       capabilities: captureCapabilities(capabilities),
     });
+    this.watchPage();
+  }
+
+  private watchPage(): void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+    window.addEventListener('pagehide', this.onPageLeave);
+    window.addEventListener('beforeunload', this.onPageLeave);
+  }
+
+  private unwatchPage(): void {
+    if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') {
+      return;
+    }
+    window.removeEventListener('pagehide', this.onPageLeave);
+    window.removeEventListener('beforeunload', this.onPageLeave);
   }
 
   /** Opens a meeting session and connects its event stream. */
@@ -955,6 +975,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     };
     const events = this.events;
     this.events = undefined;
+    attempt(() => this.unwatchPage());
     attempt(() => this.signaling.cancelPending());
     attempt(() => events?.close());
     attempt(() => this.publisher?.onTerminal(reason));
