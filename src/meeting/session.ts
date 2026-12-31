@@ -2,7 +2,7 @@
 // HTTP session and the event WebSocket, keeps an immutable room model and
 // exposes chat, reactions, raised hands, state and the media seams.
 
-import { PublicEmitter, reportUncaught } from '../emitter.js';
+import { detached, PublicEmitter, reportUncaught } from '../emitter.js';
 import { InvalidArgumentError, InvalidStateError } from '../errors.js';
 import { listMeetingDevices } from './devices.js';
 import { MeetingModel } from './model.js';
@@ -472,7 +472,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         getView: () => this.model.view(),
         onLocalPatch: (patch) => this.applyLocalPatch(patch),
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
-        onLocalTracks: (tracks) => this.emit('localTracks', tracks),
+        onLocalTracks: (tracks) => this.emitSafe('localTracks', tracks),
       });
       if (this.options.preview !== undefined) {
         this.adoption = this.publisher.adopt(this.options.preview);
@@ -652,7 +652,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         this.emitParticipants();
       }
       this.subscriber?.onTrackPublished(track);
-      this.emit('track', { action, track: Object.freeze({ ...track }) });
+      this.emitSafe('track', { action, track: Object.freeze({ ...track }) });
       return;
     }
     const removed = this.model.removeTrack(track.id);
@@ -660,7 +660,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       this.emitParticipants();
     }
     this.subscriber?.onTrackUnpublished(removed ?? track);
-    this.emit('track', { action, track: Object.freeze({ ...(removed ?? track) }) });
+    this.emitSafe('track', { action, track: Object.freeze({ ...(removed ?? track) }) });
   }
 
   private handleOtherEvent(event: MeetingServerEvent): void {
@@ -691,7 +691,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       this.emitParticipants();
     }
     this.subscriber?.onSpeaker(id);
-    this.emit('speaker', id);
+    this.emitSafe('speaker', id);
   }
 
   private handleChat(data: unknown): void {
@@ -700,7 +700,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       return;
     }
     const message: MeetingChatMessage = { id: data.id, participantId: data.participantId, text: data.text };
-    this.emit('chat', Object.freeze(message));
+    this.emitSafe('chat', Object.freeze(message));
   }
 
   private handleReaction(data: unknown): void {
@@ -708,7 +708,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       return;
     }
     const reaction: MeetingReaction = { participantId: data.participantId, emoji: data.emoji };
-    this.emit('reaction', Object.freeze(reaction));
+    this.emitSafe('reaction', Object.freeze(reaction));
   }
 
   private handleHand(data: unknown): void {
@@ -718,7 +718,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (this.model.setHand(data.participantId, data.raised)) {
       this.emitParticipants();
       const hand: MeetingHand = { participantId: data.participantId, raised: data.raised };
-      this.emit('hand', Object.freeze(hand));
+      this.emitSafe('hand', Object.freeze(hand));
     }
   }
 
@@ -758,7 +758,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (this.model.setRecording(recording)) {
       this.emitParticipants();
     }
-    this.emit('recording', Object.freeze(recording));
+    this.emitSafe('recording', Object.freeze(recording));
   }
 
   private handleMode(data: unknown): void {
@@ -773,7 +773,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (changed) {
       this.emitParticipants();
     }
-    this.emit('mode', mode);
+    this.emitSafe('mode', mode);
   }
 
   private handleMuted(data: unknown): void {
@@ -790,7 +790,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     if (muted.participantId === this.participantId) {
       this.publisher?.onMuted(muted);
     }
-    this.emit('muted', Object.freeze(muted));
+    this.emitSafe('muted', Object.freeze(muted));
   }
 
   private trackReceived(received: ReceivedMeetingTrack): void {
@@ -808,8 +808,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.remoteTracksMap.set(track.trackId, track);
     this.pendingRemoteRemovals.delete(track.trackId);
     if (track.kind === 'audio') this.playback?.add(track);
-    if (existing !== undefined) this.emit('trackUnsubscribed', existing);
-    this.emit('trackSubscribed', track);
+    if (existing !== undefined) this.emitSafe('trackUnsubscribed', existing);
+    this.emitSafe('trackSubscribed', track);
   }
 
   private trackRemoved(received: ReceivedMeetingTrack): void {
@@ -831,7 +831,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.remoteTracksMap.delete(track.trackId);
     this.pendingRemoteRemovals.delete(track.trackId);
     this.playback?.remove(track.trackId);
-    this.emit('trackUnsubscribed', track);
+    this.emitSafe('trackUnsubscribed', track);
   }
 
   private flushPendingRemoteRemovals(): void {
@@ -852,24 +852,24 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       }
       waiting.push(Object.freeze({ id: raw.id, displayName: raw.displayName, kind: raw.kind }));
     }
-    this.emit('lobby', Object.freeze(waiting));
+    this.emitSafe('lobby', Object.freeze(waiting));
   }
 
   private handleNotice(data: unknown): void {
     if (!isRecord(data) || typeof data.code !== 'string' || typeof data.message !== 'string') return;
     const notice: MeetingNotice = Object.freeze({ code: data.code, message: data.message });
-    this.emit('notice', notice);
+    this.emitSafe('notice', notice);
   }
 
   private handleTerminal(type: 'removed' | 'ended', data: unknown): void {
     const reason = reasonOf(data);
     this.closing = true;
     if (type === 'removed') {
-      this.emit('removed', reason);
+      this.emitSafe('removed', reason);
       this.finish('removed');
       return;
     }
-    this.emit('ended', reason);
+    this.emitSafe('ended', reason);
     this.finish('ended');
   }
 
@@ -879,7 +879,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     }
     if (this.model.setLocalPatch({ hand: raised })) {
       this.emitParticipants();
-      this.emit('hand', Object.freeze({ participantId: this.participantId, raised }));
+      this.emitSafe('hand', Object.freeze({ participantId: this.participantId, raised }));
     }
   }
 
@@ -895,12 +895,23 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     }
   }
 
+  /**
+   * Raises a meeting event without letting a listener stop the state change or
+   * cleanup in progress. A listener exception is reported as uncaught; direct
+   * calls to the public emit() keep PublicEmitter's synchronous semantics.
+   */
+  private emitSafe<K extends keyof MeetingSessionEvents>(event: K, ...args: Parameters<MeetingSessionEvents[K]>): void {
+    detached(() => {
+      this.emit(event, ...args);
+    });
+  }
+
   private emitError(error: MeetingError): void {
-    this.emit('error', error);
+    this.emitSafe('error', error);
   }
 
   private emitParticipants(): void {
-    this.emit('participants', this.model.view());
+    this.emitSafe('participants', this.model.view());
   }
 
   private onClose(listener: () => void): () => void {
@@ -916,7 +927,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     }
     const previous = this.stateValue;
     this.stateValue = next;
-    this.emit('state', next, previous);
+    this.emitSafe('state', next, previous);
   }
 
   private finish(reason: 'left' | 'removed' | 'ended' | 'destroyed'): void {
