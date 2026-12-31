@@ -223,6 +223,8 @@ class SipPublication {
   /** The request under way, when there is one. */
   pending: Exchange | undefined = undefined;
   timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** The address it was last published for. */
+  address: string | undefined = undefined;
   /** The refreshes and re-publishes in a row that were tried again. */
   retryAttempts = 0;
   /** It was given up: the platform has let it expire, or will. The next one taken brings it back. */
@@ -346,7 +348,9 @@ export class SipSubscriptions implements TransportSubscriptions {
     const user = splitAddress(entry.target)?.user;
     const target = own && entry.domain === this.domain ? `sip:${user}@${own.domain}` : undefined;
     const uri = target === undefined ? undefined : agent.sip.UserAgent.makeURI(target);
-    if (target === undefined || !uri) {
+    // The platform takes a watcher by the address it knows the device by, as sendText() has it.
+    const from = own && agent.sip.UserAgent.makeURI(`sip:${own.user}@${own.domain}`);
+    if (target === undefined || !uri || !from) {
       this.end(entry, { reason: 'target' });
       return;
     }
@@ -355,7 +359,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     entry.agent = agent;
     entry.phase = 'subscribing';
     const core = agent.ua.userAgentCore;
-    const message = core.makeOutgoingRequestMessage('SUBSCRIBE', uri, core.configuration.aor, uri, {}, this.requestHeaders(entry, agent));
+    const message = core.makeOutgoingRequestMessage('SUBSCRIBE', uri, from, uri, {}, this.requestHeaders(entry, agent));
     entry.request = core.subscribe(message, {
       onNotify: ({ request, subscription }) => this.established(entry, request, subscription),
       onNotifyTimeout: () => this.refused(entry, { reason: 'timeout' }),
@@ -752,7 +756,11 @@ export class SipSubscriptions implements TransportSubscriptions {
   private sendPublish(x: Exchange): void {
     const { publication, agent } = x;
     const core = agent.ua.userAgentCore;
-    const uri = agent.sip.UserAgent.makeURI(this.context.ownAddress() ?? '');
+    // The removal goes to the address published for: another user may have the device by now.
+    if (publication.phase !== 'closed') {
+      publication.address = this.context.ownAddress();
+    }
+    const uri = agent.sip.UserAgent.makeURI(publication.address ?? '');
     if (!uri) {
       x.reject(new InvalidStateError('The device has no address to publish for.'));
       return;
@@ -765,7 +773,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     const body = x.body === undefined
       ? undefined
       : { contentDisposition: 'render', contentType: publication.contentType, content: x.body };
-    const message = core.makeOutgoingRequestMessage('PUBLISH', uri, core.configuration.aor, uri, {}, extraHeaders, body);
+    const message = core.makeOutgoingRequestMessage('PUBLISH', uri, uri, uri, {}, extraHeaders, body);
     x.timer = setTimeout(
       () => this.settle(x, voiceMLError(ErrorCode.SignalingConnectionError, 'The platform did not say whether it took the document.')),
       PUBLISH_ANSWER_TIMEOUT_MS,
