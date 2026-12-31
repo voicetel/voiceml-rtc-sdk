@@ -1081,3 +1081,142 @@ describe('media seams, leaving and failure paths', () => {
     session.destroy();
   });
 });
+
+describe('listener failures in session event handling', () => {
+  function reportedErrors(): unknown[] {
+    const errors: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+    return errors;
+  }
+
+  it('still handles a host mute when participants and muted listeners throw', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const preview = Meeting.createPreview();
+    const previewTrack = new FakeMediaTrack('audio', 'host-mute-listener-mic');
+    media.queueAudio(new FakeMediaStream([previewTrack]));
+    await expect(preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+
+    const server = await startServer();
+    const errors = reportedErrors();
+    const participantsError = new Error('participants listener failed');
+    const mutedError = new Error('muted listener failed');
+    const session = await openSession(server, { audio: true, preview });
+    await waitFor(() => session.localTracks.length === 1 && server.requestsFor('publish').length === 1);
+    session.on('participants', () => { throw participantsError; });
+    session.on('muted', () => { throw mutedError; });
+
+    server.sendEvent('muted', { participantId: 'p1', mic: true });
+    await waitFor(() => previewTrack.enabled === false);
+    expect(session.local.micMuted).toBe(true);
+    expect(errors).toContain(participantsError);
+    expect(errors).toContain(mutedError);
+  });
+
+  it('still subscribes and unsubscribes remote tracks when participants and track listeners throw', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const server = await startServer();
+    server.snapshot = {
+      ...server.snapshot,
+      participants: [
+        ...server.snapshot.participants,
+        { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [],
+    };
+    const session = await openSession(server, { playAudio: false });
+    const errors = reportedErrors();
+    const participantsError = new Error('participants listener failed');
+    const trackError = new Error('track listener failed');
+    session.on('participants', () => { throw participantsError; });
+    session.on('track', () => { throw trackError; });
+
+    server.sendEvent('track.published', {
+      id: 't1', participantId: 'p2', source: 'mic', mid: 'm1', layer: 'high', muted: false,
+    });
+    await waitFor(() => server.requestsFor('subscribe').length === 1);
+    expect(server.lastRequest('subscribe')?.body).toEqual({ tracks: [{ trackId: 't1' }] });
+    await waitFor(() => server.requestsFor('answer').length === 1);
+    expect(session.participants.byTrack.t1).toBeDefined();
+
+    server.sendEvent('track.unpublished', {
+      id: 't1', participantId: 'p2', source: 'mic', mid: 'm1', layer: 'high', muted: false,
+    });
+    await waitFor(() => server.requestsFor('unsubscribe').length === 1);
+    expect(server.lastRequest('unsubscribe')?.body).toEqual({ mids: ['mid-1'] });
+    expect(session.participants.byTrack.t1).toBeUndefined();
+    expect(errors).toContain(participantsError);
+    expect(errors).toContain(trackError);
+  });
+
+  it('finishes closing the session when terminal and state listeners throw', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const errors = reportedErrors();
+
+    for (const type of ['removed', 'ended'] as const) {
+      const media = new FakeMediaDevices();
+      vi.stubGlobal('navigator', { mediaDevices: media });
+      const preview = Meeting.createPreview();
+      const previewTrack = new FakeMediaTrack('audio', `${type}-listener-mic`);
+      media.queueAudio(new FakeMediaStream([previewTrack]));
+      await expect(preview.startMicrophone()).resolves.toEqual({ status: 'ok' });
+
+      const server = await startServer();
+      const session = await openSession(server, { audio: true, preview });
+      await waitFor(() => session.localTracks.length === 1 && server.requestsFor('publish').length === 1);
+      const terminalError = new Error(`${type} listener failed`);
+      const stateError = new Error('state listener failed');
+      session.on(type, () => { throw terminalError; });
+      session.on('state', (state) => {
+        if (state === MeetingState.Closed) throw stateError;
+      });
+
+      server.sendEvent(type, { reason: 'Host ended the meeting.' });
+      await waitFor(() => session.state === MeetingState.Closed);
+      expect(previewTrack.stopCount).toBe(1);
+      expect(errors).toContain(terminalError);
+      expect(errors).toContain(stateError);
+    }
+  });
+
+  it('keeps scheduling recovery when state and error listeners throw', async () => {
+    const server = await startServer();
+    const session = await openSession(server);
+    const errors = reportedErrors();
+    const stateError = new Error('state listener failed');
+    const errorError = new Error('error listener failed');
+    session.on('state', () => { throw stateError; });
+    session.on('error', () => { throw errorError; });
+
+    server.failNext('session', 503, 'unavailable', 'down');
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting && server.requestsFor('session').length === 2);
+    expect(errors).toContain(stateError);
+    expect(errors).toContain(errorError);
+
+    session.destroy();
+    expect(session.state).toBe(MeetingState.Closed);
+  });
+
+  it('reports a throwing localTracks listener without failing a media change', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const camera = new FakeMediaTrack('video', 'local-tracks-listener-camera');
+    media.queueVideo(new FakeMediaStream([camera]));
+    const server = await startServer();
+    const session = await openSession(server);
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    session.on('localTracks', () => { throw trackError; });
+
+    await expect(session.startVideo()).resolves.toEqual({ status: 'ok' });
+    expect(session.localTracks.map((track) => track.source)).toEqual(['camera']);
+    expect(errors).toContain(trackError);
+  });
+});
