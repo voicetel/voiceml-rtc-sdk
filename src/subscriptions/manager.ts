@@ -596,14 +596,28 @@ export class SubscriptionManager {
     }
     if (state === 'terminated') {
       this.ended(record, detail);
-    } else {
-      record.state = state;
-      if (state === 'active') {
-        record.attempts = 0;
-        this.clearRetry(record);
+      this.announce(record);
+      if (record.state === 'refused') {
+        this.boundRefused(record.event);
       }
+      return;
+    }
+    record.state = state;
+    if (state === 'active') {
+      record.attempts = 0;
+      this.clearRetry(record);
     }
     this.announce(record);
+  }
+
+  /** Keeps finally-refused records per event package within the same limit, dropping the oldest. */
+  private boundRefused(event: TransportEventPackage): void {
+    const refused = this.records(event).filter((watch) => watch.state === 'refused');
+    for (let index = 0; index < refused.length - this.maxSubscriptions; index += 1) {
+      const record = refused[index];
+      this.forget(record);
+      this.watches.delete(key(record.address, record.event));
+    }
   }
 
   /** A watch ended: refused for good, or to be asked for again after the backoff. */
@@ -642,6 +656,7 @@ export class SubscriptionManager {
         record.state = 'refused';
         record.detail = { reason: 'target' };
         this.announce(record);
+        this.boundRefused(record.event);
         return;
       }
       this.log.debug(`The subscription to ${record.address} ${record.event} could not be asked for: ${reasonOf(error)}`);

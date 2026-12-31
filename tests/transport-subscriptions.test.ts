@@ -492,6 +492,47 @@ describe('a watch that ended', () => {
     expect(over.all('dialog').map((watch) => watch.state)).toEqual(['refused', 'pending']);
   });
 
+  it('bounds finally-refused records per event package and keeps re-arming working', async () => {
+    const transport = new PresenceTransport();
+    const over = manager(transport, { maxSubscriptions: 3 });
+    const seen = surface();
+    const users = ['1001', '1002', '1003', '1004', '1005', '1006'];
+    for (const user of users) {
+      await expect(over.watch([user], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+      transport.subscriptions.state(address(user), 'dialog', 'terminated', { status: 404 });
+    }
+    expect(over.count).toBe(0);
+    expect(seen.onState.mock.calls.filter(([state]) => state === 'refused')).toHaveLength(users.length);
+    // The cap keeps the three newest refused records and drops the oldest three.
+    expect(over.all('dialog').map((watch) => watch.address)).toEqual(['1004', '1005', '1006'].map(address));
+    expect(over.at('1001', 'dialog')).toBeUndefined();
+    expect(over.at('1004', 'dialog')).toMatchObject({ state: 'refused', detail: { status: 404 } });
+
+    // Refused records of another event package are bounded on their own.
+    for (const user of ['2001', '2002', '2003', '2004']) {
+      await expect(over.watch([user], { ...watchOptions(seen), event: 'presence' })).resolves.toEqual({ status: 'ok' });
+      transport.subscriptions.state(address(user), 'presence', 'terminated', { status: 403 });
+    }
+    expect(over.all('presence').map((watch) => watch.address)).toEqual(['2002', '2003', '2004'].map(address));
+    expect(over.all('dialog')).toHaveLength(3);
+
+    // An evicted address is fresh again and asks the transport anew.
+    const beforeEvicted = transport.subscriptions.made.length;
+    await expect(over.watch(['1001'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'pending', detail: undefined });
+    expect(transport.subscriptions.made).toHaveLength(beforeEvicted + 1);
+
+    // A retained refused record is re-armed in place, as before.
+    const beforeRetained = transport.subscriptions.made.length;
+    await expect(over.watch(['1004'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    expect(over.at('1004', 'dialog')).toMatchObject({ state: 'pending', detail: undefined });
+    expect(transport.subscriptions.made).toHaveLength(beforeRetained + 1);
+
+    await expect(over.unwatch('dialog')).resolves.toEqual({ status: 'ok' });
+    expect(over.all('dialog')).toEqual([]);
+    expect(over.all('presence')).toHaveLength(3);
+  });
+
   it('is asked for again no more once the application stopped watching', async () => {
     const transport = new PresenceTransport();
     const over = manager(transport);
