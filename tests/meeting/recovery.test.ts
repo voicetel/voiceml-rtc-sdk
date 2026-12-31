@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import {
   createRecovery,
   RECOVERY_BASE_DELAY_MS,
+  RECOVERY_FIRST_DELAY_MS,
   RECOVERY_MAX_DELAY_MS,
   type MeetingRecovery,
   type MeetingRecoveryContext,
@@ -161,8 +162,12 @@ afterEach(async () => {
 
 describe('recovery controller', () => {
   it('resets, reconnects, restores and applies forced local state in order', async () => {
+    vi.useFakeTimers();
     const tools = makeTools({ local: local({ micMuted: true, cameraOff: true, sharingScreen: false }) });
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reset).toHaveBeenCalledTimes(1);
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
@@ -176,6 +181,7 @@ describe('recovery controller', () => {
 
     const relaxed = makeTools({ local: local({ micMuted: false, cameraOff: false, sharingScreen: true }) });
     relaxed.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(relaxed.setMicrophoneEnabled).not.toHaveBeenCalled();
     expect(relaxed.stopVideo).not.toHaveBeenCalled();
@@ -184,11 +190,28 @@ describe('recovery controller', () => {
     tools.recovery.destroy();
   });
 
+  it('delays the first reconnect attempt and cancels it on destroy', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS - 1);
+    await flush();
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    tools.recovery.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS * 4);
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    expect(tools.restore).not.toHaveBeenCalled();
+  });
+
   it('retries retryable failures with exponential backoff and caps the delay', async () => {
     vi.useFakeTimers();
     const tools = makeTools();
     tools.reconnect.mockRejectedValue(new MeetingError('unavailable', 'down'));
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
     expect(tools.restore).not.toHaveBeenCalled();
@@ -213,9 +236,12 @@ describe('recovery controller', () => {
     expect(tools.restore).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
 
-    // A later failure starts again from the base delay.
+    // A later failure starts again from the first delay, then the base delay.
     tools.reconnect.mockRejectedValueOnce(new MeetingError('unavailable', 'down again'));
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost again' });
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(7);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(8);
     await vi.advanceTimersByTimeAsync(RECOVERY_BASE_DELAY_MS - 1);
@@ -234,6 +260,7 @@ describe('recovery controller', () => {
     const tools = makeTools();
     tools.restore.mockResolvedValueOnce({ status: 'failed', reason: 'publish failed', originalError: new Error('x') });
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
     expect(tools.restore).toHaveBeenCalledTimes(1);
@@ -246,6 +273,7 @@ describe('recovery controller', () => {
 
     tools.reconnect.mockRejectedValueOnce(new Error('socket conflict'));
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost second time' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(1);
@@ -261,6 +289,7 @@ describe('recovery controller', () => {
       const tools = makeTools();
       tools.reconnect.mockRejectedValue(new MeetingError(code, `reason-${code}`, 403));
       tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+      await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
       await flush();
       expect(tools.end, code).toHaveBeenCalledTimes(1);
       const error = tools.end.mock.calls[0]?.[0] as MeetingError;
@@ -282,6 +311,7 @@ describe('recovery controller', () => {
       const tools = makeTools();
       tools.reconnect.mockRejectedValueOnce(new MeetingError(code, 'retry'));
       tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+      await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
       await flush();
       expect(tools.end, code).not.toHaveBeenCalled();
       expect(vi.getTimerCount(), code).toBe(1);
@@ -295,7 +325,9 @@ describe('recovery controller', () => {
     const tools = makeTools();
     tools.reconnect.mockRejectedValueOnce(new MeetingError('unavailable', 'down'));
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(1);
     tools.recovery.destroy();
     expect(vi.getTimerCount()).toBe(0);
@@ -307,6 +339,7 @@ describe('recovery controller', () => {
     const pending = makeTools();
     pending.reconnect.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveReconnect = resolve; }));
     pending.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(pending.reconnect).toHaveBeenCalledTimes(1);
     pending.recovery.destroy();
@@ -330,6 +363,7 @@ describe('recovery controller', () => {
       await signaling.createSession();
     });
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
     expect(tools.restore).not.toHaveBeenCalled();
@@ -359,6 +393,7 @@ describe('recovery controller', () => {
     let resolveFirst!: () => void;
     tools.reconnect.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }));
     tools.recovery.onDisconnected({ code: 4000, reason: 'first' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(tools.reconnect).toHaveBeenCalledTimes(1);
     tools.recovery.onDisconnected({ code: 4000, reason: 'second' });
@@ -372,12 +407,14 @@ describe('recovery controller', () => {
   });
 
   it('reports an error thrown by the terminal callback instead of leaving an unhandled rejection', async () => {
+    vi.useFakeTimers();
     const tools = makeTools();
     tools.reconnect.mockRejectedValue(new MeetingError('unauthorized', 'no'));
     const reported: unknown[] = [];
     vi.stubGlobal('reportError', (error: unknown) => { reported.push(error); });
     tools.end.mockImplementation(() => { throw new Error('listener failed'); });
     tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
     await flush();
     expect(reported).toHaveLength(1);
     expect((reported[0] as Error).message).toBe('listener failed');

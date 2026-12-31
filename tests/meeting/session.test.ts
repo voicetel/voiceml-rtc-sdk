@@ -9,6 +9,7 @@ import {
   MEETING_REQUEST_TIMEOUT_MESSAGE,
   MEETING_REQUEST_TIMEOUT_MS,
 } from '../../src/meeting/signaling.js';
+import { RECOVERY_FIRST_DELAY_MS } from '../../src/meeting/recovery.js';
 import { MeetingError, MeetingState } from '../../src/meeting/types.js';
 import type {
   MeetingActionResult,
@@ -1273,5 +1274,50 @@ describe('listener failures in session event handling', () => {
     expect(server.lastRequest('publish')?.body).toMatchObject({
       tracks: [{ source: 'mic' }, { source: 'camera' }],
     });
+  });
+});
+
+describe('leaving the page', () => {
+  function stubPageListeners(): {
+    listeners: Map<string, () => void>;
+    removed: string[];
+  } {
+    const listeners = new Map<string, () => void>();
+    const removed: string[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, listener: () => void) => { listeners.set(name, listener); },
+      removeEventListener: (name: string) => { removed.push(name); listeners.delete(name); },
+    });
+    return { listeners, removed };
+  }
+
+  it.each(['pagehide', 'beforeunload'] as const)('closes the session without reconnecting on %s', async (eventName) => {
+    const page = stubPageListeners();
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    expect([...page.listeners.keys()].sort()).toEqual(['beforeunload', 'pagehide']);
+
+    page.listeners.get(eventName)!();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(page.listeners.size).toBe(0);
+    expect(page.removed.sort()).toEqual(['beforeunload', 'pagehide']);
+    await new Promise((resolve) => setTimeout(resolve, RECOVERY_FIRST_DELAY_MS + 50));
+    expect(server.requestsFor('session')).toHaveLength(1);
+    expect(server.requestsFor('leave')).toHaveLength(0);
+  });
+
+  it('does not reconnect when the socket closes just before pagehide', async () => {
+    const page = stubPageListeners();
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting);
+    page.listeners.get('pagehide')!();
+    expect(session.state).toBe(MeetingState.Closed);
+    await new Promise((resolve) => setTimeout(resolve, RECOVERY_FIRST_DELAY_MS + 80));
+    expect(server.requestsFor('session')).toHaveLength(1);
+    expect(server.hellos).toHaveLength(1);
   });
 });
