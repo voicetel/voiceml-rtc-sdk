@@ -4,7 +4,7 @@
 // stream with MediaRecorder in ordered parts. Nothing leaves the browser except
 // the data events the application uploads.
 
-import { PublicEmitter } from '../emitter.js';
+import { detached, PublicEmitter } from '../emitter.js';
 import { InvalidStateError } from '../errors.js';
 import type { MeetingPublisher } from './publish.js';
 import type { ReceivedMeetingTrack, MeetingSubscriber } from './subscribe.js';
@@ -259,7 +259,7 @@ class BrowserMeetingRecorder extends PublicEmitter<MeetingRecorderEvents> implem
       this.mimeTypeValue = data.type;
     }
     if (typeof data.size === 'number' && data.size === 0) return;
-    this.emit('data', data);
+    this.emitSafe('data', data);
   }
 
   private finishStop(): void {
@@ -424,10 +424,16 @@ class BrowserMeetingRecorder extends PublicEmitter<MeetingRecorderEvents> implem
     }
   }
 
+  private emitSafe<K extends keyof MeetingRecorderEvents>(event: K, ...args: Parameters<MeetingRecorderEvents[K]>): void {
+    detached(() => {
+      this.emit(event, ...args);
+    });
+  }
+
   private setState(next: MeetingRecorderState): void {
     if (this.stateValue === next) return;
     this.stateValue = next;
-    this.emit('state', next);
+    this.emitSafe('state', next);
   }
 }
 

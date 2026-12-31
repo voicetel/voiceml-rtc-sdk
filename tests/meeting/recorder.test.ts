@@ -698,3 +698,62 @@ describe('meeting recorder support and lifecycle', () => {
     void videoReceived;
   });
 });
+
+describe('listener failures in the meeting recorder', () => {
+  function reportedErrors(): unknown[] {
+    const errors: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+    return errors;
+  }
+
+  it('keeps start, data and stop working when listeners throw', async () => {
+    const errors = reportedErrors();
+    const stateError = new Error('state listener failed');
+    const dataError = new Error('data listener failed');
+    const h = makeHarness();
+    const parts: Blob[] = [];
+    h.recorder.on('state', () => { throw stateError; });
+    h.recorder.on('data', (part) => {
+      parts.push(part);
+      throw dataError;
+    });
+
+    await expect(h.recorder.start()).resolves.toBeUndefined();
+    expect(h.recorder.state).toBe('recording');
+    const audioContext = FakeRecorderAudioContext.instances[0]!;
+    expect(audioContext.closed).toBe(0);
+    const mediaRecorder = FakeMediaRecorder.instances[0]!;
+
+    const first = new Blob(['one'], { type: 'video/webm;codecs=vp8,opus' });
+    const second = new Blob(['two'], { type: 'video/webm;codecs=vp8,opus' });
+    mediaRecorder.emitData(first);
+    mediaRecorder.emitData(second);
+    expect(parts).toEqual([first, second]);
+
+    const stopping = h.recorder.stop();
+    mediaRecorder.finish();
+    await expect(stopping).resolves.toBeUndefined();
+    expect(h.recorder.state).toBe('stopped');
+    expect(audioContext.closed).toBe(1);
+    expect(errors).toContain(stateError);
+    expect(errors).toContain(dataError);
+  });
+
+  it('still finishes a stop triggered by the session close when the state listener throws', async () => {
+    vi.useFakeTimers();
+    const errors = reportedErrors();
+    const stateError = new Error('state listener failed');
+    const h = makeHarness();
+    h.recorder.on('state', () => { throw stateError; });
+    await h.recorder.start();
+    const mediaRecorder = FakeMediaRecorder.instances[0]!;
+
+    h.closeSession();
+    mediaRecorder.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.recorder.state).toBe('stopped');
+    expect(FakeRecorderAudioContext.instances[0]?.closed).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(errors).toContain(stateError);
+  });
+});
