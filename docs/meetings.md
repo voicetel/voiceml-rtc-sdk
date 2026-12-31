@@ -76,9 +76,10 @@ events, so call `setMicrophoneEnabled(true)` and `startVideo()` explicitly when
 the application needs the result or must run from a click handler. With
 `preview`, the publisher adopts the preview's live tracks after the session
 opens instead of capturing again; ended or missing preview tracks fall back to
-normal capture for the requested sources. When the preview's tracks cannot be
-published, the session raises `error` after `connect()` has resolved, and the
-meeting goes on without them.
+normal capture for the requested sources. Fallback capture results are not
+emitted as events, just like automatic capture without a preview. When the
+preview's own tracks cannot be published, the session raises `error` after
+`connect()` has resolved, and the meeting goes on without them.
 
 `playAudio` defaults to `true`: the session plays received remote audio through
 hidden audio elements. Pass `playAudio: false` to leave audio playback entirely

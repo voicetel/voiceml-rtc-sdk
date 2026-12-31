@@ -19,7 +19,7 @@
 // closed session is sent nothing, has nothing applied to its connection and is
 // told nothing more about the local state.
 
-import { detached } from '../emitter.js';
+import { detached, reportUncaught } from '../emitter.js';
 import {
   cameraConstraints,
   classifyCaptureResult,
@@ -1122,14 +1122,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     });
     if (adopted.status !== 'ok') return adopted;
     // A source the preview did not carry is started like any other: its capture
-    // waits outside the queue, so nothing else waits on the user with it.
+    // waits outside the queue, so nothing else waits on the user with it. These
+    // fallback captures are automatic, so their results are not adoption errors;
+    // only a failure to publish the preview's own tracks is returned above.
     if (this.context.audio && !this.managed.has('mic')) {
-      const microphone = await this.startSource('mic');
-      if (microphone.status !== 'ok') return microphone;
+      await this.startSource('mic').catch(reportUncaught);
     }
     if (this.context.video && this.videoAllowed() && !this.managed.has('camera')) {
-      const camera = await this.startSource('camera');
-      if (camera.status !== 'ok') return camera;
+      await this.startSource('camera').catch(reportUncaught);
     }
     return adopted;
   }
