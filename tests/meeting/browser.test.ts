@@ -92,6 +92,14 @@ async function pairStopVideo(page: Page): Promise<unknown> {
   return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.stopVideo());
 }
 
+/** The width the own camera is captured at now. */
+async function pairCameraWidth(page: Page): Promise<number | undefined> {
+  return page.evaluate(() => {
+    const { session } = (window as unknown as { __pair: { session: MeetingSession } }).__pair;
+    return session.localTracks.find(({ source }) => source === 'camera')?.track.getSettings().width;
+  });
+}
+
 async function pairLeave(page: Page): Promise<void> {
   return page.evaluate(() => (window as unknown as { __pair: PairPageState }).__pair.leave());
 }
@@ -345,6 +353,11 @@ async function exercisePair(browser: Browser, server: BrowserFakeMeetingServer):
     await waitFor(async () => (
       await pairVideoPlaying(first.page) && await pairVideoPlaying(second.page)
     ));
+
+    // The preview was captured at 640x360; the adopted camera takes the policy's size.
+    // Firefox's fake camera accepts new constraints without applying them.
+    const width = browser.browserType().name() === 'chromium' ? 1280 : 640;
+    await waitFor(async () => await pairCameraWidth(first.page) === width && await pairCameraWidth(second.page) === width);
 
     const firstRemote = await pairRemote(first.page);
     const secondRemote = await pairRemote(second.page);

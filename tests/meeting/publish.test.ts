@@ -2463,3 +2463,81 @@ describe('a publish the service asks to retry', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('the camera size of an adopted preview', () => {
+  const HD = policy({
+    camera: {
+      high: { rid: 'h', width: 1280, height: 720, frameRate: 30, maxBitrate: 1_700_000 },
+      low: { rid: 'l', width: 320, height: 180, frameRate: 15, maxBitrate: 120_000 },
+    },
+  });
+  const HD_CONSTRAINTS = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+
+  /** Adopts a preview camera that answers the policy's constraints as given. */
+  async function adoptCamera(reply: Promise<void>): Promise<{
+    h: Harness;
+    camera: FakeMediaTrack;
+    result: Promise<MeetingActionResult>;
+  }> {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const camera = videoStream('sized-camera');
+    camera.track.constraintReply = reply;
+    previewMedia.queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startCamera('cam-1');
+    const h = harness({ video: true, policy: HD });
+    return { h, camera: camera.track, result: h.publisher.adopt(preview) };
+  }
+
+  it('is raised to the policy once', async () => {
+    const { h, camera, result } = await adoptCamera(Promise.resolve());
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(camera.constraintCalls).toEqual([HD_CONSTRAINTS]);
+    expect(h.publisher.getLocalTracks().map((local) => local.track)).toEqual([camera]);
+    expect(h.media.calls).toEqual([]);
+  });
+
+  it('stays as it is when the camera refuses', async () => {
+    const { h, camera, result } = await adoptCamera(Promise.reject(new Error('overconstrained')));
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(camera.constraintCalls).toHaveLength(1);
+    expect(camera.stopCount).toBe(0);
+    expect(h.publisher.getLocalTracks().map((local) => local.track)).toEqual([camera]);
+  });
+
+  it('does not hold the publish while the camera is slow, nor bring it back after a close', async () => {
+    const slow = deferred<void>();
+    const { h, camera, result } = await adoptCamera(slow.promise);
+    expect(await settles(result)).toEqual({ settled: true, value: { status: 'ok' } });
+    expect(h.publishRequests).toHaveLength(1);
+    h.publisher.destroy();
+    slow.resolve();
+    await drain();
+    expect(camera.stopCount).toBe(1);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+    expect(h.media.calls).toEqual([]);
+  });
+
+  it('is not asked for in audio-only mode, nor of a camera captured with the policy', async () => {
+    const { h, camera, result } = await adoptCamera(Promise.resolve());
+    await result;
+    const switched = videoStream('switched-camera');
+    h.media.queueVideo(switched.stream);
+    await h.publisher.selectCamera('cam-2');
+    expect(switched.track.constraintCalls).toEqual([]);
+    expect(camera.constraintCalls).toHaveLength(1);
+
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const kept = videoStream('kept-camera');
+    previewMedia.queueVideo(kept.stream);
+    const preview = createMeetingPreview();
+    await preview.startCamera();
+    const audioOnly = harness({ video: true, policy: { ...HD, budgetMode: 'audio_only' } });
+    await audioOnly.publisher.adopt(preview);
+    expect(kept.track.constraintCalls).toEqual([]);
+    preview.stop();
+  });
+});
