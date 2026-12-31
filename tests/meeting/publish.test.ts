@@ -483,9 +483,31 @@ describe('camera and screen publishing', () => {
     expect(result).toMatchObject({ status: 'failed', reason: 'The meeting media could not be published.' });
     expect(result.originalError).toBeInstanceOf(Error);
     expect(failedCamera.track.stopCount).toBe(1);
-    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]).toMatchObject({ stopped: 0, direction: 'inactive' });
-    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]?.sender.track).toBeNull();
+    expect(FakeRTCPeerConnection.instances[0]?.transceivers[0]).toMatchObject({ stopped: 1, removed: true });
     expect(failure.patches.at(-1)).toEqual({ cameraOff: true });
+  });
+
+  it('does not accumulate live or offered transceivers across failed publishes', async () => {
+    const h = harness();
+    h.signaling.publish.mockRejectedValue(new Error('publish refused'));
+
+    const first = videoStream('first-failed');
+    h.media.queueVideo(first.stream);
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed' });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    const liveTransceivers = () => pc.transceivers.filter((transceiver) => transceiver.stopped === 0 && !transceiver.removed);
+    expect(pc.transceivers).toHaveLength(1);
+    expect(pc.transceivers[0]).toMatchObject({ stopped: 1, removed: true });
+    expect(liveTransceivers()).toHaveLength(0);
+    expect(first.track.stopCount).toBe(1);
+
+    const second = videoStream('second-failed');
+    h.media.queueVideo(second.stream);
+    expect(await h.publisher.startVideo()).toMatchObject({ status: 'failed' });
+    expect(liveTransceivers()).toHaveLength(0);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1 && transceiver.removed)).toBe(true);
+    expect(pc.offers).toEqual(['offer:mid-1', 'offer:mid-2']);
+    expect(second.track.stopCount).toBe(1);
   });
 
   it('reports unsupported and failed camera captures', async () => {
