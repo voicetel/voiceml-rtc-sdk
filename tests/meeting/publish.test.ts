@@ -80,6 +80,8 @@ function harness(options: {
   withMedia?: boolean;
   /** The connection class to construct in place of the default fake. */
   connection?: new (configuration?: RTCConfiguration) => FakeRTCPeerConnection;
+  onLocalPatch?: MeetingPublishContext['onLocalPatch'];
+  onLocalTracks?: MeetingPublishContext['onLocalTracks'];
 } = {}): Harness {
   const media = new FakeMediaDevices();
   vi.stubGlobal('RTCPeerConnection', options.withRtc === false ? undefined : options.connection ?? FakeRTCPeerConnection);
@@ -117,9 +119,15 @@ function harness(options: {
       micMuted: false, cameraOff: false, hand: false, sharingScreen: false,
     }),
     getView: () => VIEW,
-    onLocalPatch: (patch) => patches.push(patch as Record<string, unknown>),
+    onLocalPatch: (patch) => {
+      patches.push(patch as Record<string, unknown>);
+      options.onLocalPatch?.(patch);
+    },
     onLocalAudioTrack: (track) => audioCallbacks.push(track as FakeMediaTrack | undefined),
-    onLocalTracks: (tracks) => localCallbacks.push(tracks.map((local) => `${local.source}:${local.track.id}`)),
+    onLocalTracks: (tracks) => {
+      localCallbacks.push(tracks.map((local) => `${local.source}:${local.track.id}`));
+      options.onLocalTracks?.(tracks);
+    },
   };
   const publisher = createPublisher(context);
   return {
@@ -1858,5 +1866,192 @@ describe('the local tracks an application can show', () => {
     expect(await switching).toMatchObject({ status: 'failed', reason: 'The meeting session is closed.' });
     expect(late.track.stopCount).toBe(1);
     expect(h.publisher.getLocalTracks()).toEqual([]);
+  });
+});
+
+describe('listener failures during meeting media changes', () => {
+  function reportedErrors(): unknown[] {
+    const errors: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+    return errors;
+  }
+
+  it('finishes camera removal when the local track and patch listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    const camera = videoStream('listener-camera');
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    throwing = true;
+    await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
+    expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1']);
+    expect(pc.transceivers[0]?.stopped).toBe(1);
+    expect(camera.track.stopCount).toBe(1);
+    expect(h.patches.at(-1)).toEqual({ cameraOff: true });
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('finishes screen removal when the local track and patch listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    const screen = screenStream({ audio: 1 });
+    h.media.queueScreen(screen.stream);
+    await h.publisher.startScreenShare();
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    throwing = true;
+    await expect(h.publisher.stopScreenShare()).resolves.toEqual({ status: 'ok' });
+    expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1', 'mid-2']);
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(h.patches.at(-1)).toEqual({ sharingScreen: false });
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('finishes an ended track removal when the listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    const camera = videoStream('ended-listener-camera');
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    throwing = true;
+    camera.track.end();
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1']);
+    expect(pc.transceivers[0]?.stopped).toBe(1);
+    expect(h.patches.at(-1)).toEqual({ cameraOff: true });
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('finishes forced removal when the listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    h.media.queueVideo(videoStream('forced-listener-camera').stream);
+    h.media.queueScreen(screenStream({ audio: 1 }).stream);
+    await h.publisher.startVideo();
+    await h.publisher.startScreenShare();
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    throwing = true;
+    h.publisher.onMuted({ participantId: 'p1', camera: true, screen: true });
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]?.mids).toEqual(expect.arrayContaining(['mid-1', 'mid-2', 'mid-3']));
+    expect(pc.transceivers.every((transceiver) => transceiver.stopped === 1)).toBe(true);
+    expect(h.patches.at(-1)).toEqual({ cameraOff: true, sharingScreen: false });
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('keeps a successful camera start and its state report when listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    const h = harness({
+      onLocalTracks: () => { throw trackError; },
+      onLocalPatch: () => { throw patchError; },
+    });
+    h.media.queueVideo(videoStream('successful-listener-camera').stream);
+
+    await expect(h.publisher.startVideo()).resolves.toEqual({ status: 'ok' });
+    expect(h.patches).toContainEqual({ cameraOff: false });
+    expect(h.stateRequests).toContainEqual({ cameraOff: false });
+    expect(h.publisher.getLocalTracks().map((local) => local.source)).toEqual(['camera']);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('keeps a successful microphone start and its state report when listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    const h = harness({
+      onLocalTracks: () => { throw trackError; },
+      onLocalPatch: () => { throw patchError; },
+    });
+    h.media.queueAudio(audioStream('successful-listener-mic').stream);
+
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    expect(h.patches).toContainEqual({ micMuted: false });
+    expect(h.stateRequests).toContainEqual({ micMuted: false });
+    expect(h.publisher.getLocalTracks().map((local) => local.source)).toEqual(['mic']);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+  });
+
+  it('keeps an adopted preview and fallback capture when listeners throw', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    previewMedia.queueVideo(videoStream('preview-listener-camera').stream);
+    const preview = createMeetingPreview();
+    await preview.startCamera();
+
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    const h = harness({
+      audio: true,
+      video: true,
+      onLocalTracks: () => { throw trackError; },
+      onLocalPatch: () => { throw patchError; },
+    });
+    h.media.queueAudio(audioStream('fallback-listener-mic').stream);
+
+    await expect(h.publisher.adopt(preview)).resolves.toEqual({ status: 'ok' });
+    expect(h.patches).toContainEqual({ cameraOff: false });
+    expect(h.patches).toContainEqual({ micMuted: false });
+    expect(h.stateRequests).toContainEqual({ micMuted: false });
+    expect(h.publisher.getLocalTracks().map((local) => local.source)).toEqual(['camera', 'mic']);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(patchError);
+    preview.stop();
   });
 });
