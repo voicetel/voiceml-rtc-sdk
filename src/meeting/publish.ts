@@ -536,7 +536,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return managed;
   }
 
-  private async rollbackStaged(entries: TrackEntry[]): Promise<void> {
+  private rollbackStaged(entries: TrackEntry[]): void {
     for (const entry of entries) {
       const managed = this.managed.get(entry.source);
       if (managed === undefined || managed.track !== entry.track) {
@@ -544,7 +544,17 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       }
       this.detachEnded(managed);
       this.managed.delete(entry.source);
-      await this.deactivateTransceiver(managed);
+      // The publication never succeeded: there is no BUNDLE/ICE transport to
+      // preserve, so fully stop and remove the staged transceiver instead of
+      // deactivating it and leaving an inactive m-line behind.
+      if (managed.sender !== undefined) {
+        try {
+          this.pc?.removeTrack(managed.sender);
+        } catch {
+          // The sender may already be removed.
+        }
+      }
+      this.stopTransceiver(managed);
     }
   }
 
@@ -581,14 +591,14 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     for (const entry of entries) {
       const managed = this.stageTrack(pc, entry);
       if (managed === undefined) {
-        await this.rollbackStaged(entries);
+        this.rollbackStaged(entries);
         return failed('The capture track could not be added to the publish connection.');
       }
       staged.push(managed);
     }
     const published = await this.negotiatePublish();
     if (published.status !== 'ok') {
-      await this.rollbackStaged(entries);
+      this.rollbackStaged(entries);
       return published;
     }
     // The publication is already applied. A listener failure is reported
