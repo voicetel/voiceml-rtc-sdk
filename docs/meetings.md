@@ -131,7 +131,7 @@ to `reconnecting`. Recovery:
    connection without duplicating tracks;
 4. re-applies forced local mute/camera/screen state.
 
-The first retry is immediate. Failed attempts retry with exponential backoff
+The first attempt starts after 250 ms. Failed attempts retry with exponential backoff
 from 500 ms up to 10 seconds. A terminal answer (`removed`, `ended`,
 `unauthorized`, `room_full`, `locked`, `budget_blocked`, `not_allowed` or
 `not_configured`) ends recovery: the session emits `error` with that code and
@@ -157,8 +157,12 @@ type MeetingActionResult =
 `denied` means permission was refused, `unsupported` means a browser API is
 missing, and `failed` covers a missing device, a capture/negotiation failure
 or a closed session. A failed capture or publish stops every track acquired
-for that attempt and leaves other active sources unchanged. Calling a media
-method while the session is not `connected` rejects with `InvalidStateError`.
+for that attempt and leaves other active sources unchanged. A publish the
+service refuses because the session was opened again meanwhile (`409` asking to
+retry) is not final: the SDK keeps the capture and publishes it again up to
+three times within about two seconds, or once a reconnect under way has
+finished. Stopping the source or closing the session ends that wait. Calling a
+media method while the session is not `connected` rejects with `InvalidStateError`.
 
 ### Pre-join capture
 

@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error: ws has no bundled type declarations in this package.
 import WebSocket from 'ws';
 import { Meeting, MeetingSession } from '../../src/meeting/session.js';
 import { MeetingState } from '../../src/meeting/types.js';
+import { FakeMediaDevices, FakeMediaStream, FakeMediaTrack, FakeRTCPeerConnection } from '../helpers/fake-meeting-media.js';
 import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
 
 // A leave or destroy while the session is reconnecting must end it for good:
@@ -19,6 +20,8 @@ afterEach(async () => {
   for (const server of servers.splice(0)) {
     await server.stop();
   }
+  vi.unstubAllGlobals();
+  FakeRTCPeerConnection.reset();
 });
 
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -235,5 +238,57 @@ describe('MeetingSession reconnect races (#436)', () => {
     server.closeSockets(4000, 'network lost');
     await waitFor(() => session.state === MeetingState.Connected && created === 3, 5000);
     expect(server.requestsFor('session')).toHaveLength(3);
+  });
+});
+
+describe('an event socket lost while the preview is published', () => {
+  it.each(['before', 'after'] as const)('keeps the camera and microphone when the publish is refused %s the session is opened again', async (when) => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const media = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: media });
+    const mic = new FakeMediaTrack('audio', 'join-mic');
+    const camera = new FakeMediaTrack('video', 'join-camera');
+    media.queueAudio(new FakeMediaStream([mic])).queueVideo(new FakeMediaStream([camera]));
+    const preview = Meeting.createPreview();
+    await preview.startMicrophone();
+    await preview.startCamera();
+
+    const server = new FakeMeetingServer();
+    // The service lists a participant who has published nothing as muted with the camera off.
+    server.snapshot.participants[0]!.state = { micMuted: true, cameraOff: true, hand: false, speaking: false };
+    await server.start();
+    servers.push(server);
+    server.failNext('publish', 409, 'conflict', 'the signaling session changed; retry');
+
+    const gate = deferred();
+    let publishes = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/publish') && ++publishes === 1) await gate.promise;
+      return fetch(input, init);
+    }) as typeof fetch;
+    const session = await Meeting.connect({
+      url: server.url, token: server.token, webSocket: RealWebSocket, fetch: fetchImpl, audio: true, video: true, preview,
+    });
+    sessions.push(session);
+    const errors: string[] = [];
+    session.on('error', (error) => errors.push(error.message));
+    await server.waitForHello();
+    await waitFor(() => publishes === 1);
+
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => (when === 'before'
+      ? session.state === MeetingState.Reconnecting
+      : server.requestsFor('session').length === 2 && session.state === MeetingState.Connected));
+    gate.resolve();
+
+    await waitFor(() => server.requestsFor('publish').length === 2 && session.state === MeetingState.Connected);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(server.requestsFor('publish')).toHaveLength(2);
+    expect(server.lastRequest('publish')?.body).toMatchObject({ tracks: [{ source: 'mic' }, { source: 'camera' }] });
+    expect(session.localTracks.map((local) => local.track)).toEqual([mic, camera]);
+    expect(session.local).toMatchObject({ micMuted: false, cameraOff: false });
+    expect([mic.stopCount, camera.stopCount]).toEqual([0, 0]);
+    expect(errors).toEqual(['network lost']);
   });
 });
