@@ -2,6 +2,44 @@
 
 Notable changes to this package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A custom transport can say that it gave up a publication.**
+  `TransportPublication.live`, optional, is false then, and
+  `device.presence.published` is null.
+
+### Fixed
+
+- **Lamps, voicemail and presence work without `sip.domain`.** The device
+  subscribed and published from the alias its token names, and the platform
+  answered 404, so every watch was `refused`. It now uses the address the
+  platform names with the registration.
+- **A published status stays published when a refresh fails.** One refusal or
+  lost answer ended the refreshes, and the status expired while
+  `device.presence.published` went on reporting it. It is now tried again up to
+  ten times with back-off. After that, or after 403 or 404, `published` is null
+  and a warning is logged.
+- **A status that is withdrawn while a change is under way is removed.** The
+  removal quoted the entity tag from before the change, and the status could
+  stay for up to an hour. One removed because another user took the device is
+  now removed at the old user's address.
+- **A meeting publish that meets a reconnect is tried again.** The service
+  refuses it with `409` when the session was opened again meanwhile. The
+  microphone and camera chosen before joining were stopped for it.
+- **A camera adopted from the preview is asked for the policy's size and
+  rate.** It stayed at the preview's 640x360.
+- **A meeting reports the microphone and camera state it publishes**, and keeps
+  the user's own mute choice across a reconnect.
+- **A meeting is left when its page closes**, and the first reconnect attempt
+  starts after 250 ms, so that a page going away does not join again.
+- **A failed meeting publish leaves nothing behind.** Each attempt added an
+  inactive media section to the connection.
+- **A listener that throws no longer stops the SDK's own work** in meeting
+  events, meeting media, the recorder and the volume polling of
+  `device.audio`. Its error is reported as uncaught.
+
 ## [0.10.3] - 2026-12-31
 
 ### Added
