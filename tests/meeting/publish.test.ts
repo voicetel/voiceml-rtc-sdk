@@ -81,6 +81,7 @@ function harness(options: {
   /** The connection class to construct in place of the default fake. */
   connection?: new (configuration?: RTCConfiguration) => FakeRTCPeerConnection;
   onLocalPatch?: MeetingPublishContext['onLocalPatch'];
+  onLocalAudioTrack?: MeetingPublishContext['onLocalAudioTrack'];
   onLocalTracks?: MeetingPublishContext['onLocalTracks'];
 } = {}): Harness {
   const media = new FakeMediaDevices();
@@ -123,7 +124,10 @@ function harness(options: {
       patches.push(patch as Record<string, unknown>);
       options.onLocalPatch?.(patch);
     },
-    onLocalAudioTrack: (track) => audioCallbacks.push(track as FakeMediaTrack | undefined),
+    onLocalAudioTrack: (track) => {
+      audioCallbacks.push(track as FakeMediaTrack | undefined);
+      options.onLocalAudioTrack?.(track);
+    },
     onLocalTracks: (tracks) => {
       localCallbacks.push(tracks.map((local) => `${local.source}:${local.track.id}`));
       options.onLocalTracks?.(tracks);
@@ -2081,6 +2085,132 @@ describe('listener failures during meeting media changes', () => {
     expect(h.publisher.getLocalTracks().map((local) => local.source)).toEqual(['mic']);
     expect(errors).toContain(trackError);
     expect(errors).toContain(patchError);
+  });
+
+  it('keeps mute and unmute state reports when the participants listener throws', async () => {
+    const errors = reportedErrors();
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    h.media.queueAudio(audioStream('mute-listener-mic').stream);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    const before = h.stateRequests.length;
+
+    throwing = true;
+    await expect(h.publisher.setMicrophoneEnabled(false)).resolves.toEqual({ status: 'ok' });
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    expect(h.stateRequests.slice(before)).toEqual([{ micMuted: true }, { micMuted: false }]);
+    expect(errors).toContain(patchError);
+  });
+
+  it('still stops a disallowed capture when the participants listener throws', async () => {
+    const errors = reportedErrors();
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    const pending = deferred<FakeMediaStream>();
+    const camera = videoStream('audio-only-listener-camera');
+    h.media.queueVideo(pending.promise);
+    const running = h.publisher.startVideo();
+    await waitFor(() => h.media.calls.length === 1);
+    h.publisher.onMode('audio_only');
+    throwing = true;
+    pending.resolve(camera.stream);
+
+    expect(await running).toMatchObject({ status: 'failed', reason: expect.stringContaining('audio-only') });
+    expect(camera.track.stopCount).toBe(1);
+    expect(errors).toContain(patchError);
+  });
+
+  it('finishes a microphone device switch when local track listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const audioError = new Error('localAudioTrack listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalAudioTrack: () => {
+        if (throwing) throw audioError;
+      },
+    });
+    const oldMic = audioStream('switch-listener-old');
+    h.media.queueAudio(oldMic.stream);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    const replacement = audioStream('switch-listener-new');
+    h.media.queueAudio(replacement.stream);
+
+    throwing = true;
+    await expect(h.publisher.selectMicrophone('mic-2')).resolves.toEqual({ status: 'ok' });
+    expect(oldMic.track.stopCount).toBe(1);
+    expect(h.publisher.getLocalAudioTrack()).toBe(replacement.track);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(audioError);
+
+    // The replacement is still monitored after the listeners threw.
+    replacement.track.end();
+    await waitFor(() => h.unpublishRequests.length === 1);
+    expect(h.unpublishRequests[0]?.mids).toEqual(['mid-1']);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+  });
+
+  it('keeps closing a host-muted microphone when listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const patchError = new Error('participants listener failed');
+    let throwing = false;
+    const h = harness({
+      onLocalTracks: () => {
+        if (throwing) throw trackError;
+      },
+      onLocalPatch: () => {
+        if (throwing) throw patchError;
+      },
+    });
+    const mic = audioStream('host-muted-listener-mic');
+    h.media.queueAudio(mic.stream);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    throwing = true;
+    h.publisher.onMuted({ participantId: 'p1', mic: true });
+    await waitFor(() => pc.transceivers[0]?.direction === 'inactive');
+    expect(mic.track.enabled).toBe(false);
+    expect(mic.track.stopCount).toBe(0);
+    expect(errors).toContain(patchError);
+
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    expect(mic.track.enabled).toBe(true);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: false });
+  });
+
+  it('closes the connection and stops captures on destroy when listeners throw', async () => {
+    const errors = reportedErrors();
+    const trackError = new Error('localTracks listener failed');
+    const audioError = new Error('localAudioTrack listener failed');
+    const h = harness({
+      onLocalTracks: () => { throw trackError; },
+      onLocalAudioTrack: () => { throw audioError; },
+    });
+    const mic = audioStream('destroy-listener-mic');
+    h.media.queueAudio(mic.stream);
+    await expect(h.publisher.setMicrophoneEnabled(true)).resolves.toEqual({ status: 'ok' });
+    const pc = FakeRTCPeerConnection.instances[0]!;
+
+    h.publisher.destroy();
+    expect(pc.closeCalls).toBe(1);
+    expect(mic.track.stopCount).toBe(1);
+    expect(errors).toContain(trackError);
+    expect(errors).toContain(audioError);
   });
 
   it('keeps an adopted preview and fallback capture when listeners throw', async () => {
