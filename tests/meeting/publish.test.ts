@@ -8,8 +8,9 @@ import {
   unsupportedCaptureResult,
 } from '../../src/meeting/devices.js';
 import { createMeetingPreview } from '../../src/meeting/preview.js';
-import { createPublisher } from '../../src/meeting/publish.js';
+import { createPublisher, PUBLISH_RETRY_DELAYS_MS } from '../../src/meeting/publish.js';
 import type { MeetingPublishContext, MeetingPublisher } from '../../src/meeting/publish.js';
+import { MeetingError } from '../../src/meeting/types.js';
 import type {
   MeetingActionResult,
   MeetingIceServer,
@@ -2288,5 +2289,177 @@ describe('state reports for what is published', () => {
     mic.track.end();
     await waitFor(() => h.unpublishRequests.length === 4);
     expect(h.stateRequests.at(-1)).toEqual({ micMuted: true });
+  });
+});
+
+describe('a publish the service asks to retry', () => {
+  const RETRY = new MeetingError('conflict', 'the signaling session changed; retry', 409);
+  const RETRY_TOTAL_MS = PUBLISH_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0);
+
+  /** A publisher that adopts a preview with a microphone and a camera; the next publishes are refused. */
+  async function adopting(refusals: number): Promise<{
+    h: Harness;
+    mic: FakeMediaTrack;
+    camera: FakeMediaTrack;
+    result: Promise<MeetingActionResult>;
+  }> {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const mic = audioStream('retry-mic');
+    const camera = videoStream('retry-camera');
+    previewMedia.queueAudio(mic.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone();
+    await preview.startCamera();
+    const h = harness({ audio: true, video: true });
+    for (let count = 0; count < refusals; count++) h.signaling.publish.mockRejectedValueOnce(RETRY);
+    vi.useFakeTimers();
+    const result = h.publisher.adopt(preview);
+    await settleUntil(() => h.signaling.publish.mock.calls.length === 1);
+    await drain();
+    return { h, mic: mic.track, camera: camera.track, result };
+  }
+
+  it('publishes the kept preview tracks on a new connection after the wait', async () => {
+    const { h, mic, camera, result } = await adopting(1);
+    expect([mic.stopCount, camera.stopCount]).toEqual([0, 0]);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+    expect(FakeRTCPeerConnection.instances[0]!.closed).toBe(true);
+    // The wait does not hold the queue: a mute in it applies to the track that is published.
+    await expect(h.publisher.setMicrophoneEnabled(false)).resolves.toEqual({ status: 'ok' });
+
+    await vi.advanceTimersByTimeAsync(PUBLISH_RETRY_DELAYS_MS[0]!);
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(h.publishRequests.map((request) => request.tracks)).toEqual([
+      [{ mid: 'mid-1', source: 'mic' }, { mid: 'mid-2', source: 'camera' }],
+    ]);
+    expect(FakeRTCPeerConnection.instances).toHaveLength(2);
+    expect(h.publisher.getLocalTracks().map((local) => local.track)).toEqual([mic, camera]);
+    expect(mic.enabled).toBe(false);
+    expect([mic.stopCount, camera.stopCount]).toEqual([0, 0]);
+    expect(h.media.calls).toEqual([]);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: true, cameraOff: false });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives up after the last wait and stops the preview tracks', async () => {
+    const attempts = PUBLISH_RETRY_DELAYS_MS.length + 1;
+    const { h, mic, camera, result } = await adopting(attempts);
+    await vi.advanceTimersByTimeAsync(RETRY_TOTAL_MS - 1);
+    expect(h.signaling.publish).toHaveBeenCalledTimes(attempts - 1);
+    expect([mic.stopCount, camera.stopCount]).toEqual([0, 0]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toMatchObject({ status: 'failed', originalError: RETRY });
+    expect(h.signaling.publish).toHaveBeenCalledTimes(attempts);
+    expect([mic.stopCount, camera.stopCount]).toEqual([1, 1]);
+    expect(h.media.calls).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives up a started camera after the last wait', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const { stream, track } = videoStream();
+    h.media.queueVideo(stream);
+    h.signaling.publish.mockRejectedValue(RETRY);
+    const result = h.publisher.startVideo();
+    await vi.advanceTimersByTimeAsync(RETRY_TOTAL_MS);
+    await expect(result).resolves.toMatchObject({ status: 'failed', originalError: RETRY });
+    expect(track.stopCount).toBe(1);
+    expect(h.patches).toEqual([{ cameraOff: true }]);
+  });
+
+  it.each<[string, unknown]>([
+    ['a conflict that does not ask to retry', new MeetingError('conflict', 'the room already has an active screen share', 409)],
+    ['another status', new MeetingError('unavailable', 'retry later', 503)],
+    ['an error of another kind', new Error('409 retry')],
+  ])('does not retry %s', async (_name, error) => {
+    vi.useFakeTimers();
+    const h = harness();
+    const { stream, video } = screenStream();
+    h.media.queueScreen(stream);
+    h.signaling.publish.mockRejectedValueOnce(error);
+    await expect(h.publisher.startScreenShare()).resolves.toMatchObject({ status: 'failed', originalError: error });
+    expect(h.signaling.publish).toHaveBeenCalledTimes(1);
+    expect(video.stopCount).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each<[string, (h: Harness) => void]>([
+    ['the user stops it', (h) => { void h.publisher.stopVideo(); }],
+    ['a host removes it', (h) => h.publisher.onMuted({ participantId: 'p1', camera: true })],
+    ['the meeting becomes audio-only', (h) => h.publisher.onMode('audio_only')],
+  ])('drops the camera and publishes the microphone when %s during the wait', async (_name, stop) => {
+    const { h, mic, camera, result } = await adopting(1);
+    stop(h);
+    // Without waiting for the delay to pass.
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(camera.stopCount).toBe(1);
+    expect(mic.stopCount).toBe(0);
+    expect(h.publishRequests.map((request) => request.tracks.map((track) => track.source))).toEqual([['mic']]);
+    // The stopped camera is not captured again in place of the preview's.
+    expect(h.media.calls).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts the device chosen during the wait in place of the adopted camera', async () => {
+    const { h, camera, result } = await adopting(1);
+    const chosen = videoStream('chosen-camera');
+    h.media.queueVideo(chosen.stream);
+    await expect(h.publisher.selectCamera('cam-2')).resolves.toEqual({ status: 'ok' });
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(camera.stopCount).toBe(1);
+    expect(h.media.calls).toHaveLength(1);
+    expect(h.publisher.getLocalTracks().map((local) => local.source).sort()).toEqual(['camera', 'mic']);
+    expect(h.publisher.getLocalTracks().find((local) => local.source === 'camera')?.track).toBe(chosen.track);
+  });
+
+  it('cancels a started camera that is stopped, and a share the browser ended, during the wait', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const camera = videoStream();
+    const screen = screenStream();
+    h.media.queueVideo(camera.stream).queueScreen(screen.stream);
+    h.signaling.publish.mockRejectedValueOnce(RETRY).mockRejectedValueOnce(RETRY);
+
+    const starting = h.publisher.startVideo();
+    await settleUntil(() => vi.getTimerCount() === 1);
+    await expect(h.publisher.stopVideo()).resolves.toEqual({ status: 'ok' });
+    await expect(starting).resolves.toEqual({ status: 'failed', reason: 'The start was cancelled.' });
+    expect(camera.track.stopCount).toBe(1);
+
+    const sharing = h.publisher.startScreenShare();
+    await settleUntil(() => vi.getTimerCount() === 1);
+    screen.video.end();
+    await vi.advanceTimersByTimeAsync(PUBLISH_RETRY_DELAYS_MS[0]!);
+    await expect(sharing).resolves.toEqual({ status: 'failed', reason: 'The start was cancelled.' });
+    expect(h.publishRequests).toEqual([]);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
+  });
+
+  it.each(Object.keys(CLOSERS) as Close[])('stops the captures at once and sends nothing more after %s', async (close) => {
+    const { h, mic, camera, result } = await adopting(1);
+    CLOSERS[close](h);
+    await expect(result).resolves.toEqual(CLOSED);
+    expect([mic.stopCount, camera.stopCount]).toEqual([1, 1]);
+    expect(h.signaling.publish).toHaveBeenCalledTimes(1);
+    expect(h.media.calls).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves the tracks to restore() when the session is opened again during the wait', async () => {
+    const { h, mic, camera, result } = await adopting(1);
+    h.setState('reconnecting');
+    h.publisher.onPolicy(policy());
+    h.setState('connected');
+    await expect(result).resolves.toEqual({ status: 'ok' });
+    expect(h.signaling.publish).toHaveBeenCalledTimes(1);
+    expect(h.patches.at(-1)).toEqual({ micMuted: false, cameraOff: false });
+
+    await expect(h.publisher.restore()).resolves.toEqual({ status: 'ok' });
+    expect(h.publishRequests.map((request) => request.tracks.map((track) => track.source))).toEqual([['mic', 'camera']]);
+    expect([mic.stopCount, camera.stopCount]).toEqual([0, 0]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

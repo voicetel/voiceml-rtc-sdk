@@ -204,18 +204,20 @@ async function exerciseMeeting(run: BrowserRun): Promise<void> {
     return size;
   })).toBeGreaterThan(0);
 
+  // The first publish is refused as when the session was opened again: it is sent again on a new connection.
+  run.server.failNext('publish', 409, 'conflict', 'the signaling session changed; retry');
   expect(await run.page.evaluate(() => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
     return meeting.setMic(true);
   })).toEqual({ status: 'ok' });
-  await waitFor(() => run.server.requestsFor('publish').length === 1);
+  await waitFor(() => run.server.requestsFor('publish').length === 2);
   expect(run.server.lastRequest('publish')?.body).toMatchObject({ tracks: [{ source: 'mic' }] });
 
   expect(await run.page.evaluate(() => {
     const meeting = (window as unknown as { __meeting: MeetingPageState }).__meeting;
     return meeting.startVideo();
   })).toEqual({ status: 'ok' });
-  await waitFor(() => run.server.requestsFor('publish').length === 2);
+  await waitFor(() => run.server.requestsFor('publish').length === 3);
   expect(run.server.lastRequest('publish')?.body).toMatchObject({
     tracks: expect.arrayContaining([
       expect.objectContaining({ source: 'mic' }),

@@ -18,6 +18,11 @@
 // checks that the session is still open on the connection it started on: a
 // closed session is sent nothing, has nothing applied to its connection and is
 // told nothing more about the local state.
+//
+// The service refuses a publish with "retry" when the session was opened again
+// while the publish ran. The capture is kept then: it is applied again after a
+// short wait outside the queue, with the same re-checks as a late capture, or,
+// while the session is being reconnected, staged for restore() to publish.
 
 import { detached, reportUncaught } from '../emitter.js';
 import {
@@ -30,6 +35,7 @@ import {
 } from './devices.js';
 import { adoptPreviewTrack } from './preview.js';
 import {
+  MeetingError,
   MeetingState,
   type MeetingActionResult,
   type MeetingBudgetMode,
@@ -49,6 +55,9 @@ import {
   type MeetingUnpublishResponse,
   type MeetingVideoEncoding,
 } from './types.js';
+
+/** The waits before a publish the service asked to retry is sent again, in milliseconds. */
+export const PUBLISH_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000];
 
 export interface MeetingPublishSignaling {
   publish(request: MeetingPublishRequest): Promise<MeetingPublishResponse>;
@@ -159,6 +168,16 @@ function closedFailure(): MeetingActionResult {
   return failed('The meeting session is closed.');
 }
 
+/**
+ * Whether the service refused a publish because the session changed meanwhile.
+ * Only the message tells that conflict from a final one, such as a screen
+ * share somebody else already has.
+ */
+function askedToRetry(result: MeetingActionResult | undefined): boolean {
+  const error = result?.originalError;
+  return error instanceof MeetingError && error.status === 409 && /\bretry\b/i.test(error.message);
+}
+
 function stopTrack(track: MediaStreamTrack | undefined): void {
   if (track !== undefined && typeof track.stop === 'function') {
     try {
@@ -195,6 +214,10 @@ function copyIceServers(servers: readonly MeetingIceServer[]): RTCIceServer[] {
     if (server.credential !== undefined) copy.credential = server.credential;
     return copy;
   });
+}
+
+function stopEntries(entries: readonly TrackEntry[]): void {
+  for (const entry of entries) stopStream(entry.stream);
 }
 
 function firstTrack(stream: MediaStream, kind: 'audio' | 'video'): MediaStreamTrack | undefined {
@@ -311,6 +334,10 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   private readonly selectionGeneration = new Map<ReplaceSource, number>();
   /** Ends the ICE gathering wait of the negotiation in flight, as a close does. */
   private cancelGathering: (() => void) | undefined;
+  /** Ends the waits of the publications to retry, so that each re-checks at once whether it is still wanted. */
+  private readonly retryWaits = new Set<() => void>();
+  /** The session was opened again and restore() has not run yet: it publishes every managed track. */
+  private reopened = false;
 
   constructor(context: MeetingPublishContext) {
     this.context = context;
@@ -326,6 +353,38 @@ class BrowserMeetingPublisher implements MeetingPublisher {
 
   private isClosed(): boolean {
     return this.destroyed || this.context.getState() === MeetingState.Closed;
+  }
+
+  private isReconnecting(): boolean {
+    return this.reopened || this.context.getState() === MeetingState.Reconnecting;
+  }
+
+  /** Queues a step that publishes a capture, and queues it again while the service asks to retry. */
+  private async runPublish(step: () => Promise<MeetingActionResult>): Promise<MeetingActionResult> {
+    let result = await this.run(step);
+    for (const delay of PUBLISH_RETRY_DELAYS_MS) {
+      if (!askedToRetry(result)) break;
+      await this.waitToRetry(delay);
+      result = await this.run(step);
+    }
+    return result;
+  }
+
+  private waitToRetry(delay: number): Promise<void> {
+    if (this.isClosed()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        this.retryWaits.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, delay);
+      this.retryWaits.add(finish);
+    });
+  }
+
+  private endRetryWaits(): void {
+    for (const finish of [...this.retryWaits]) finish();
   }
 
   private videoAllowed(): boolean {
@@ -582,6 +641,13 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
   }
 
+  /** Publishes what is staged. During a reconnect it stays staged: restore() publishes it on the new session. */
+  private async publishStaged(): Promise<MeetingActionResult> {
+    if (this.isReconnecting()) return ok();
+    const published = await this.negotiatePublish();
+    return askedToRetry(published) && this.isReconnecting() ? ok() : published;
+  }
+
   private async addTracks(entries: TrackEntry[]): Promise<MeetingActionResult> {
     const pc = this.ensurePeerConnection();
     if (pc === undefined) {
@@ -596,9 +662,11 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       }
       staged.push(managed);
     }
-    const published = await this.negotiatePublish();
+    const published = await this.publishStaged();
     if (published.status !== 'ok') {
       this.rollbackStaged(entries);
+      // The refused offer is still pending: a retry starts on a new connection.
+      if (askedToRetry(published) && this.managed.size === 0) this.closeConnection();
       return published;
     }
     // The publication is already applied. A listener failure is reported
@@ -707,6 +775,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     const added = await this.addTracks(entries);
     if (added.status !== 'ok') {
+      if (askedToRetry(added)) return added;
       stopStream(outcome.stream);
       // A closed session has no participants left to tell.
       if (!this.isClosed()) detached(() => this.context.onLocalPatch(failurePatch));
@@ -742,8 +811,17 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (settled !== undefined) return settled;
     try {
       const outcome = await this.capture(source);
-      const applied = await this.run(() => this.applyStart(source, outcome, flight));
-      return applied.result;
+      let applied: AppliedStart['result'] = closedFailure();
+      const result = await this.runPublish(async () => {
+        // Ended by the browser before it was published, as its own "stop sharing" does.
+        if (outcome.track?.readyState === 'ended') flight.superseded = true;
+        ({ result: applied } = await this.applyStart(source, outcome, flight));
+        return applied instanceof Promise ? ok() : applied;
+      });
+      if (!askedToRetry(result)) return applied;
+      stopStream(outcome.stream);
+      detached(() => this.patchForSources([source]));
+      return result;
     } finally {
       this.releaseStart(source, flight);
     }
@@ -762,10 +840,15 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     // The intent to be live is recorded in call order, so a mute that arrives
     // while the microphone is captured is the later word and the track is muted.
     if (unmute) this.micMuted = false;
+    this.trackStart(source, flight);
+    return undefined;
+  }
+
+  private trackStart(source: StartSource, flight: StartFlight = { superseded: false, successor: undefined }): StartFlight {
     const flights = this.starts.get(source) ?? new Set<StartFlight>();
     flights.add(flight);
     this.starts.set(source, flights);
-    return undefined;
+    return flight;
   }
 
   /** On the queue: re-checks what the wait may have changed, then publishes or stops the late stream. */
@@ -821,6 +904,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   /** A stop or a forced removal: a start still waiting on the user must not bring the source back. */
   private supersede(source: StartSource): void {
     for (const flight of this.starts.get(source) ?? []) flight.superseded = true;
+    this.endRetryWaits();
   }
 
   setMicrophoneEnabled(enabled: boolean): Promise<MeetingActionResult> {
@@ -1070,6 +1154,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         flight.superseded = true;
         flight.successor = restart;
       }
+      this.endRetryWaits();
       return restart;
     }
     return startIfNeeded ? this.startSource(source) : ok();
@@ -1103,7 +1188,6 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       const microphone = adoptPreviewTrack(preview, 'mic');
       if (microphone !== undefined) {
         if (microphone.deviceId !== undefined) this.selectedMicrophoneId = microphone.deviceId;
-        microphone.track.enabled = !this.micMuted;
         entries.push({
           source: 'mic', track: microphone.track, stream: microphone.stream,
           init: transceiverInit(this.policy, 'mic', microphone.stream),
@@ -1123,11 +1207,27 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     return entries;
   }
 
-  private async publishAdopted(entries: TrackEntry[]): Promise<MeetingActionResult> {
+  /** Whether a source of an adoption is still to be started, after a wait that may have changed that. */
+  private adoptionStands(source: MeetingSource, flights: ReadonlyMap<MeetingSource, StartFlight>): boolean {
+    return !this.isClosed() && flights.get(source)?.superseded !== true && !this.managed.has(source) &&
+      (source === 'mic' || this.videoAllowed());
+  }
+
+  private async publishAdopted(
+    collected: TrackEntry[],
+    flights: ReadonlyMap<MeetingSource, StartFlight>,
+  ): Promise<MeetingActionResult> {
+    const entries = collected.filter((entry) => {
+      const stands = this.adoptionStands(entry.source, flights) && entry.track.readyState !== 'ended';
+      if (!stands) stopStream(entry.stream);
+      else if (entry.source === 'mic') entry.track.enabled = !this.micMuted;
+      return stands;
+    });
+    if (this.isClosed()) return closedFailure();
     if (entries.length === 0) return ok();
     const added = await this.addTracks(entries);
     if (added.status !== 'ok') {
-      for (const entry of entries) stopStream(entry.stream);
+      if (!askedToRetry(added)) stopEntries(entries);
       return added;
     }
     const patch: MeetingLocalPatch = {};
@@ -1144,19 +1244,30 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   private async adoptPreview(preview: MeetingPreview): Promise<MeetingActionResult> {
-    const adopted = await this.run(async () => {
-      if (this.isClosed()) return closedFailure();
-      return this.publishAdopted(this.collectAdoptEntries(preview));
+    let entries: TrackEntry[] | undefined;
+    // A stop or a device choice made while the publish waits to be retried
+    // finds the adopted tracks as starts that have not settled.
+    const flights = new Map<StartSource, StartFlight>();
+    const adopted = await this.runPublish(async () => {
+      if (entries === undefined) {
+        if (this.isClosed()) return closedFailure();
+        entries = this.collectAdoptEntries(preview);
+        for (const { source } of entries) flights.set(source as StartSource, this.trackStart(source as StartSource));
+      }
+      return this.publishAdopted(entries, flights);
     });
+    for (const [source, flight] of flights) this.releaseStart(source, flight);
+    if (askedToRetry(adopted)) stopEntries(entries ?? []);
     if (adopted.status !== 'ok') return adopted;
     // A source the preview did not carry is started like any other: its capture
     // waits outside the queue, so nothing else waits on the user with it. These
     // fallback captures are automatic, so their results are not adoption errors;
     // only a failure to publish the preview's own tracks is returned above.
-    if (this.context.audio && !this.managed.has('mic')) {
+    // A source stopped while its adoption waited stays stopped.
+    if (this.context.audio && this.adoptionStands('mic', flights)) {
       await this.startSource('mic').catch(reportUncaught);
     }
-    if (this.context.video && this.videoAllowed() && !this.managed.has('camera')) {
+    if (this.context.video && this.adoptionStands('camera', flights)) {
       await this.startSource('camera').catch(reportUncaught);
     }
     return adopted;
@@ -1165,6 +1276,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   restore(): Promise<MeetingActionResult> {
     return this.run(async () => {
       if (this.isClosed()) return closedFailure();
+      this.reopened = false;
       const active = [...this.managed.values()].map((managed) => ({
         source: managed.source, track: managed.track, stream: managed.stream,
       }));
@@ -1173,13 +1285,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         this.stopTransceiver(managed);
       }
       this.managed.clear();
-      const oldPc = this.pc;
-      this.pc = undefined;
-      try {
-        oldPc?.close();
-      } catch {
-        // A closed connection is fine.
-      }
+      this.closeConnection();
       if (active.length === 0) return ok();
       const pc = this.ensurePeerConnection();
       if (pc === undefined) {
@@ -1200,6 +1306,16 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     });
   }
 
+  private closeConnection(): void {
+    const pc = this.pc;
+    this.pc = undefined;
+    try {
+      pc?.close();
+    } catch {
+      // A closed connection is fine.
+    }
+  }
+
   private keepTracksOnly(active: Array<{ source: MeetingSource; track: MediaStreamTrack; stream: MediaStream }>): void {
     for (const item of active) {
       this.managed.set(item.source, {
@@ -1216,9 +1332,12 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     this.managed.clear();
   }
 
+  /** The session was opened again: restore() follows, and a publish that waits to be retried is staged for it. */
   onPolicy(policy: MeetingPolicy): void {
     this.policy = policy;
+    this.reopened = true;
     this.onMode(policy.budgetMode);
+    this.endRetryWaits();
   }
 
   onMode(mode: MeetingBudgetMode): void {
@@ -1228,6 +1347,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     void this.run(async () => {
       if (this.isClosed()) return ok();
+      this.endRetryWaits();
       return this.removeSources(['camera', 'screen', 'screenAudio']);
     });
   }
@@ -1285,12 +1405,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     this.managed.clear();
     if (hadMic) detached(() => this.context.onLocalAudioTrack(undefined));
-    try {
-      this.pc?.close();
-    } catch {
-      // A closed connection is fine.
-    }
-    this.pc = undefined;
+    this.closeConnection();
+    this.endRetryWaits();
     // Last: what a listener throws must not keep the connection open.
     detached(() => this.updateLocals());
   }
