@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   createRecovery,
+  MEDIA_RETRY_BASE_DELAY_MS,
+  MEDIA_RETRY_MAX_DELAY_MS,
   RECOVERY_BASE_DELAY_MS,
   RECOVERY_FIRST_DELAY_MS,
   RECOVERY_MAX_DELAY_MS,
@@ -51,6 +53,8 @@ interface Tools {
   context: MeetingRecoveryContext;
   reconnect: ReturnType<typeof vi.fn>;
   end: ReturnType<typeof vi.fn>;
+  renew: ReturnType<typeof vi.fn>;
+  report: ReturnType<typeof vi.fn>;
   reset: ReturnType<typeof vi.fn>;
   restore: ReturnType<typeof vi.fn>;
   setMicrophoneEnabled: ReturnType<typeof vi.fn>;
@@ -61,6 +65,8 @@ interface Tools {
 function makeTools(): Tools {
   const reconnect = vi.fn(async () => undefined);
   const end = vi.fn();
+  const renew = vi.fn();
+  const report = vi.fn();
   const reset = vi.fn();
   const restore = vi.fn(async () => ({ status: 'ok' as const }));
   const setMicrophoneEnabled = vi.fn(async () => ({ status: 'ok' as const }));
@@ -101,6 +107,8 @@ function makeTools(): Tools {
   const context: MeetingRecoveryContext = {
     reconnect,
     end,
+    renew,
+    report,
     publisher,
     subscriber,
     getState: () => MeetingState.Connected,
@@ -109,7 +117,7 @@ function makeTools(): Tools {
   };
   const recovery = createRecovery(context);
   return {
-    recovery, context, reconnect, end, reset, restore, setMicrophoneEnabled, stopVideo, stopScreenShare,
+    recovery, context, reconnect, end, renew, report, reset, restore, setMicrophoneEnabled, stopVideo, stopScreenShare,
   };
 }
 
@@ -494,6 +502,73 @@ describe('recovery controller', () => {
     await flush();
     expect(idle.reconnect).toHaveBeenCalledTimes(1);
     idle.recovery.destroy();
+  });
+});
+
+describe('media that is lost', () => {
+  it('is replaced at once, then with growing waits, and is reported twice at most', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.recovery.onMediaLost('receive');
+    expect(tools.renew).toHaveBeenCalledTimes(1);
+    tools.recovery.onMediaLost('receive');
+    expect(tools.renew).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MEDIA_RETRY_BASE_DELAY_MS);
+    expect(tools.renew).toHaveBeenCalledTimes(2);
+    for (let index = 0; index < 8; index += 1) tools.recovery.onMediaLost('receive');
+    await vi.advanceTimersByTimeAsync(MEDIA_RETRY_MAX_DELAY_MS);
+    expect(tools.renew).toHaveBeenCalledTimes(3);
+    tools.recovery.onMediaLost('receive');
+    await vi.advanceTimersByTimeAsync(MEDIA_RETRY_MAX_DELAY_MS - 1);
+    expect(tools.renew).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tools.renew).toHaveBeenCalledTimes(4);
+    expect(tools.report.mock.calls.map(([error]) => (error as MeetingError).message)).toEqual([
+      'The meeting media connection was lost.',
+      'The meeting media connection could not be established. The network may block it.',
+    ]);
+    tools.recovery.onMediaConnected('receive');
+    tools.recovery.onMediaLost('receive');
+    expect(tools.renew).toHaveBeenCalledTimes(5);
+    expect(tools.report).toHaveBeenCalledTimes(3);
+    tools.recovery.destroy();
+  });
+
+  it('counts the sides apart and reports one failure of both once', () => {
+    const tools = makeTools();
+    tools.recovery.onMediaLost('publish');
+    tools.recovery.onMediaLost('receive');
+    expect(tools.report).toHaveBeenCalledTimes(1);
+    tools.recovery.onMediaConnected('publish');
+    tools.recovery.onMediaLost('receive');
+    expect(tools.report).toHaveBeenCalledTimes(2);
+    tools.recovery.destroy();
+  });
+
+  it('is replaced after an attempt that is under way, and by any attempt that starts', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    let finish: () => void = () => undefined;
+    tools.reconnect.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    tools.recovery.onMediaLost('receive');
+    expect(tools.renew).not.toHaveBeenCalled();
+    finish();
+    await flush();
+    expect(tools.renew).toHaveBeenCalledTimes(1);
+
+    tools.recovery.onMediaLost('receive');
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(MEDIA_RETRY_MAX_DELAY_MS);
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    expect(tools.renew).toHaveBeenCalledTimes(1);
+
+    tools.recovery.onMediaLost('receive');
+    tools.recovery.destroy();
+    tools.recovery.onMediaLost('receive');
+    await vi.advanceTimersByTimeAsync(MEDIA_RETRY_MAX_DELAY_MS);
+    expect(tools.renew).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -6,6 +6,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **A meeting replaces a media connection that fails.** Only a lost event socket
+  started a reconnect, so the others saw a participant without picture and sound
+  until the page was reloaded. A connection that never comes up is noticed too,
+  and reported.
+- **A meeting waits for its receiving connection before it changes it.** The
+  service held such a request back until it timed out.
 - **A screen share goes on through a reconnect.** The SDK stopped it once the
   session was connected again.
 - **A camera or screen share started right after a reconnect is no longer

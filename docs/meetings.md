@@ -96,7 +96,7 @@ same object as `MeetingState`:
 | `idle` | Constructed but not opened; rarely observed by an application |
 | `connecting` | Opening the session and event stream |
 | `connected` | Signaling and the event stream are usable |
-| `reconnecting` | The event socket was lost and recovery is running |
+| `reconnecting` | The event socket or a media connection was lost and recovery is running |
 | `closed` | Left, removed, ended, destroyed or failed to open |
 
 If opening fails (an invalid response, HTTP error, event socket failure), the
@@ -138,6 +138,16 @@ from 500 ms up to 10 seconds. A terminal answer (`removed`, `ended`,
 moves to `closed`. A `not_configured` answer on the initial open also rejects
 `Meeting.connect()` without retrying. Other connection failures keep retrying
 until the session is destroyed or the service answers terminally.
+
+The SDK also watches the publishing and the receiving media connection. One
+that fails, stays interrupted for 5 seconds, or does not come up within 15
+seconds of its negotiation is replaced by the same recovery. The session emits
+`error` with code `unavailable` for the loss, and once more when the
+replacement does not come up either, which usually means that the network
+blocks the media. It then keeps trying, with waits from 2.5 up to 30 seconds.
+Between the attempts the session is `connected`, so chat and room events go on.
+An interruption that heals within 5 seconds changes nothing. A browser without
+`RTCPeerConnection.connectionState` is not watched.
 
 Leaving the page ends the session when the browser raises `pagehide`, like
 `destroy()`. A lone `beforeunload` does not, since the person may choose to
