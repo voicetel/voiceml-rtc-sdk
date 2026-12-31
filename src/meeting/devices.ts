@@ -83,6 +83,19 @@ export function previewCameraConstraints(deviceId?: string): MediaTrackConstrain
   return cameraTrackConstraints({ width: 640, height: 360, frameRate: 24 }, deviceId);
 }
 
+/**
+ * Asks a camera captured before the policy was known for the policy's size and
+ * rate. Nothing waits for it: the track goes on as it is until the camera has
+ * changed, and stays so when it refuses.
+ */
+export async function applyCameraPolicy(track: MediaStreamTrack, policy: MeetingPolicy): Promise<void> {
+  try {
+    await track.applyConstraints(cameraConstraints(policy));
+  } catch {
+    // The camera keeps its present picture; a track stopped meanwhile needs none.
+  }
+}
+
 /** Constraints for screen sharing, at the policy's screen size and rate. */
 export function screenConstraints(policy: MeetingPolicy): DisplayMediaStreamOptions {
   const screen = policy.screen;

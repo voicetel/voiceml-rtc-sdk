@@ -26,6 +26,7 @@
 
 import { detached, reportUncaught } from '../emitter.js';
 import {
+  applyCameraPolicy,
   cameraConstraints,
   classifyCaptureResult,
   meetingMediaDevices,
@@ -1198,6 +1199,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       const camera = adoptPreviewTrack(preview, 'camera');
       if (camera !== undefined) {
         if (camera.deviceId !== undefined) this.selectedCameraId = camera.deviceId;
+        void applyCameraPolicy(camera.track, this.policy);
         entries.push({
           source: 'camera', track: camera.track, stream: camera.stream,
           init: transceiverInit(this.policy, 'camera', camera.stream),

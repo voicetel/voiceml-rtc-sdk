@@ -234,6 +234,8 @@ export class BrowserFakeMeetingServer {
     };
     this.participants.set(participantId, participant);
     const policy: MeetingPolicy = structuredClone(FAKE_MEETING_POLICY);
+    // Larger than what a preview captures, so that adopting its camera has to raise it.
+    Object.assign(policy.camera.high, { width: 1280, height: 720, frameRate: 30 });
     this.respondJson(response, 200, {
       participantId,
       role: participant.role,
