@@ -2,7 +2,7 @@
 // devices on the VoiceML test account, one watching the other.
 //
 //   npm run build && node scripts/live/presence.mjs         # every scenario but voicemail-count
-//   node scripts/live/presence.mjs lamp reconnect           # some of them
+//   node scripts/live/presence.mjs lamp voicemail           # some of them
 //   VOICEML_LIVE_MAILBOX=<user> node scripts/live/presence.mjs voicemail-count
 //
 // voicemail-count needs a person: it waits for a voicemail to be left for that
@@ -139,26 +139,48 @@ async function call(from, to, identity, watcher) {
   await watcher.sees('line', identity, 'state', 'idle');
 }
 
-/** A watches B's lamp and status, both known; `renew` then replaces what they rest on. */
-async function survives({ open, ids }, renew) {
+/** A watches B's lamp; `renew` then replaces what both devices rest on, and a call still moves the lamp. */
+async function lampSurvives({ open, ids }, renew) {
   const [a, b, c] = [await open('A', ids.a), await open('B', ids.b), await open('C', ids.c)];
-  await b.ok('presence', 'publish', { status: 'busy', note: 'before' });
   await a.ok('blf', 'watch', [ids.b]);
-  await a.ok('presence', 'watch', [ids.b]);
   await a.sees('line', ids.b, 'state', 'idle');
-  await a.sees('entry', ids.b, 'status', 'busy');
+  await renew(a, ids.a, 'SUBSCRIBE');
+  await a.sees('line', ids.b, 'subscription', 'active');
+  await call(c, b, ids.b, a);
+}
 
-  await renew(b, ids.b);
-  await renew(a, ids.a);
+/** The same for the status B publishes. */
+async function statusSurvives({ open, ids }, renew) {
+  const [a, b] = [await open('A', ids.a), await open('B', ids.b)];
+  await b.ok('presence', 'publish', { status: 'busy', note: 'before' });
+  await a.ok('presence', 'watch', [ids.b]);
+  await a.sees('entry', ids.b, 'status', 'busy');
+  await renew(b, ids.b, 'PUBLISH');
+  await renew(a, ids.a, 'SUBSCRIBE');
   await a.sees('entry', ids.b, 'subscription', 'active');
   await a.sees('entry', ids.b, 'status', 'busy');
-  // What changes afterwards still arrives, for both controls.
+  // What changes afterwards still arrives.
   await b.ok('presence', 'publish', { status: 'away' });
   await a.sees('entry', ids.b, 'status', 'away');
-  await call(c, b, ids.b, a);
   await b.ok('presence', 'unpublish');
   await a.sees('entry', ids.b, 'status', 'unknown');
 }
+
+/** Loses the signalling connection, and waits for `method` to be taken on the next. */
+async function reconnected(device, identity, method) {
+  const since = device.messages.length;
+  const registrations = await device.run('registrations');
+  if ((await device.run('dropConnection')) < 1) throw new Error(`${device.name}: no connection to lose`);
+  await device.registered(registrations + 1);
+  await taken(device, method, since);
+}
+
+/** Gives the device a fresh token, and waits for `method` to be taken with it. */
+const refreshed = (context) => async (device, identity, method) => {
+  const since = device.messages.length;
+  await device.run('updateToken', context.token(identity));
+  await taken(device, method, since);
+};
 
 /** Waits until a device has sent a request again and the platform took it. */
 async function taken(device, method, since) {
@@ -190,33 +212,32 @@ export const scenarios = {
     await a.sees('entry', ids.b, 'status', 'unknown');
   },
 
-  /** Lamps and a published status outlive the signalling connection. */
-  reconnect: (context) => survives(context, async (device) => {
-    const since = device.messages.length;
-    const registrations = await device.run('registrations');
-    if ((await device.run('dropConnection')) < 1) throw new Error(`${device.name}: no connection to lose`);
-    await device.registered(registrations + 1);
-    await taken(device, device.name === 'B' ? 'PUBLISH' : 'SUBSCRIBE', since);
-  }),
+  /** A lamp, and a published status, outlive the signalling connection. */
+  'lamp-reconnect': (context) => lampSurvives(context, reconnected),
+  'status-reconnect': (context) => statusSurvives(context, reconnected),
 
-  /** Lamps and a published status outlive a fresh token. */
-  'token-refresh': (context) => survives(context, async (device, identity) => {
-    const since = device.messages.length;
-    await device.run('updateToken', context.token(identity));
-    await taken(device, device.name === 'B' ? 'PUBLISH' : 'SUBSCRIBE', since);
-  }),
+  /** A lamp, and a published status, outlive a fresh token. */
+  'lamp-token': (context) => lampSurvives(context, refreshed(context)),
+  'status-token': (context) => statusSurvives(context, refreshed(context)),
 
-  /** Without `sip.domain`, and without waiting for register(): both are taken, and unwatch() finds the watch (#479). */
-  async 'before-registration'({ open, ids }) {
-    const b = await open('B', ids.b);
+  /** Without `sip.domain`, and without waiting for register(): the watch is taken, and unwatch() finds it (#479). */
+  async 'lamp-before-registration'({ open, ids }) {
     const a = await open('A', ids.a, { domain: false, wait: false });
-    await Promise.all([a.ok('blf', 'watch', [ids.b]), a.ok('presence', 'publish', { status: 'available' })]);
-    await a.sees('line', ids.b, 'subscription', 'active');
-    await b.ok('presence', 'watch', [ids.a]);
-    await b.sees('entry', ids.a, 'status', 'available');
+    await a.ok('blf', 'watch', [ids.b]);
+    await a.sees('line', ids.b, 'state', 'idle');
     await a.ok('blf', 'unwatch', [ids.b]);
     expect(await a.run('lines'), 0, 'lines after unwatch()');
+  },
+
+  /** The same for a status published. */
+  async 'status-before-registration'({ open, ids }) {
+    const b = await open('B', ids.b);
+    const a = await open('A', ids.a, { domain: false, wait: false });
+    await a.ok('presence', 'publish', { status: 'available' });
+    await b.ok('presence', 'watch', [ids.a]);
+    await b.sees('entry', ids.a, 'status', 'available');
     await a.ok('presence', 'unpublish');
+    await b.sees('entry', ids.a, 'status', 'unknown');
   },
 
   /** An address in another domain is refused by the SDK, before anything is sent. */
@@ -229,11 +250,13 @@ export const scenarios = {
     expect(a.messages.some(({ method }) => method === 'SUBSCRIBE'), false, 'a SUBSCRIBE was sent');
   },
 
-  /** The platform takes the subscription to the device's own mailbox. */
+  /** The platform takes the subscription to the device's own mailbox. These identities have none, so it gives no counts. */
   async voicemail({ open, ids }) {
     const a = await open('A', ids.a);
     await a.ok('voicemail', 'watch');
-    await until(async () => (await a.run('voicemail'))?.subscription === 'active', 'A: voicemail active');
+    await taken(a, 'SUBSCRIBE', 0);
+    await until(() => a.messages.some(({ method, status }) => method === 'NOTIFY' && status === 200), 'A: NOTIFY for the mailbox');
+    if ((await a.events()).some((what) => what.startsWith('voicemail') && what.endsWith('refused'))) throw new Error('A: voicemail refused');
     await a.ok('voicemail', 'unwatch');
   },
 
