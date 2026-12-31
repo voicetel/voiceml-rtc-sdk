@@ -686,7 +686,8 @@ The transport refreshes a subscription, and makes it again after a reconnect
 or a new token without a change of state; the first notification of each
 dialog then carries `initial: true`. `terminated` is its last word.
 The request to publish is `{ event: 'presence', contentType, body, expires? }`,
-and a publication has `update(body)` and `close()`.
+and a publication has `update(body)` and `close()`, and optionally
+`live: boolean`, false once the transport has given up keeping it.
 
 ### `TransportCall` (`Emitter<TransportCallEvents>`)
 

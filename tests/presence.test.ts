@@ -147,6 +147,20 @@ describe('publishing presence', () => {
     expect(presence.published).toBeNull();
   });
 
+  it('reports no status while the transport cannot keep it, and still removes it', async () => {
+    const { transport, presence } = rig();
+    await presence.publish({ status: 'busy' });
+    transport.live = false;
+    expect(presence.published).toBeNull();
+    transport.publishError = new Error('busy here');
+    await expect(presence.publish({ status: 'away' })).resolves.toMatchObject({ status: 'failed' });
+    // A new connection brought it back: it is what the user published last.
+    transport.live = true;
+    expect(presence.published).toEqual({ status: 'busy' });
+    await expect(presence.leave()).resolves.toEqual({ status: 'ok' });
+    expect(transport.unpublished).toBe(1);
+  });
+
   it('refuses a status that cannot be published, and one without an address', async () => {
     const { transport, presence } = rig();
     await expect(presence.publish({ status: 'unknown' })).rejects.toThrow(InvalidArgumentError);

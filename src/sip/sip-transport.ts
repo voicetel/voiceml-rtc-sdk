@@ -1850,10 +1850,18 @@ export class SipTransport extends Emitter<TransportEvents> implements Transport 
   private async shutDown(ua: UserAgent, reg: Registerer | undefined, contact: PushContact | undefined): Promise<void> {
     const replaced = this.replacedBindings(contact);
     if (ua.isConnected() && (reg || replaced.length > 0 || this.subscriptions.pendingRelease(ua))) {
+      const released = this.subscriptions.release(ua);
+      const first = this.subscriptions.beforeUnregister(ua, released);
+      const unregister = async (registerer: Registerer): Promise<void> => {
+        if (first) {
+          await first;
+        }
+        await releaseRegistration(registerer);
+      };
       await this.withinDeadline([
-        reg && releaseRegistration(reg).catch(() => undefined),
+        reg && unregister(reg).catch(() => undefined),
         contact && this.removeBindings(ua, contact, replaced),
-        this.subscriptions.release(ua),
+        released,
       ]);
     }
 

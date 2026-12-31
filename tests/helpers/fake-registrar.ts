@@ -1103,6 +1103,10 @@ export class FakeRegistrar {
       return;
     }
     const { callId, record, inDialog, asked } = this.subscribeFacts(msg);
+    if (!inDialog && this.senderOf(msg).split('@')[1] !== this.requestedOf(msg).split('@')[1]) {
+      this.reply(msg, 404, 'User Not Found');
+      return;
+    }
     if (inDialog && !record) {
       this.reply(msg, 481, 'Call/Transaction Does Not Exist');
       return;
@@ -1114,6 +1118,15 @@ export class FakeRegistrar {
     } else if (!this.refuseSubscription(msg)) {
       this.makeSubscription(msg, callId, asked);
     }
+  }
+
+  /** The address in From. The platform compares it with the one asked for: a watcher or publisher of another domain gets 404. */
+  private senderOf(msg: ParsedSipMessage): string {
+    return /sips?:([^>;]+)/i.exec(headerOf(msg, 'from') ?? '')?.[1].toLowerCase() ?? '';
+  }
+
+  private requestedOf(msg: ParsedSipMessage): string {
+    return (msg.requestUri ?? '').replace(/^sips?:/i, '').toLowerCase();
   }
 
   /** What a SUBSCRIBE names: its dialog, whether it is inside one, and the lifetime it asks for. */
@@ -1202,11 +1215,17 @@ export class FakeRegistrar {
     if (this.script.challengeEvents && !this.authenticate(msg, this.eventAuthorization(msg, status), 'PUBLISH', status)) {
       return;
     }
+    const [sender, requested] = [this.senderOf(msg), this.requestedOf(msg)];
+    if (sender !== requested) {
+      const sameDomain = sender.split('@')[1] === requested.split('@')[1];
+      this.reply(msg, sameDomain ? 403 : 404, sameDomain ? 'Forbidden' : 'User Not Found');
+      return;
+    }
     if (this.tooBriefPublish(msg) || this.refusingPublish(msg)) {
       return;
     }
     const etag = headerOf(msg, 'sip-if-match');
-    if (etag !== undefined && !this.publications.has(etag)) {
+    if (etag !== undefined && (!this.publications.has(etag) || this.publications.get(etag)?.target !== msg.requestUri)) {
       // No publication has that entity tag: it expired, or there never was one.
       this.reply(msg, 412, 'Conditional Request Failed');
       return;

@@ -23,6 +23,8 @@ export class EventTransport extends FakeTransport {
   readonly publishRequests: TransportPublishRequest[] = [];
   unpublished = 0;
   publishError: unknown;
+  /** Whether the transport keeps the publication at the platform. */
+  live = true;
   /** What the platform does while subscribe() is still running. */
   atOnce: ((handlers: TransportSubscriptionHandlers) => void) | undefined;
 
@@ -42,7 +44,8 @@ export class EventTransport extends FakeTransport {
       };
       await take(request.body);
       this.publishRequests.push(request);
-      return { update: take, close: async () => { this.unpublished += 1; } };
+      const live = (): boolean => this.live;
+      return { get live() { return live(); }, update: take, close: async () => { this.unpublished += 1; } };
     },
   };
 

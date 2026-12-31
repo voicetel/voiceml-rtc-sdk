@@ -436,9 +436,14 @@ export class SubscriptionManager {
     return ok();
   }
 
-  /** The document published, when one is. */
+  /** Whether a publication is held, also one the transport gave up: a new connection may bring that one back. */
+  get holding(): boolean {
+    return this.publishedBody !== undefined;
+  }
+
+  /** The document published, when one is: not one the transport gave up keeping at the platform. */
   get published(): string | undefined {
-    return this.publishedBody;
+    return this.publication?.live === false ? undefined : this.publishedBody;
   }
 
   /** Releases every watch and the publication: the device is destroyed. Nothing is asked for again. */

@@ -55,6 +55,21 @@ function authenticated(registrar: FakeRegistrar, method: string) {
     headerOf(message, 'authorization') !== undefined || headerOf(message, 'proxy-authorization') !== undefined);
 }
 
+/** Holds back the next 200 to a PUBLISH, until it is let go. */
+function holdAnswers(registrar: FakeRegistrar): () => void {
+  const wire = registrar as unknown as { deliverToClient(message: string, ...origin: unknown[]): void };
+  const deliver = wire.deliverToClient.bind(registrar);
+  const held: string[] = [];
+  wire.deliverToClient = (message, ...origin) => {
+    if (held.length === 0 && message.startsWith('SIP/2.0 200') && /^CSeq: \d+ PUBLISH/m.test(message)) {
+      held.push(message);
+    } else {
+      deliver(message, ...origin);
+    }
+  };
+  return () => held.forEach((message) => deliver(message));
+}
+
 /** What the client answered a request with, in order. */
 function answers(registrar: FakeRegistrar, method: string): number[] {
   return registrar.received.filter((message) => message.isResponse && headerOf(message, 'cseq')?.endsWith(method))
@@ -847,7 +862,8 @@ describe('a publication', () => {
     await tick(200);
     expect(settled).toHaveBeenCalledOnce();
     await expect(publishing).rejects.toMatchObject({ code: ErrorCode.SignalingConnectionError, message: expect.stringContaining('did not say') });
-    await tick(10);
+    // A late answer is listened for until the SIP transaction itself ends, 32 seconds after the request.
+    await tick(23_000);
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -863,29 +879,130 @@ describe('a publication', () => {
     expect(registrar.publishes).toHaveLength(1);
   });
 
-  it('stops refreshing when its refresh is refused, with a warning, and the next change publishes it afresh', async () => {
+  it('retries a refused refresh with backoff and keeps the publication alive', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    // The first refusal is answered by the retry, which grants a fresh lifetime.
+    registrar.script.publishReject = undefined;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publications.size).toBe(1);
+
+    // The accepted retry schedules the next refresh beyond the first lifetime.
+    await tick(54_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(4);
+    await publication.close();
+  });
+
+  it('retries a refresh whose answer times out', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishSilent = true;
+    await tick(64_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    registrar.script.publishSilent = false;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publications.size).toBe(1);
+    await publication.close();
+  });
+
+  it('is given up at a final refusal, says so, and is live again with the next change', async () => {
     const { registrar, transport } = makeRig();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     transport.setLogger(new Logger('test', 'warn'));
     registrar.script.publishExpires = '60';
-    const again = await publish(transport);
-    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    const publication = await publish(transport);
+    expect(publication.live).toBe(true);
+    registrar.script.publishReject = { status: 403, reason: 'Forbidden' };
     await tick(54_100);
-    expect(warn).toHaveBeenCalledOnce();
-    expect(warn.mock.calls[0]?.[0]).toContain('could not be refreshed');
-    await tick(60_000);
+    await tick(300_000);
     expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+    expect(publication.live).toBe(false);
+    expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
 
     registrar.script.publishReject = undefined;
     registrar.expirePublications();
-    await again.update(body('away'));
-    // The platform no longer knew the entity tag: the change was published afresh, with its document.
-    expect(headerOf(authenticated(registrar, 'PUBLISH').at(-2)!, 'sip-if-match')).toBe('etag-1');
-    expect(headerOf(authenticated(registrar, 'PUBLISH').at(-1)!, 'sip-if-match')).toBeUndefined();
-    expect(authenticated(registrar, 'PUBLISH').at(-1)?.body).toBe(body('away'));
-    expect(registrar.publications.size).toBe(1);
-    expect([...registrar.publications.values()][0].body).toBe(body('away'));
+    await publication.update(body('away'));
+    expect(publication.live).toBe(true);
+    expect([...registrar.publications.values()].map((each) => each.body)).toEqual([body('away')]);
+    await publication.close();
+  });
+
+  it('is given up after ten retries, and tried again from the start on a new connection', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    // 2 + 4 + ... + 256 seconds, and twice the longest.
+    await tick(1_110_000 - 200);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(11);
+    expect(publication.live).toBe(true);
+    await tick(1_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(12);
+    expect(publication.live).toBe(false);
+    await tick(600_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(12);
+
+    registrar.expirePublications();
+    registrar.dropConnection();
+    await tick(5_000);
+    expect(authenticated(registrar, 'PUBLISH').length).toBeGreaterThan(12);
+    expect(publication.live).toBe(false);
+    registrar.script.publishReject = undefined;
+    await tick(10_000);
+    expect(publication.live).toBe(true);
+    expect([...registrar.publications.values()].map((each) => each.body)).toEqual([body('open')]);
+    await publication.close();
+  });
+
+  it('is asked for with its document when the platform forgot it and then refused it afresh', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.expirePublications();
+    // The refresh gets 412, and the publication made afresh 503.
+    const taken = registrar.received.length;
+    const refuse = vi.spyOn(registrar.publications, 'has').mockImplementation(() => {
+      registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+      return false;
+    });
+    await tick(54_100);
+    refuse.mockRestore();
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.received.length).toBeGreaterThan(taken);
+    registrar.script.publishReject = undefined;
+    await tick(2_000);
+    const last = authenticated(registrar, 'PUBLISH').at(-1)!;
+    expect(headerOf(last, 'sip-if-match')).toBeUndefined();
+    expect(last.body).toBe(body('open'));
+    expect(publication.live).toBe(true);
+    await publication.close();
+  });
+
+  it('cancels a pending retry when it is closed', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    registrar.script.publishReject = undefined;
+    await publication.close();
+    const sent = authenticated(registrar, 'PUBLISH').length;
+    await tick(10_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(sent);
+    expect(registrar.publications.size).toBe(0);
   });
 
   it('is published again after the socket is replaced, and when the token is updated', async () => {
@@ -1134,15 +1251,22 @@ describe('what the platform grants or refuses a publication', () => {
     await publication.close();
   });
 
-  it('is published again without a document to fall back on when its refresh is refused afresh', async () => {
+  it('retries a refused re-publish after the socket is replaced', async () => {
     const { registrar, transport } = makeRig();
     const publication = await transport.subscriptions.publish({ event: 'presence', contentType: 'text/plain', body: body('open') });
     registrar.dropConnection();
     registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
-    await tick(5_000);
-    // Said again on the new socket, refused, and left to the next change.
+    for (let attempt = 0; attempt < 100 && authenticated(registrar, 'PUBLISH').length < 2; attempt += 1) {
+      await tick(100);
+    }
     expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    // The first re-publish is refused; the retry carries the same document.
     registrar.script.publishReject = undefined;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publishes.at(-1)?.body).toBe(body('open'));
+    expect(registrar.publications.size).toBe(1);
     await publication.update(body('away'));
     expect(registrar.publishes.at(-1)?.body).toBe(body('away'));
     await publication.close();
@@ -1154,6 +1278,78 @@ describe('what the platform grants or refuses a publication', () => {
     await expect(publication.update('')).rejects.toThrow(InvalidArgumentError);
     await expect(publication.update('x'.repeat(64 * 1024 + 1))).rejects.toThrow(InvalidArgumentError);
     await publication.close();
+  });
+
+  it('is removed under the entity tag a change under way was given', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishRotatesEtag = true;
+    const publication = await transport.subscriptions.publish({ event: 'presence', contentType: 'text/plain', body: body('open') });
+    const changing = publication.update(body('away'));
+    await Promise.resolve();
+    const closing = publication.close();
+    await expect(changing).rejects.toMatchObject({ name: 'TransportError' });
+    await tick(20);
+    await closing;
+    expect(registrar.publishes).toHaveLength(2);
+    expect(headerOf(authenticated(registrar, 'PUBLISH').at(-1)!, 'sip-if-match')).toBe('etag-2');
+    expect(registrar.publications.size).toBe(0);
+  });
+
+  it.each(['another user', 'destroy()'])('is removed under that entity tag on %s, also when it was the first document', async (end) => {
+    for (const first of [true, false]) {
+      const { registrar, transport } = makeRig();
+      registrar.script.publishRotatesEtag = true;
+      await transport.register();
+      const publishing = transport.subscriptions.publish({ event: 'presence', contentType: 'text/plain', body: body('open') });
+      let changing: Promise<unknown> = publishing;
+      if (first) {
+        // On the wire, and not answered yet.
+        for (let turn = 0; turn < 50 && requests(registrar, 'PUBLISH').length === 0; turn += 1) await Promise.resolve();
+      } else {
+        changing = (await publishing).update(body('away'));
+        await Promise.resolve();
+      }
+      const told = expect(changing).rejects.toBeDefined();
+      if (end === 'destroy()') {
+        transport.destroy();
+      } else {
+        transport.updateToken(tokenFor('bob'));
+      }
+      await told;
+      await tick(3_000);
+      expect(registrar.publishes).toHaveLength(first ? 1 : 2);
+      expect(registrar.publications.size).toBe(0);
+      // The platform takes it from a registered device only: the un-REGISTER of the old address follows it.
+      const sent = registrar.received.filter(({ isResponse }) => !isResponse);
+      const removal = sent.map((message) => message.method).lastIndexOf('PUBLISH');
+      const leaving = sent.findIndex((message) => message.method === 'REGISTER' && /expires=0/i.test(headerOf(message, 'contact') ?? '')
+        && headerOf(message, 'to')?.includes('alice'));
+      expect(leaving).toBeGreaterThan(removal);
+    }
+  });
+
+  it('keeps the entity tag of an answer that came too late, and removes what was closed before it', async () => {
+    for (const closed of [false, true]) {
+      const { registrar, transport } = makeRig();
+      registrar.script.publishRotatesEtag = true;
+      const publication = await transport.subscriptions.publish({ event: 'presence', contentType: 'text/plain', body: body('open') });
+      // The platform takes the change, and its answer is under way for longer than it is waited for.
+      const deliver = holdAnswers(registrar);
+      const changing = expect(publication.update(body('away'))).rejects.toMatchObject({ message: expect.stringContaining('did not say') });
+      await tick(10_100);
+      await changing;
+      const closing = closed ? publication.close() : undefined;
+      if (closed) await tick(5_000);
+      deliver();
+      await tick(20);
+      await closing;
+      if (!closed) {
+        await publication.update(body('busy'));
+        expect([...registrar.publications.values()].map((each) => each.body)).toEqual([body('busy')]);
+        await publication.close();
+      }
+      expect(registrar.publications.size).toBe(0);
+    }
   });
 
   it('tells a change under way that the publication is closed, and closes without waiting for the platform', async () => {

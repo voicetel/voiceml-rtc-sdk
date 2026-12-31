@@ -160,9 +160,11 @@ export interface TransportPublishRequest { event: 'presence'; contentType: strin
  * A publication as the transport holds it. `update` resolves once the
  * platform took the document and rejects when it did not; `close` removes
  * the publication and resolves once it is gone or the platform cannot be
- * told.
+ * told. `live` is false once the transport has given up keeping it at the
+ * platform; an `update` the platform takes makes it live again. Without it,
+ * a publication is taken for live until it is closed.
  */
-export interface TransportPublication { update(body: string): Promise<void>; close(): Promise<void> }
+export interface TransportPublication { readonly live?: boolean | undefined; update(body: string): Promise<void>; close(): Promise<void> }
 
 /**
  * The event subscriptions and the publication of a transport.
