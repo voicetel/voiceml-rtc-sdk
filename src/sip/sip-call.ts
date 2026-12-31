@@ -19,7 +19,7 @@ import type {
   SessionInviteOptions,
   URI,
 } from 'sip.js' with { 'resolution-mode': 'import' };
-import { Emitter } from '../emitter.js';
+import { detached, Emitter } from '../emitter.js';
 import { ClientRejectionError, ErrorCode, InvalidStateError, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
@@ -823,12 +823,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       if (this.metricSamples.length >= METRICS_BATCH_SIZE) {
         void this.publishMetrics();
       }
-      this.emit('sample', sample);
+      this.emitSafe('sample', sample);
     });
     this.monitor.on('volume', (input, output) => {
       this.latestInputVolume = input;
       this.latestOutputVolume = output;
-      this.emit('volume', input, output);
+      this.emitSafe('volume', input, output);
     });
     this.monitor.on('warning', (name, data) => {
       // The low-bytes trigger: a low-bytes warning is the evidence that
@@ -837,19 +837,19 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
         this.onLowBytesWarning();
       }
       this.publishWarning(data, false);
-      this.emit('warning', name, data);
+      this.emitSafe('warning', name, data);
     });
     // The listeners get (name, null) for the clearing of a quality warning:
     // the second argument is the data of a raising, and null of a clearing.
     // The connectivity clear below stays single-argument, as it is.
     this.monitor.on('warningCleared', (name, data) => {
       this.publishWarning(data, true);
-      this.emit('warningCleared', name, null);
+      this.emitSafe('warningCleared', name, null);
     });
     // A constant output level is published, never raised on the call.
     this.monitor.on('constantOutput', (_name, data) => this.publishWarning(data, false));
     this.monitor.on('constantOutputCleared', (_name, data) => this.publishWarning(data, true));
-    this.monitor.on('error', (error) => this.emit('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
+    this.monitor.on('error', (error) => this.emitSafe('error', asVoiceMLError(error, ErrorCode.MediaConnectionFailed)));
   }
 
   /**
@@ -1042,7 +1042,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
               const events = readHeader(response.message, ENDPOINT_EVENTS_HEADER);
               if (events) this.mediaConfig.discoverEvents?.(events);
               const hasEarlyMedia = Boolean(response.message.body && response.message.body.length > 0);
-              this.emit('ringing', hasEarlyMedia);
+              this.emitSafe('ringing', hasEarlyMedia);
               this.playbackAllowed = true;
               if (!this.hasEnded()) {
                 this.wireMediaHandlers();
@@ -1171,7 +1171,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       previousOptions: this.sdhOptions,
     };
     this.parameters.From = partyOf(target.user);
-    this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
+    this.emitSafe('reconnecting', voiceMLError(ErrorCode.SignalingConnectionError, 'Transfer.'));
     void this.startReferral(referral, session, target);
   }
 
@@ -1242,7 +1242,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.wireMediaHandlers();
     this.applyMuteToTracks();
     this.startMonitor();
-    this.emit('reconnected');
+    this.emitSafe('reconnected');
     this.replayMediaState();
     void this.flushPending();
   }
@@ -1275,9 +1275,9 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // the volumes when it was made: both go back to this dialog's.
       this.wireMediaHandlers();
       this.applyMuteToTracks();
-      this.emit('error', failure);
+      this.emitSafe('error', failure);
       if (signallingUp) {
-        this.emit('reconnected');
+        this.emitSafe('reconnected');
         void this.flushPending();
       }
       this.replayMediaState();
@@ -1304,11 +1304,18 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     session.sessionDescriptionHandler?.close();
   }
 
+  /** Raises a transport event without letting a listener stop the call's wiring. */
+  private emitSafe<K extends keyof TransportCallEvents>(event: K, ...args: Parameters<TransportCallEvents[K]>): void {
+    detached(() => {
+      this.emit(event, ...args);
+    });
+  }
+
   private flushEvents(): void {
     this.eventFlush = undefined;
     const held = this.heldEvents;
     this.heldEvents = undefined;
-    for (const emit of held ?? []) emit();
+    for (const emit of held ?? []) detached(emit);
   }
 
   private discardEvents(): void {
@@ -1381,7 +1388,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.recoveryPending = true;
     this.signallingLosses += 1;
     clearTimeout(this.signallingTimer);
-    this.emit('reconnecting', voiceMLError(ErrorCode.SignalingConnectionDisconnected));
+    this.emitSafe('reconnecting', voiceMLError(ErrorCode.SignalingConnectionDisconnected));
   }
 
   /**
@@ -1484,7 +1491,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.mediaReconnectStart = Date.now();
     this.restartAttempts = 0;
     this.iceWarningCleared = false;
-    this.emit('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, message));
+    this.emitSafe('reconnecting', voiceMLError(ErrorCode.MediaConnectionFailed, message));
   }
 
   /** One ICE restart attempt: the offer, and the deadline that watches it. */
@@ -1569,7 +1576,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // itself, with no data, whichever way it began.
       this.iceWarningCleared = false;
       this.publishIceWarning(true);
-      this.emit('warning', 'ice-connectivity-lost');
+      this.emitSafe('warning', 'ice-connectivity-lost');
       this.onMediaDisconnected();
     } else {
       this.finishIceRestart();
@@ -1906,7 +1913,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       // disconnection that never became a reconnection, and after a
       // failure that never raised it.
       this.publishIceWarning(false);
-      this.emit('warningCleared', 'ice-connectivity-lost');
+      this.emitSafe('warningCleared', 'ice-connectivity-lost');
     }
     this.reconnectingMedia = false;
     this.maybeFinishRecovery();
@@ -1929,7 +1936,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
     this.recoveryPending = false;
-    this.emit('reconnected');
+    this.emitSafe('reconnected');
     void this.flushPending();
   }
 
@@ -2858,7 +2865,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.remotePlayback = stream;
     this.outputIds = [...deviceIds];
     // The element is reported before it is asked to play.
-    this.emit('audio', el);
+    this.emitSafe('audio', el);
     // The remote processor, when one is set, takes over what is played: the
     // element the application got stays the one in use, with its stream
     // swapped.
@@ -2877,7 +2884,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     if (!el || this.stopPlayback || this.hasEnded() || this.audioIsolated()) {
       return;
     }
-    this.stopPlayback = startPlayback(el, this.outputIds[0] ?? '', (error) => this.emit('error', error));
+    this.stopPlayback = startPlayback(el, this.outputIds[0] ?? '', (error) => this.emitSafe('error', error));
   }
 
   /** Pauses or resumes every output with the call's isolation state. */
@@ -2923,7 +2930,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     ) {
       return;
     }
-    entry.stop = startPlayback(entry.element, '', (error) => this.emit('error', error));
+    entry.stop = startPlayback(entry.element, '', (error) => this.emitSafe('error', error));
     entry.playing = true;
   }
 
@@ -3199,7 +3206,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     const entry = { element, stop: (): void => undefined, playing: false };
     this.extraOutputs.set(deviceId, entry);
     // The element is reported before it is asked to play.
-    this.emit('audio', element);
+    this.emitSafe('audio', element);
     this.startExtraPlayback(deviceId, entry);
   }
 
@@ -3267,7 +3274,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     void this.addExtra(deviceId).catch((error: unknown) => {
       this.removeExtra(deviceId);
       if (!this.hasEnded()) {
-        this.emit('error', new PlaybackError('Could not select the audio output.', error));
+        this.emitSafe('error', new PlaybackError('Could not select the audio output.', error));
       }
     });
   }
@@ -3348,7 +3355,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       return;
     }
 
-    this.emit('messageReceived', readMessage(message.request));
+    this.emitSafe('messageReceived', readMessage(message.request));
   }
 
   private async sendDtmfInfo(session: Session, digit: string): Promise<void> {
@@ -3382,7 +3389,7 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     this.applyMuteToTracks();
     if (!this.openEmitted) {
       this.openEmitted = true;
-      this.emit('open');
+      this.emitSafe('open');
       this.startMonitor();
       this.replayMediaState();
       // Digits and messages that arrived while the call rang go out now, in
@@ -3435,6 +3442,6 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     // already over.
     this.settlePending();
     this.onTerminated?.();
-    this.emit('closed', end);
+    this.emitSafe('closed', end);
   }
 }

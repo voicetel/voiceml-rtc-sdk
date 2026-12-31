@@ -441,6 +441,59 @@ describe('device.audio', () => {
     expect(elements.map((each) => each.srcObject)).toEqual([null, null]);
   });
 
+  it('keeps playback, extra outputs and volume monitoring when an audio listener throws', async () => {
+    const errors: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+    interface Element {
+      paused: boolean;
+      srcObject: unknown;
+      play: ReturnType<typeof vi.fn>;
+      pause: ReturnType<typeof vi.fn>;
+      setSinkId: ReturnType<typeof vi.fn>;
+    }
+    const elements: Element[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const el = {
+          paused: false,
+          srcObject: null as unknown,
+          play: vi.fn(async () => undefined),
+          pause: vi.fn(() => { el.paused = true; }),
+          setSinkId: vi.fn(async () => undefined),
+        };
+        elements.push(el);
+        return el;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const { device } = makeRig();
+    await flush();
+    await device.audio!.speakerDevices.set(['speaker', 'speaker2']);
+
+    const call = await device.connect({ params: { To: '+15550001111' } });
+    const audioError = new Error('audio listener failed');
+    let audioEvents = 0;
+    call.on('audio', () => {
+      audioEvents += 1;
+      throw audioError;
+    });
+    await flush();
+
+    expect(call.status()).toBe('open');
+    expect(audioEvents).toBeGreaterThanOrEqual(1);
+    expect(elements).toHaveLength(2);
+    expect(elements.every((el) => el.srcObject !== null)).toBe(true);
+    expect(elements.every((el) => el.play.mock.calls.length >= 1)).toBe(true);
+    expect(errors).toContain(audioError);
+    expect(setIntervalSpy.mock.calls.some(([, delay]) => delay === 50)).toBe(true);
+
+    setIntervalSpy.mockRestore();
+    call.disconnect();
+    await flush();
+  });
+
   it('plays the caller through a remote processor, and back to the raw stream on remove', async () => {
     interface Element {
       paused: boolean;
