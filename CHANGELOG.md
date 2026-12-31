@@ -4,6 +4,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refused lamp or contact stays listed.** Past `maxSubscriptions` refused
+  watches, `lines` and `entries` lost step with what the device still held. The
+  one refused longest ago is now forgotten first, and watching it again asks the
+  platform once more.
+
 ## [0.10.5] - 2026-12-31
 
 ### Fixed
