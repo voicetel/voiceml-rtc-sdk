@@ -770,7 +770,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (source === 'mic') return { result: await this.applyMicrophone(outcome) };
     if (this.managed.has(source)) return { result: this.discard(outcome, ok()) };
     if (this.videoDisallowed(outcome)) {
-      this.context.onLocalPatch(source === 'camera' ? { cameraOff: true } : { sharingScreen: false });
+      detached(() => this.context.onLocalPatch(source === 'camera' ? { cameraOff: true } : { sharingScreen: false }));
       return { result: this.discard(outcome, this.modeFailure(source)) };
     }
     return { result: await this.publishVideo(source, outcome) };
@@ -833,7 +833,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (managed !== undefined) {
       managed.track.enabled = false;
     }
-    this.context.onLocalPatch({ micMuted: true });
+    detached(() => this.context.onLocalPatch({ micMuted: true }));
     await this.reportState({ micMuted: true });
     return ok();
   }
@@ -845,7 +845,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     managed.track.enabled = true;
     this.micMuted = false;
-    this.context.onLocalPatch({ micMuted: false });
+    detached(() => this.context.onLocalPatch({ micMuted: false }));
     await this.reportState({ micMuted: false });
     return ok();
   }
@@ -884,7 +884,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     // An unmute that was already waiting on the queue ran before this step.
     mic.track.enabled = false;
     this.micMuted = true;
-    this.context.onLocalPatch({ micMuted: true });
+    detached(() => this.context.onLocalPatch({ micMuted: true }));
   }
 
   startVideo(): Promise<MeetingActionResult> {
@@ -1010,7 +1010,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     if (current.source === 'mic') {
       current.track.enabled = !this.micMuted;
       this.selectedMicrophoneId = deviceId;
-      this.context.onLocalAudioTrack(current.track);
+      detached(() => this.context.onLocalAudioTrack(current.track));
     } else {
       this.selectedCameraId = deviceId;
     }
@@ -1021,7 +1021,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
         if (track !== oldTrack) stopTrack(track);
       }
     }
-    this.updateLocals();
+    detached(() => this.updateLocals());
   }
 
   selectCamera(deviceId: string): Promise<MeetingActionResult> {
@@ -1228,7 +1228,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       const mic = this.managed.get('mic');
       this.forcedMicrophoneMutes++;
       this.micMuted = true;
-      this.context.onLocalPatch({ micMuted: true });
+      detached(() => this.context.onLocalPatch({ micMuted: true }));
       if (mic !== undefined) {
         mic.track.enabled = false;
         void this.run(async () => this.closeMicrophonePublication(mic));
@@ -1272,7 +1272,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.stopTransceiver(managed);
     }
     this.managed.clear();
-    if (hadMic) this.context.onLocalAudioTrack(undefined);
+    if (hadMic) detached(() => this.context.onLocalAudioTrack(undefined));
     try {
       this.pc?.close();
     } catch {
@@ -1280,7 +1280,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     this.pc = undefined;
     // Last: what a listener throws must not keep the connection open.
-    this.updateLocals();
+    detached(() => this.updateLocals());
   }
 }
 
