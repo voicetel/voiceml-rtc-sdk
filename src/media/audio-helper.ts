@@ -1467,7 +1467,7 @@ export class AudioHelper extends PublicEmitter<AudioHelperEvents> {
       }
       if (this.analyser && this.audioContext?.state === 'running') {
         this.analyser.getByteFrequencyData(buffer);
-        this.emit('inputVolume', average(buffer) / 255);
+        detached(() => this.emit('inputVolume', average(buffer) / 255));
       }
       requestAnimationFrame(frame);
     };

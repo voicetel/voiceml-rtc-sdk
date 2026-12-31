@@ -905,6 +905,34 @@ describe('the input volume', () => {
     expect(contexts[0].sources).toHaveLength(1);
   });
 
+  it('keeps polling when an inputVolume listener throws', async () => {
+    const errors: unknown[] = [];
+    vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+    const { helper } = await makeRig(true, true);
+    const volumes: number[] = [];
+    const listenerError = new Error('inputVolume listener failed');
+    const listener = (volume: number): void => {
+      volumes.push(volume);
+      throw listenerError;
+    };
+    helper.on('inputVolume', listener);
+
+    await helper.setInputDevice('headset');
+    contexts[0].analyser.level = 64;
+    await runFrame();
+    expect(volumes).toEqual([64 / 255]);
+    expect(scheduled).toHaveLength(1);
+
+    await runFrame();
+    expect(volumes).toEqual([64 / 255, 64 / 255]);
+    expect(scheduled).toHaveLength(1);
+    expect(errors).toContain(listenerError);
+
+    helper.off('inputVolume', listener);
+    await runFrame();
+    expect(scheduled).toEqual([]);
+  });
+
   it('measures nothing while there is no listener', async () => {
     const { helper } = await makeRig(true, true);
     await helper.setInputDevice('headset');
