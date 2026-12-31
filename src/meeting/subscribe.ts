@@ -4,6 +4,7 @@
 // and drops video subscriptions cleanly when the room becomes audio-only.
 
 import { reportUncaught } from '../emitter.js';
+import { MediaLink } from './media-link.js';
 import { SpeakingDetector } from './speaking.js';
 import {
   MeetingError,
@@ -70,6 +71,10 @@ export interface MeetingSubscribeContext {
   onTrackRemoved?(track: ReceivedMeetingTrack): void;
   /** Called once per persistent reconcile failure with the service's error. */
   onError?(error: MeetingError): void;
+  /** The receive connection is up. */
+  onMediaConnected?(): void;
+  /** The receive connection failed or did not come up, and has to be replaced. */
+  onMediaLost?(): void;
 }
 
 /** One remote media track received and mapped to its participant and source. */
@@ -248,6 +253,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private readonly overrideOrder = new Map<string, number>();
   private overrideSeq = 0;
   private pc: RTCPeerConnection | undefined;
+  private link: MediaLink | undefined;
   private destroyed = false;
   private generation = 0;
   private chain: Promise<void> = Promise.resolve();
@@ -288,7 +294,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
 
   private triggerReconcile(): void {
     const generation = this.generation;
-    void this.run((signal) => this.reconcile(signal)).then((result) => {
+    void this.run((signal) => this.reconcileWhenReady(signal)).then((result) => {
       this.afterReconcile(result, generation);
     });
   }
@@ -465,6 +471,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     const changes = this.pendingLayerChanges(this.desiredLayers());
     if (changes.length === 0) return ok();
     const generation = this.generation;
+    await this.link?.ready();
+    if (generation !== this.generation) return failed('The meeting session changed while changing layers.');
     try {
       await this.context.signaling.layers({ tracks: changes }, signal);
       if (generation !== this.generation) return failed('The meeting session changed while changing layers.');
@@ -544,6 +552,10 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       return undefined;
     }
     this.pc.addEventListener('track', (event) => this.handleRemoteTrack(event as RTCTrackEvent));
+    this.link = new MediaLink(this.pc, {
+      onConnected: () => this.context.onMediaConnected?.(),
+      onLost: () => this.context.onMediaLost?.(),
+    });
     if (typeof this.pc.getStats === 'function') {
       const signal = this.abortController.signal;
       this.usage = new UsageReporter({
@@ -617,6 +629,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private async answerServerOffer(sdp: string, signal: AbortSignal): Promise<MeetingActionResult> {
     const pc = this.ensurePeerConnection();
     if (pc === undefined) return failed('This browser does not provide WebRTC peer connections.');
+    const link = this.link;
     if (this.isUnavailable()) return failed('The meeting session is closed.');
     const generation = this.generation;
     try {
@@ -627,6 +640,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
       const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
       if (answerSdp === '') return failed('The meeting answer has no session description.');
       await this.context.signaling.answer({ sdp: answerSdp }, signal);
+      link?.expect();
       return ok();
     } catch (error) {
       if (error instanceof AnswerEnded) return failed('The meeting session changed while answering.');
@@ -755,6 +769,13 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     return ok();
   }
 
+  /** The service holds a change of the session back until its connection is up. */
+  private async reconcileWhenReady(signal: AbortSignal): Promise<MeetingActionResult> {
+    await this.link?.ready();
+    if (signal.aborted) return failed('The meeting session changed while its media connected.');
+    return this.reconcile(signal);
+  }
+
   private async reconcile(signal: AbortSignal): Promise<MeetingActionResult> {
     if (this.isUnavailable()) return ok();
     const generation = this.generation;
@@ -805,6 +826,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.mids.clear();
     this.announced.clear();
     this.layers.clear();
+    this.link?.stop();
+    this.link = undefined;
     try {
       this.pc?.close();
     } catch {
@@ -850,6 +873,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.layers.clear();
     this.overrides.clear();
     this.overrideOrder.clear();
+    this.link?.stop();
+    this.link = undefined;
     try {
       this.pc?.close();
     } catch {

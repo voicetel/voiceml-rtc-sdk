@@ -25,6 +25,13 @@ export const RECOVERY_FIRST_DELAY_MS = 250;
 export const RECOVERY_BASE_DELAY_MS = 500;
 /** The longest delay between reconnect attempts. */
 export const RECOVERY_MAX_DELAY_MS = 10_000;
+/** The delay before media that failed twice in a row is tried again. */
+export const MEDIA_RETRY_BASE_DELAY_MS = 2_500;
+/** The longest delay between attempts to bring the media up. */
+export const MEDIA_RETRY_MAX_DELAY_MS = 30_000;
+
+/** Which of the session's two media connections is meant. */
+export type MeetingMediaSide = 'publish' | 'receive';
 
 const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
   'removed',
@@ -42,6 +49,10 @@ export interface MeetingRecoveryContext {
   reconnect(): Promise<void>;
   /** Ends the session from the client side with an error. */
   end(error: MeetingError): void;
+  /** Starts a reconnect because a media connection was lost. */
+  renew(): void;
+  /** Tells the application about a media failure. */
+  report(error: MeetingError): void;
   readonly publisher: MeetingPublisher;
   readonly subscriber: MeetingSubscriber;
   getState(): MeetingState;
@@ -52,6 +63,9 @@ export interface MeetingRecoveryContext {
 export interface MeetingRecovery {
   onDisconnected(info: { code: number; reason: string }): void;
   onConnected(): void;
+  onMediaConnected(side: MeetingMediaSide): void;
+  /** A media connection failed or did not come up: the session is opened again to replace it. */
+  onMediaLost(side: MeetingMediaSide): void;
   /** Holds back reconnect attempts while it is not yet certain that the page is going. */
   suspend(): void;
   /** Lets held-back attempts continue when the page turns out to stay. */
@@ -74,6 +88,11 @@ class RecoveryController implements MeetingRecovery {
   private destroyed = false;
   private finished = false;
   private suspended = false;
+  private mediaTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Media made by the attempt under way was lost: it is replaced after the attempt. */
+  private mediaPending = false;
+  /** The losses of each side since it was last connected. */
+  private readonly mediaLosses = new Map<MeetingMediaSide, number>();
 
   constructor(context: MeetingRecoveryContext) {
     this.context = context;
@@ -93,10 +112,65 @@ class RecoveryController implements MeetingRecovery {
     // only after the whole attempt, including the restore, succeeds.
   }
 
+  onMediaConnected(side: MeetingMediaSide): void {
+    this.mediaLosses.delete(side);
+  }
+
+  onMediaLost(side: MeetingMediaSide): void {
+    if (this.inactive()) return;
+    const before = this.lossesInARow();
+    this.mediaLosses.set(side, (this.mediaLosses.get(side) ?? 0) + 1);
+    if (this.lossesInARow() > before) this.reportMedia(before + 1);
+    if (this.attempting) {
+      this.mediaPending = true;
+    } else {
+      this.renewMedia();
+    }
+  }
+
+  /** The losses of the side that has been down the longest. */
+  private lossesInARow(): number {
+    return Math.max(0, ...this.mediaLosses.values());
+  }
+
+  /** Once for a loss and once for media that does not come back; further attempts are silent. */
+  private reportMedia(losses: number): void {
+    if (losses > 2) return;
+    this.context.report(new MeetingError('unavailable', losses === 1
+      ? 'The meeting media connection was lost.'
+      : 'The meeting media connection could not be established. The network may block it.'));
+  }
+
+  /**
+   * The first loss is replaced at once. While the media does not come up, the
+   * waits grow: the session stays connected between the attempts, so chat and
+   * events go on in a network that blocks media.
+   */
+  private renewMedia(): void {
+    const losses = this.lossesInARow();
+    if (losses < 2) {
+      this.context.renew();
+      return;
+    }
+    const delay = Math.min(MEDIA_RETRY_MAX_DELAY_MS, MEDIA_RETRY_BASE_DELAY_MS * 2 ** (losses - 2));
+    this.mediaTimer ??= setTimeout(() => {
+      this.mediaTimer = undefined;
+      this.context.renew();
+    }, delay);
+  }
+
+  /** A new attempt replaces both media connections. */
+  private clearMedia(): void {
+    clearTimeout(this.mediaTimer);
+    this.mediaTimer = undefined;
+    this.mediaPending = false;
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.pending = false;
     this.clearTimer();
+    this.clearMedia();
   }
 
   suspend(): void {
@@ -144,6 +218,7 @@ class RecoveryController implements MeetingRecovery {
   private async runAttempt(): Promise<void> {
     if (this.inactive() || this.attempting) return;
     this.pending = false;
+    this.clearMedia();
     this.attempting = true;
     const failure = await this.tryRestore();
     this.attempting = false;
@@ -156,6 +231,9 @@ class RecoveryController implements MeetingRecovery {
     if (this.pending && !this.suspended) {
       this.pending = false;
       void this.runAttempt();
+    } else if (this.mediaPending) {
+      this.mediaPending = false;
+      this.renewMedia();
     }
   }
 
@@ -182,6 +260,7 @@ class RecoveryController implements MeetingRecovery {
     if (TERMINAL_CODES.has(failure.code)) {
       this.finished = true;
       this.clearTimer();
+      this.clearMedia();
       try {
         this.context.end(failure);
       } catch (thrown) {

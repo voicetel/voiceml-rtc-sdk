@@ -297,3 +297,26 @@ export class SlowGatheringConnection extends FakeRTCPeerConnection {
     for (const listener of [...this.gatheringListeners]) listener();
   }
 }
+
+/** A connection that names its state, as every current browser does. The test moves it. */
+export class StatefulConnection extends FakeRTCPeerConnection {
+  connectionState: RTCPeerConnectionState = 'new';
+  private readonly stateListeners = new Set<() => void>();
+
+  override addEventListener(type?: string, listener?: () => void): void {
+    if (type === 'connectionstatechange' && listener !== undefined) this.stateListeners.add(listener);
+  }
+
+  override removeEventListener(type?: string, listener?: () => void): void {
+    if (type === 'connectionstatechange' && listener !== undefined) this.stateListeners.delete(listener);
+  }
+
+  get watched(): boolean {
+    return this.stateListeners.size > 0;
+  }
+
+  move(state: RTCPeerConnectionState): void {
+    this.connectionState = state;
+    for (const listener of [...this.stateListeners]) listener();
+  }
+}

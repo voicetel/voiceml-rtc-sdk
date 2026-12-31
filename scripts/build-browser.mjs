@@ -131,8 +131,12 @@ export const BUNDLES = Object.freeze({
  * Turning the microphone, camera or screen share off while a meeting is
  * reconnecting, and keeping it off through the recovery, brings the bundle to
  * about 676,100 bytes minified and 171,200 gzipped; both limits rise for it.
+ *
+ * Watching a meeting's two media connections and replacing one that fails
+ * brings it to about 679,700 bytes minified and 172,200 gzipped; both limits
+ * rise for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 677_000, gzipped: 172_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 681_000, gzipped: 173_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

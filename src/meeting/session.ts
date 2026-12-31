@@ -12,7 +12,7 @@ import { createPublisher } from './publish.js';
 import type { MeetingPublisher } from './publish.js';
 import { createRecorder } from './recorder.js';
 import { createRecovery } from './recovery.js';
-import type { MeetingRecovery } from './recovery.js';
+import type { MeetingMediaSide, MeetingRecovery } from './recovery.js';
 import {
   MEETING_REQUEST_TIMEOUT_MESSAGE,
   MeetingEventConnection,
@@ -224,6 +224,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private heartbeatSeconds = 0;
   private lastSeq = -1;
   private closing = false;
+  /** The side whose media connection was lost before the session was open. */
+  private lostEarly: MeetingMediaSide | undefined;
   private pageHold: ReturnType<typeof setTimeout> | undefined;
   private readonly onPageLeave = (): void => {
     this.destroy();
@@ -462,6 +464,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       await this.connectEvents();
       this.setState(MeetingState.Connected);
       this.reportAdoption();
+      this.reportEarlyLoss();
     } catch (error) {
       this.finish('destroyed');
       throw error;
@@ -520,6 +523,8 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onLocalPatch: (patch) => this.applyLocalPatch(patch),
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
         onLocalTracks: (tracks) => this.emitSafe('localTracks', tracks),
+        onMediaConnected: () => this.recovery?.onMediaConnected('publish'),
+        onMediaLost: () => this.mediaLost('publish'),
       });
       if (this.options.preview !== undefined) {
         this.adoption = this.publisher.adopt(this.options.preview);
@@ -544,11 +549,15 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onTrackReceived: (received) => this.trackReceived(received),
         onTrackRemoved: (received) => this.trackRemoved(received),
         onError: (error) => this.emitError(error),
+        onMediaConnected: () => this.recovery?.onMediaConnected('receive'),
+        onMediaLost: () => this.mediaLost('receive'),
       });
       this.subscriber.onSnapshot(this.model.view());
       this.recovery = createRecovery({
         reconnect: () => this.reconnect(),
         end: (error) => this.endWithError(error),
+        renew: () => this.renewMedia(),
+        report: (error) => this.emitError(error),
         publisher: this.publisher,
         subscriber: this.subscriber,
         getState: () => this.stateValue,
@@ -618,6 +627,30 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.closing = true;
     this.emitError(error);
     this.finish('ended');
+  }
+
+  private mediaLost(side: MeetingMediaSide): void {
+    if (this.stateValue === MeetingState.Connecting) this.lostEarly = side;
+    else this.recovery?.onMediaLost(side);
+  }
+
+  /** In a task of its own, as in reportAdoption(). */
+  private reportEarlyLoss(): void {
+    const side = this.lostEarly;
+    if (side === undefined) return;
+    setTimeout(() => {
+      if (!this.isEnding()) this.recovery?.onMediaLost(side);
+    }, 0);
+  }
+
+  /** Replaces the media connections by opening the session again. A reconnect under way does it already. */
+  private renewMedia(): void {
+    if (this.isEnding() || this.stateValue !== MeetingState.Connected) return;
+    const events = this.events;
+    this.events = undefined;
+    events?.close();
+    this.setState(MeetingState.Reconnecting);
+    this.recovery?.onDisconnected({ code: 0, reason: '' });
   }
 
   private handleSocketClosed(info: { code: number; reason: string }): void {

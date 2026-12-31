@@ -34,6 +34,7 @@ import {
   screenConstraints,
   unsupportedCaptureResult,
 } from './devices.js';
+import { MediaLink } from './media-link.js';
 import { adoptPreviewTrack } from './preview.js';
 import {
   MeetingError,
@@ -80,6 +81,10 @@ export interface MeetingPublishContext {
   onLocalAudioTrack(track: MediaStreamTrack | undefined): void;
   /** What is published changed. Not told of a renewed connection, which keeps the tracks. */
   onLocalTracks(tracks: readonly MeetingLocalTrack[]): void;
+  /** The publish connection is up. */
+  onMediaConnected?(): void;
+  /** The publish connection failed or did not come up, and has to be replaced. */
+  onMediaLost?(): void;
 }
 
 export interface MeetingPublisher {
@@ -325,6 +330,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   /** The managed tracks whose publication succeeded, as the application sees them. */
   private locals: readonly MeetingLocalTrack[] = Object.freeze([]);
   private pc: RTCPeerConnection | undefined;
+  private link: MediaLink | undefined;
   private destroyed = false;
   private micMuted = false;
   /** Counts a host's microphone mutes, so an unmute can tell one that arrived while it published. */
@@ -477,6 +483,11 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     }
     try {
       this.pc = new Ctor({ iceServers: copyIceServers(this.context.iceServers) });
+      this.link = new MediaLink(this.pc, {
+        onConnected: () => this.context.onMediaConnected?.(),
+        // A reconnect under way replaces the connection in restore().
+        onLost: () => { if (!this.reopened && !this.isReconnecting()) this.context.onMediaLost?.(); },
+      });
       return this.pc;
     } catch {
       return undefined;
@@ -565,6 +576,7 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.requireLive(pc);
       await pc.setRemoteDescription({ type: 'answer', sdp: response.sdp });
       this.requireLive(pc);
+      this.link?.expect();
       this.applyPublishedTracks(response);
       return ok();
     } catch (error) {
@@ -1374,6 +1386,8 @@ class BrowserMeetingPublisher implements MeetingPublisher {
   }
 
   private closeConnection(): void {
+    this.link?.stop();
+    this.link = undefined;
     const pc = this.pc;
     this.pc = undefined;
     try {
