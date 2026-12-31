@@ -169,6 +169,10 @@ retry) is not final: the SDK keeps the capture and publishes it again up to
 three times within about two seconds, or once a reconnect under way has
 finished. Stopping the source or closing the session ends that wait. Calling a
 media method while the session is not `connected` rejects with `InvalidStateError`.
+Turning something off is the exception: `setMicrophoneEnabled(false)`,
+`stopVideo()` and `stopScreenShare()` also work while the session is
+`reconnecting`. They act on the local capture at once, before the returned
+promise settles, and what was turned off is not published after the reconnect.
 
 ### Pre-join capture
 

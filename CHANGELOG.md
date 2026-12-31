@@ -10,6 +10,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   session was connected again.
 - **A camera or screen share started right after a reconnect is no longer
   cancelled.** The SDK turned it off again because it had been off before.
+- **The microphone, the camera and a screen share can be turned off while a
+  meeting reconnects.** The SDK refused it, and the capture stayed live.
+- **Turning a source off acts at once.** It waited for a publish or reconnect
+  step that was already running.
 
 ## [0.10.4] - 2026-12-31
 

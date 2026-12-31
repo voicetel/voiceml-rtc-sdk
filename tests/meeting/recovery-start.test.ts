@@ -123,4 +123,66 @@ describe('actions around a reconnect', () => {
     expect(mic.enabled).toBe(false);
     expect(camera.stopCount).toBe(1);
   });
+
+  it('turns the microphone, camera and share off at once while reconnecting, and publishes none of it again', async () => {
+    const { server, session, media, mic } = await open();
+    const camera = new FakeMediaTrack('video', 'camera');
+    const screen = new FakeMediaTrack('video', 'screen');
+    media.queueVideo(new FakeMediaStream([camera]));
+    media.queueScreen(new FakeMediaStream([screen]));
+    await session.startVideo();
+    await session.startScreenShare();
+    const before = server.requestsFor('publish').length;
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting);
+
+    const off = [session.setMicrophoneEnabled(false), session.stopVideo(), session.stopScreenShare()];
+    expect([mic.enabled, camera.stopCount, screen.stopCount]).toEqual([false, 1, 1]);
+    expect(session.localTracks.map((track) => track.source)).toEqual(['mic']);
+    expect(await Promise.all(off)).toEqual([{ status: 'ok' }, { status: 'ok' }, { status: 'ok' }]);
+    await expect(session.startVideo()).rejects.toThrow('needs a connected session');
+    await expect(session.startScreenShare()).rejects.toThrow('needs a connected session');
+    await expect(session.setMicrophoneEnabled(true)).rejects.toThrow('needs a connected session');
+
+    await waitFor(() => server.requestsFor('publish').length > before);
+    await settled();
+    expect(server.requestsFor('publish').slice(before).map((request) =>
+      (request.body as { tracks: Array<{ source: string }> }).tracks.map((track) => track.source))).toEqual([['mic']]);
+    expect(session.local).toMatchObject({ micMuted: true, cameraOff: true, sharingScreen: false });
+    expect(mic.enabled).toBe(false);
+    expect(server.lastRequest('state')?.body).toMatchObject({ micMuted: true, cameraOff: true });
+    expect([camera.stopCount, screen.stopCount]).toEqual([1, 1]);
+  });
+
+  it('leaves out of the restore what is turned off just before it, and tells the service', async () => {
+    const { server, session, media, published } = await open();
+    const camera = new FakeMediaTrack('video', 'camera');
+    media.queueVideo(new FakeMediaStream([camera]));
+    await session.startVideo();
+    const result = reconnectAnd(server, session, () => {
+      const stopping = session.stopVideo();
+      expect(camera.stopCount).toBe(1);
+      return stopping;
+    });
+    expect(await result).toEqual({ status: 'ok' });
+    await settled();
+    expect(published()).toEqual(['mic']);
+    expect(session.local.cameraOff).toBe(true);
+    expect(server.requestsFor('state').some((request) => (request.body as { cameraOff?: boolean }).cameraOff === true)).toBe(true);
+  });
+
+  it('does not let an unmute that still waits undo a later mute', async () => {
+    const { session, mic } = await open();
+    await session.setMicrophoneEnabled(false);
+    const enabled: boolean[] = [];
+    let value = mic.enabled;
+    Object.defineProperty(mic, 'enabled', { get: () => value, set: (next: boolean) => { value = next; enabled.push(next); } });
+    const unmuting = session.setMicrophoneEnabled(true);
+    const muting = session.setMicrophoneEnabled(false);
+    expect(await Promise.all([unmuting, muting])).toEqual([{ status: 'ok' }, { status: 'ok' }]);
+    expect(enabled).not.toContain(true);
+    expect(session.local.micMuted).toBe(true);
+    expect(await session.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    expect(value).toBe(true);
+  });
 });

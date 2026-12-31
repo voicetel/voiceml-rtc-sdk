@@ -459,13 +459,46 @@ describe('camera and screen publishing', () => {
     const camera = videoStream();
     h.media.queueVideo(camera.stream);
     await h.publisher.startVideo();
-    h.publisher.onPolicy(policy({ budgetMode: 'audio_only' }));
+    h.publisher.onMode('audio_only');
     await waitFor(() => h.unpublishRequests.length === 1);
     expect(h.unpublishRequests[0]).toMatchObject({ mids: ['mid-1'] });
     expect(camera.track.stopCount).toBe(1);
     expect(h.patches.some((patch) => patch.cameraOff === true)).toBe(true);
     h.publisher.onPolicy(policy({ budgetMode: 'normal' }));
     expect(h.patches.at(-1)).toEqual({ cameraOff: true });
+  });
+
+  it('leaves the video out of the restore when the session comes back audio-only', async () => {
+    const h = harness();
+    const camera = videoStream();
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    h.publisher.onPolicy(policy({ budgetMode: 'audio_only' }));
+    expect(await h.publisher.restore()).toEqual({ status: 'ok' });
+    expect(camera.track.stopCount).toBe(1);
+    expect(h.publishRequests).toHaveLength(1);
+    expect(h.unpublishRequests).toHaveLength(0);
+  });
+
+  it('puts no newly chosen device on a camera that was stopped while the device was applied', async () => {
+    const h = harness();
+    const camera = videoStream();
+    const chosen = videoStream();
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    h.media.queueVideo(chosen.stream);
+    const sender = FakeRTCPeerConnection.instances[0]!.transceivers[0]!.sender;
+    const replace = sender.replaceTrack.bind(sender);
+    let stopping: Promise<unknown> | undefined;
+    sender.replaceTrack = async (track) => {
+      await replace(track);
+      stopping ??= h.publisher.stopVideo();
+    };
+    expect(await h.publisher.selectCamera('cam-2')).toEqual({ status: 'ok' });
+    expect(await stopping).toEqual({ status: 'ok' });
+    expect(camera.track.stopCount).toBe(1);
+    expect(chosen.track.stopCount).toBe(1);
+    expect(h.publisher.getLocalTracks()).toEqual([]);
   });
 
   it('stops a mode change while capture is pending and stops tracks when negotiation fails', async () => {
