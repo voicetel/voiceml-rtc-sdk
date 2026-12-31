@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VoiceML RTC live presence</title>
+<script>
+// The page's sockets, so that a scenario can lose the signalling connection.
+window.sockets = [];
+window.WebSocket = class extends window.WebSocket {
+  constructor(...args) { super(...args); window.sockets.push(this); }
+};
+</script>
+<!-- The built browser bundle, exactly as applications load it. -->
+<script src="/voiceml-rtc.min.js"></script>
+</head>
+<body>
+<script>
+// One device per page, driven by scripts/live/presence.mjs through page.evaluate.
+(() => {
+  const events = [];
+  const note = (what) => events.push(what);
+  let device = null;
+  let call = null;
+
+  window.lab = {
+    events,
+    /** Without a domain the device registers on the name that follows from its token. */
+    create(token, domain) {
+      device = new window.VoiceML.Device(token, { ...(domain ? { sip: { domain } } : {}), logLevel: 'warn' });
+      for (const name of ['registered', 'unregistered']) device.on(name, () => note(name));
+      device.on('error', (error) => note(`device-error ${error.code}`));
+      device.on('incoming', (incoming) => { call = incoming; note('incoming'); });
+      device.blf.on('line', (line) => note(`line ${line.state} ${line.subscription}`));
+      device.presence.on('entry', (entry) => note(`entry ${entry.status} ${entry.subscription}`));
+      device.voicemail.on('change', (state) => note(`voicemail ${state.waiting} ${state.subscription}`));
+      return true;
+    },
+    /** Asks for the registration without waiting for it. */
+    register() { device.register().catch((error) => note(`register-failed ${error.code}`)); return true; },
+    registrations: () => events.filter((what) => what === 'registered').length,
+    updateToken(token) { device.updateToken(token); return true; },
+    dropConnection() {
+      const open = window.sockets.filter((socket) => socket.readyState === WebSocket.OPEN);
+      for (const socket of open) socket.close();
+      return open.length;
+    },
+    /** A control's method, with its result, or the name of the error it rejects with. */
+    async control(name, method, ...args) {
+      try { return await device[name][method](...args); }
+      catch (error) { return { status: 'rejected', name: error.name }; }
+    },
+    line(target) { return { ...device.blf.lines.get(target) }; },
+    lines: () => device.blf.lines.size,
+    entry(target) { return { ...device.presence.entries.get(target) }; },
+    published: () => device.presence.published,
+    voicemail: () => (device.voicemail.state ? { ...device.voicemail.state } : null),
+    async connect(to) { call = await device.connect({ params: { To: to } }); return true; },
+    accept() { call.accept(); return true; },
+    hangup() { call.disconnect(); return true; },
+    callStatus: () => call?.status() ?? 'none',
+    destroy() { device?.destroy(); return true; },
+  };
+})();
+</script>
+</body>
+</html>
