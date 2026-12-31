@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { VERSION } from '../../src/index.js';
 import { InvalidArgumentError, InvalidStateError } from '../../src/errors.js';
-import { detectMeetingCapabilities, Meeting, MeetingSession } from '../../src/meeting/session.js';
+import { detectMeetingCapabilities, Meeting, MeetingSession, PAGE_LEAVE_HOLD_MS } from '../../src/meeting/session.js';
 import {
   MEETING_LEAVE_TIMEOUT_MS,
   MEETING_REQUEST_TIMEOUT_MESSAGE,
@@ -1291,20 +1291,57 @@ describe('leaving the page', () => {
     return { listeners, removed };
   }
 
-  it.each(['pagehide', 'beforeunload'] as const)('closes the session without reconnecting on %s', async (eventName) => {
+  it('closes the session without reconnecting on pagehide', async () => {
     const page = stubPageListeners();
     const server = await startServer();
     const session = await openSession(server);
     session.on('error', () => undefined);
     expect([...page.listeners.keys()].sort()).toEqual(['beforeunload', 'pagehide']);
 
-    page.listeners.get(eventName)!();
+    page.listeners.get('pagehide')!();
     expect(session.state).toBe(MeetingState.Closed);
     expect(page.listeners.size).toBe(0);
     expect(page.removed.sort()).toEqual(['beforeunload', 'pagehide']);
     await new Promise((resolve) => setTimeout(resolve, RECOVERY_FIRST_DELAY_MS + 50));
     expect(server.requestsFor('session')).toHaveLength(1);
     expect(server.requestsFor('leave')).toHaveLength(0);
+  });
+
+  it('holds reconnect attempts back on beforeunload and reconnects when the page stays', async () => {
+    const page = stubPageListeners();
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting);
+
+    page.listeners.get('beforeunload')!();
+    expect(session.state).toBe(MeetingState.Reconnecting);
+    await new Promise((resolve) => setTimeout(resolve, RECOVERY_FIRST_DELAY_MS + 50));
+    expect(server.requestsFor('session')).toHaveLength(1);
+
+    await waitFor(() => server.requestsFor('session').length === 2, 4000);
+    await waitFor(() => session.state === MeetingState.Connected);
+    expect(server.requestsFor('leave')).toHaveLength(0);
+  });
+
+  it('ends the session when pagehide follows beforeunload, without reconnecting', async () => {
+    const page = stubPageListeners();
+    const server = await startServer();
+    const session = await openSession(server);
+    session.on('error', () => undefined);
+    server.closeSockets(4000, 'network lost');
+    await waitFor(() => session.state === MeetingState.Reconnecting);
+
+    page.listeners.get('beforeunload')!();
+    expect(session.state).toBe(MeetingState.Reconnecting);
+    page.listeners.get('pagehide')!();
+    expect(session.state).toBe(MeetingState.Closed);
+    expect(page.listeners.size).toBe(0);
+    expect(page.removed.sort()).toEqual(['beforeunload', 'pagehide']);
+    await new Promise((resolve) => setTimeout(resolve, PAGE_LEAVE_HOLD_MS + RECOVERY_FIRST_DELAY_MS + 50));
+    expect(server.requestsFor('session')).toHaveLength(1);
+    expect(server.hellos).toHaveLength(1);
   });
 
   it('does not reconnect when the socket closes just before pagehide', async () => {

@@ -198,6 +198,9 @@ function normalizeOptions(options: MeetingConnectOptions): NormalizedOptions {
   };
 }
 
+/** How long a `beforeunload` holds reconnect attempts back before allowing them again. */
+export const PAGE_LEAVE_HOLD_MS = 1_000;
+
 export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private readonly options: NormalizedOptions;
   private readonly capabilitiesValue: MeetingSessionCapabilities;
@@ -221,8 +224,22 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private heartbeatSeconds = 0;
   private lastSeq = -1;
   private closing = false;
+  private pageHold: ReturnType<typeof setTimeout> | undefined;
   private readonly onPageLeave = (): void => {
     this.destroy();
+  };
+
+  private readonly onBeforeUnload = (): void => {
+    // The page may yet stay: beforeunload fires before the browser knows. Hold
+    // reconnect attempts back instead of ending the session, and allow them
+    // again shortly; a page that really goes raises pagehide, which ends it.
+    // A hold outliving the session does nothing: recovery is closed by then.
+    this.recovery?.suspend();
+    clearTimeout(this.pageHold);
+    this.pageHold = setTimeout(() => {
+      this.pageHold = undefined;
+      this.recovery?.resume();
+    }, PAGE_LEAVE_HOLD_MS);
   };
 
   private constructor(options: NormalizedOptions, capabilities: MeetingSessionCapabilities) {
@@ -245,7 +262,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       return;
     }
     window.addEventListener('pagehide', this.onPageLeave);
-    window.addEventListener('beforeunload', this.onPageLeave);
+    window.addEventListener('beforeunload', this.onBeforeUnload);
   }
 
   private unwatchPage(): void {
@@ -253,7 +270,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
       return;
     }
     window.removeEventListener('pagehide', this.onPageLeave);
-    window.removeEventListener('beforeunload', this.onPageLeave);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
   }
 
   /** Opens a meeting session and connects its event stream. */
