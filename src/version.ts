@@ -1,4 +1,4 @@
 // The version of the package, in one place: the entry exports it, and a
 // Device reports it.
 
-export const VERSION = '0.10.2' as const;
+export const VERSION = '0.10.3' as const;
