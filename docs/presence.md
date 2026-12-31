@@ -86,6 +86,7 @@ The state is kept while the subscription is made again. A device that takes a to
 - **A published status does not change how calls are delivered.** A user who published `dnd` still gets calls.
 - `dnd` goes out as busy with an element of VoiceML's own beside it, because the standard activities have no do-not-disturb. Other software shows busy.
 - If the page closes before the removal is sent, the status stays until it expires, up to an hour.
+- The SDK keeps the status at the platform. A refresh, or a publication made again after a reconnect or a new token, that fails is tried again, after 2 seconds, doubling to 5 minutes, ten times in a row. After that, or after 403 or 404, which are final, it is given up: `device.presence.published` is null, a warning is logged, and the platform lets the status expire. Call `publish()` to publish again; a reconnect or a new token also tries once more.
 - A platform that takes no publications from clients refuses them: `publish()` resolves with `failed`, and `published` stays null.
 
 **Notes and names are plain text written by somebody else.** Put them on the page as text (`textContent`), never as HTML. The SDK gives a note as one line of at most 256 characters, and does not escape it.

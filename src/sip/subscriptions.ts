@@ -17,6 +17,7 @@ import type { Core, UserAgent } from 'sip.js' with { 'resolution-mode': 'import'
 import { ErrorCode, InvalidArgumentError, InvalidStateError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { Logger } from '../logger.js';
+import { isFinalRefusal, retryDelayMs } from '../subscriptions/backoff.js';
 import { isEventPackage, resolveTarget, splitAddress } from '../subscriptions/target.js';
 import type {
   TransportEventPackage,
@@ -62,6 +63,8 @@ const MAX_EXPIRES = 2_147_483;
 const RELEASE_DEADLINE_MS = 1_500;
 /** How long a PUBLISH is waited for before its caller is told the platform did not say. */
 const PUBLISH_ANSWER_TIMEOUT_MS = 10_000;
+/** How many times in a row a refresh or re-publish is tried again: over a quarter of an hour, with the back-off. */
+const MAX_PUBLICATION_RETRIES = 10;
 /** A document published is kept no larger than a notification is: 64 KB. */
 const MAX_PUBLISH_BODY = 64 * 1024;
 /** The methods sip.js 0.21.2 allows, as its Subscriber sends them on a SUBSCRIBE. */
@@ -145,6 +148,7 @@ function guarded(log: Logger, call: () => void): void {
 
 type SubscriptionPhase = 'waiting' | 'subscribing' | 'established' | 'closed';
 type PublicationPhase = 'idle' | 'publishing' | 'published' | 'closed';
+type PublicationBackground = 'refresh' | 'restore';
 
 /** Checks a publication asked for, or throws for what cannot be published. */
 function checkPublishRequest(request: TransportPublishRequest): { contentType: string; expires: number } {
@@ -171,6 +175,8 @@ interface Exchange {
   expires: number;
   /** Whether a 412 may still be answered with a fresh publication, and a 423 by a longer lifetime. */
   retries: boolean;
+  /** Whether this request is a background refresh or re-publish that may be tried again. */
+  background: PublicationBackground | undefined;
   resolve: () => void;
   reject: (error: unknown) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -217,6 +223,10 @@ class SipPublication {
   /** The request under way, when there is one. */
   pending: Exchange | undefined = undefined;
   timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** The refreshes and re-publishes in a row that were tried again. */
+  retryAttempts = 0;
+  /** It was given up: the platform has let it expire, or will. The next one taken brings it back. */
+  lost = false;
   /** Every request after the first is sent in turn: each quotes the entity tag the last answer granted. */
   queue: Promise<unknown> = Promise.resolve();
 
@@ -599,6 +609,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     }
     for (const publication of [...this.publications]) {
       if (publication.phase === 'published' && publication.body !== undefined) {
+        publication.retryAttempts = 0;
         void this.publishAgain(publication);
       }
     }
@@ -619,6 +630,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     }
     for (const publication of [...this.publications]) {
       if (publication.phase === 'published' && publication.body !== undefined) {
+        publication.retryAttempts = 0;
         void this.publishAgain(publication);
       }
     }
@@ -722,15 +734,18 @@ export class SipSubscriptions implements TransportSubscriptions {
       throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
     }
     return Object.freeze({
+      get live(): boolean {
+        return !publication.lost;
+      },
       update: (body: string) => this.update(publication, body),
       close: () => this.closePublication(publication),
     });
   }
 
   /** One PUBLISH on its way. Resolves once the platform took it; rejects with the status when it did not. */
-  private exchange(publication: SipPublication, agent: SipAgent, body: string | undefined, expires: number, retries: boolean): Promise<void> {
+  private exchange(publication: SipPublication, agent: SipAgent, body: string | undefined, expires: number, retries: boolean, background?: PublicationBackground): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.sendPublish({ publication, agent, body, expires, retries, resolve, reject, timer: undefined, request: undefined });
+      this.sendPublish({ publication, agent, body, expires, retries, background, resolve, reject, timer: undefined, request: undefined });
     });
   }
 
@@ -764,7 +779,7 @@ export class SipSubscriptions implements TransportSubscriptions {
   }
 
   /** Settles an exchange whose answer cannot come, or no longer matters. */
-  private settle(x: Exchange, error: VoiceMLError): void {
+  private settle(x: Exchange, error: VoiceMLError, allowRetry = true): void {
     clearTimeout(x.timer);
     x.timer = undefined;
     x.request?.dispose();
@@ -772,7 +787,11 @@ export class SipSubscriptions implements TransportSubscriptions {
     if (x.publication.pending === x) {
       x.publication.pending = undefined;
     }
-    x.reject(error);
+    if (allowRetry && x.background && this.retryPublication(x.publication, x.background)) {
+      x.resolve();
+    } else {
+      x.reject(error);
+    }
   }
 
   /** The platform's answer to a PUBLISH. */
@@ -788,7 +807,11 @@ export class SipSubscriptions implements TransportSubscriptions {
     const status = statusOf(answer);
     if (status < 200 || status >= 300) {
       if (!this.recover(x, answer, status)) {
-        x.reject(mapSipResponseError(status, answer.reasonPhrase));
+        if (x.background && this.retryPublication(publication, x.background, status)) {
+          x.resolve();
+        } else {
+          x.reject(mapSipResponseError(status, answer.reasonPhrase));
+        }
       }
       return;
     }
@@ -808,6 +831,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     const { publication } = x;
     const etag = answer.getHeader('SIP-ETag');
     if (!etag) {
+      publication.lost = x.background !== undefined;
       x.reject(voiceMLError(ErrorCode.SignalingConnectionError, 'The platform took the document without naming its entity tag.'));
       return;
     }
@@ -819,6 +843,8 @@ export class SipSubscriptions implements TransportSubscriptions {
     }
     publication.phase = 'published';
     publication.agent = x.agent;
+    publication.retryAttempts = 0;
+    publication.lost = false;
     this.scheduleRefresh(publication);
     x.resolve();
   }
@@ -868,10 +894,45 @@ export class SipSubscriptions implements TransportSubscriptions {
     }, (publication.granted ?? publication.expires) * 900);
   }
 
+  /**
+   * Has a failed refresh or re-publish tried again, and says whether it will
+   * be. Without a connection it is not: the publication is made again when
+   * there is one. After a final refusal, or too many, it is given up.
+   */
+  private retryPublication(publication: SipPublication, background: PublicationBackground, status?: number): boolean {
+    if (publication.phase !== 'published' || this.ending || this.context.destroyed() || this.context.suspended()) {
+      return false;
+    }
+    const agent = this.context.agent();
+    if (!agent?.ua.isConnected()) {
+      return false;
+    }
+    if (isFinalRefusal(status) || publication.retryAttempts >= MAX_PUBLICATION_RETRIES) {
+      publication.lost = true;
+      return false;
+    }
+    publication.agent = agent;
+    publication.retryAttempts += 1;
+    clearTimeout(publication.timer);
+    publication.timer = setTimeout(() => {
+      publication.timer = undefined;
+      if (publication.phase !== 'published') {
+        return;
+      }
+      if (background === 'refresh') {
+        void this.refresh(publication);
+      } else {
+        void this.publishAgain(publication);
+      }
+    }, retryDelayMs(publication.retryAttempts));
+    return true;
+  }
+
   private async refresh(publication: SipPublication): Promise<void> {
     try {
+      // Without an entity tag there is nothing to refresh: one made afresh was refused, and is asked for with its document.
       await this.enqueue(publication, (agent) =>
-        this.exchange(publication, agent, undefined, publication.granted ?? publication.expires, true));
+        this.exchange(publication, agent, publication.etag === undefined ? publication.body : undefined, publication.granted ?? publication.expires, true, 'refresh'));
     } catch (error) {
       // It expires at the platform; the next change is told so with a 412 and publishes it afresh.
       this.context.log().warn(`The publication could not be refreshed: ${asVoiceMLError(error).message}`);
@@ -909,15 +970,26 @@ export class SipSubscriptions implements TransportSubscriptions {
     if (publication.restoring) {
       return;
     }
+    clearTimeout(publication.timer);
+    publication.timer = undefined;
     publication.restoring = true;
     try {
       await this.context.connect();
       publication.restoring = false;
-      await this.enqueue(publication, (agent) =>
-        this.exchange(publication, agent, publication.body, publication.granted ?? publication.expires, true));
+      const agent = this.context.agent();
+      if (agent) {
+        publication.agent = agent;
+      }
+      await this.enqueue(publication, (current) =>
+        this.exchange(publication, current, publication.body, publication.granted ?? publication.expires, true, 'restore'));
     } catch (error) {
       publication.restoring = false;
-      this.context.log().debug(`The publication could not be made again: ${asVoiceMLError(error).message}`);
+      const text = `The publication could not be made again: ${asVoiceMLError(error).message}`;
+      if (publication.lost) {
+        this.context.log().warn(text);
+      } else {
+        this.context.log().debug(text);
+      }
     }
   }
 
@@ -945,7 +1017,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     clearTimeout(publication.timer);
     publication.timer = undefined;
     if (publication.pending) {
-      this.settle(publication.pending, voiceMLError(ErrorCode.TransportError, 'The publication is closed.'));
+      this.settle(publication.pending, voiceMLError(ErrorCode.TransportError, 'The publication is closed.'), false);
     }
   }
 
@@ -957,7 +1029,7 @@ export class SipSubscriptions implements TransportSubscriptions {
     clearTimeout(publication.timer);
     publication.timer = undefined;
     if (publication.pending) {
-      this.settle(publication.pending, voiceMLError(ErrorCode.SignalingConnectionClosed, 'The connection to the platform was lost.'));
+      this.settle(publication.pending, voiceMLError(ErrorCode.SignalingConnectionClosed, 'The connection to the platform was lost.'), false);
     }
   }
 }

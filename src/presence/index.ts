@@ -101,7 +101,7 @@ export class Presence extends PublicEmitter<PresenceEvents> {
       });
       if (result.status === 'ok') {
         this.publication = { address, presence: asked };
-      } else if (this.manager.published === undefined) {
+      } else if (!this.manager.holding) {
         this.publication = null;
       }
       return result;
@@ -114,10 +114,10 @@ export class Presence extends PublicEmitter<PresenceEvents> {
     return capability.status === 'unsupported' ? capability : this.inTurn(() => this.withdraw());
   }
 
-  /** The status this device published, or null. */
+  /** The status this device published, or null: also when the platform would not keep it. */
   get published(): PresencePublished | null {
     const { publication } = this;
-    return publication && publication.address === this.manager.lastingAddress() ? publication.presence : null;
+    return publication && this.manager.published !== undefined && publication.address === this.manager.lastingAddress() ? publication.presence : null;
   }
 
   /** @internal The device unregisters: removes what is published, or about to be. Undefined when there is nothing. */

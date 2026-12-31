@@ -863,29 +863,130 @@ describe('a publication', () => {
     expect(registrar.publishes).toHaveLength(1);
   });
 
-  it('stops refreshing when its refresh is refused, with a warning, and the next change publishes it afresh', async () => {
+  it('retries a refused refresh with backoff and keeps the publication alive', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    // The first refusal is answered by the retry, which grants a fresh lifetime.
+    registrar.script.publishReject = undefined;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publications.size).toBe(1);
+
+    // The accepted retry schedules the next refresh beyond the first lifetime.
+    await tick(54_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(4);
+    await publication.close();
+  });
+
+  it('retries a refresh whose answer times out', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishSilent = true;
+    await tick(64_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    registrar.script.publishSilent = false;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publications.size).toBe(1);
+    await publication.close();
+  });
+
+  it('is given up at a final refusal, says so, and is live again with the next change', async () => {
     const { registrar, transport } = makeRig();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     transport.setLogger(new Logger('test', 'warn'));
     registrar.script.publishExpires = '60';
-    const again = await publish(transport);
-    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    const publication = await publish(transport);
+    expect(publication.live).toBe(true);
+    registrar.script.publishReject = { status: 403, reason: 'Forbidden' };
     await tick(54_100);
-    expect(warn).toHaveBeenCalledOnce();
-    expect(warn.mock.calls[0]?.[0]).toContain('could not be refreshed');
-    await tick(60_000);
+    await tick(300_000);
     expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+    expect(publication.live).toBe(false);
+    expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
 
     registrar.script.publishReject = undefined;
     registrar.expirePublications();
-    await again.update(body('away'));
-    // The platform no longer knew the entity tag: the change was published afresh, with its document.
-    expect(headerOf(authenticated(registrar, 'PUBLISH').at(-2)!, 'sip-if-match')).toBe('etag-1');
-    expect(headerOf(authenticated(registrar, 'PUBLISH').at(-1)!, 'sip-if-match')).toBeUndefined();
-    expect(authenticated(registrar, 'PUBLISH').at(-1)?.body).toBe(body('away'));
-    expect(registrar.publications.size).toBe(1);
-    expect([...registrar.publications.values()][0].body).toBe(body('away'));
+    await publication.update(body('away'));
+    expect(publication.live).toBe(true);
+    expect([...registrar.publications.values()].map((each) => each.body)).toEqual([body('away')]);
+    await publication.close();
+  });
+
+  it('is given up after ten retries, and tried again from the start on a new connection', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    // 2 + 4 + ... + 256 seconds, and twice the longest.
+    await tick(1_110_000 - 200);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(11);
+    expect(publication.live).toBe(true);
+    await tick(1_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(12);
+    expect(publication.live).toBe(false);
+    await tick(600_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(12);
+
+    registrar.expirePublications();
+    registrar.dropConnection();
+    await tick(5_000);
+    expect(authenticated(registrar, 'PUBLISH').length).toBeGreaterThan(12);
+    expect(publication.live).toBe(false);
+    registrar.script.publishReject = undefined;
+    await tick(10_000);
+    expect(publication.live).toBe(true);
+    expect([...registrar.publications.values()].map((each) => each.body)).toEqual([body('open')]);
+    await publication.close();
+  });
+
+  it('is asked for with its document when the platform forgot it and then refused it afresh', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.expirePublications();
+    // The refresh gets 412, and the publication made afresh 503.
+    const taken = registrar.received.length;
+    const refuse = vi.spyOn(registrar.publications, 'has').mockImplementation(() => {
+      registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+      return false;
+    });
+    await tick(54_100);
+    refuse.mockRestore();
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.received.length).toBeGreaterThan(taken);
+    registrar.script.publishReject = undefined;
+    await tick(2_000);
+    const last = authenticated(registrar, 'PUBLISH').at(-1)!;
+    expect(headerOf(last, 'sip-if-match')).toBeUndefined();
+    expect(last.body).toBe(body('open'));
+    expect(publication.live).toBe(true);
+    await publication.close();
+  });
+
+  it('cancels a pending retry when it is closed', async () => {
+    const { registrar, transport } = makeRig();
+    registrar.script.publishExpires = '60';
+    const publication = await publish(transport);
+    registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
+    await tick(54_100);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    registrar.script.publishReject = undefined;
+    await publication.close();
+    const sent = authenticated(registrar, 'PUBLISH').length;
+    await tick(10_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(sent);
+    expect(registrar.publications.size).toBe(0);
   });
 
   it('is published again after the socket is replaced, and when the token is updated', async () => {
@@ -1134,15 +1235,22 @@ describe('what the platform grants or refuses a publication', () => {
     await publication.close();
   });
 
-  it('is published again without a document to fall back on when its refresh is refused afresh', async () => {
+  it('retries a refused re-publish after the socket is replaced', async () => {
     const { registrar, transport } = makeRig();
     const publication = await transport.subscriptions.publish({ event: 'presence', contentType: 'text/plain', body: body('open') });
     registrar.dropConnection();
     registrar.script.publishReject = { status: 503, reason: 'Service Unavailable' };
-    await tick(5_000);
-    // Said again on the new socket, refused, and left to the next change.
+    for (let attempt = 0; attempt < 100 && authenticated(registrar, 'PUBLISH').length < 2; attempt += 1) {
+      await tick(100);
+    }
     expect(authenticated(registrar, 'PUBLISH')).toHaveLength(2);
+
+    // The first re-publish is refused; the retry carries the same document.
     registrar.script.publishReject = undefined;
+    await tick(2_000);
+    expect(authenticated(registrar, 'PUBLISH')).toHaveLength(3);
+    expect(registrar.publishes.at(-1)?.body).toBe(body('open'));
+    expect(registrar.publications.size).toBe(1);
     await publication.update(body('away'));
     expect(registrar.publishes.at(-1)?.body).toBe(body('away'));
     await publication.close();
