@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-31
+
 ### Fixed
 
 - **A meeting replaces a media connection that fails.** Only a lost event socket
@@ -20,6 +22,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   meeting reconnects.** The SDK refused it, and the capture stayed live.
 - **Turning a source off acts at once.** It waited for a publish or reconnect
   step that was already running.
+- **Refused watches no longer pile up.** The device kept every watch the
+  platform had refused for good, for as long as it lived. It now keeps at most
+  `maxSubscriptions` of them for each event package.
 
 ## [0.10.4] - 2026-12-31
 
