@@ -568,6 +568,30 @@ describe('remote tracks, lobby and notices', () => {
     expect(session.state).toBe(MeetingState.Connected);
   });
 
+  it('does not raise an error for a refused fallback microphone capture', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const preview = Meeting.createPreview();
+    previewMedia.queueVideo(new FakeMediaStream([new FakeMediaTrack('video', 'preview-camera')]));
+    await expect(preview.startCamera()).resolves.toEqual({ status: 'ok' });
+
+    const sessionMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: sessionMedia });
+    sessionMedia.queueAudio(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const server = await startServer();
+    const session = await openSession(server, { audio: true, video: true, preview });
+    const errors: MeetingError[] = [];
+    session.on('error', (error) => errors.push(error));
+
+    await waitFor(() => sessionMedia.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(errors).toEqual([]);
+    expect(session.localTracks.map((track) => track.source)).toEqual(['camera']);
+    expect(session.state).toBe(MeetingState.Connected);
+  });
+
   it('closes with an error and does not retry when the service answers not_configured', async () => {
     const server = await startServer();
     server.failNext('session', 403, 'not_configured', 'Meetings are not configured.');
