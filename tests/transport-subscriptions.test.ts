@@ -533,6 +533,23 @@ describe('a watch that ended', () => {
     expect(over.all('presence')).toHaveLength(3);
   });
 
+  it('evicts the longest-refused record, not the oldest watch', async () => {
+    const transport = new PresenceTransport();
+    const over = manager(transport, { maxSubscriptions: 2 });
+    const seen = surface();
+    await over.watch(['1001', '1002'], watchOptions(seen));
+    // 1002 is refused first, then 1003 is watched and refused, and only then
+    // is the long-lived 1001 refused. The longest-refused (1002) gives way,
+    // not the oldest watch (1001).
+    transport.subscriptions.state(address('1002'), 'dialog', 'terminated', { status: 404 });
+    await over.watch(['1003'], watchOptions(seen));
+    transport.subscriptions.state(address('1003'), 'dialog', 'terminated', { status: 404 });
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { status: 404 });
+    expect(over.all('dialog').map((watch) => watch.address)).toEqual([address('1001'), address('1003')]);
+    expect(over.count).toBe(0);
+    expect(seen.onState).toHaveBeenLastCalledWith('refused', { status: 404 }, address('1001'));
+  });
+
   it('is asked for again no more once the application stopped watching', async () => {
     const transport = new PresenceTransport();
     const over = manager(transport);

@@ -110,6 +110,7 @@ A notification that cannot be read, or is over 64 KB, changes nothing and is log
 
 - **Each address and each control is a subscription of its own.** There are no lists on the platform: 30 lamps are 30 subscriptions, each refreshed within the hour.
 - `maxSubscriptions`, a `Device` option that `updateOptions()` can change, caps them across the three controls: 50 unless you say otherwise. Over it, `watch()` is `refused`, and no other watch is dropped for it.
+- A target refused for good (403 or 404) does not count against `maxSubscriptions`. The manager keeps at most `maxSubscriptions` refused targets per control, forgetting the one that has been refused longest first; `lines` and `entries` keep showing a refused target until you `watch()` it again or `unwatch()` it. Watching it again raises `pending` and asks the platform once more, whether the manager still holds its refusal or not. `unwatch()` removes it.
 - The platform has limits too, for each user at one network address: 150 requests in 10 seconds, and 200 new subscriptions in an hour. Over them it answers 403, which is final here. A page that is reloaded subscribes anew, so watch what is on the screen rather than a whole directory.
 - Subscriptions last an hour at most and are refreshed before that.
 

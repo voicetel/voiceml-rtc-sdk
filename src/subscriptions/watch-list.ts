@@ -4,7 +4,7 @@
 
 import type { TransportEventPackage } from '../transport.js';
 import type { SubscriptionCapability, SubscriptionResult, SubscriptionState } from '../types.js';
-import type { SubscriptionManager, SubscriptionNotification } from './manager.js';
+import type { SubscriptionManager, SubscriptionNotification, Watch } from './manager.js';
 
 /** The part of an entry that every surface has. */
 export interface WatchedEntry {
@@ -81,7 +81,7 @@ export class WatchList<Known, Entry extends WatchedEntry> {
       return capability;
     }
     const asked = this.manager.unwatch(this.options.event, targets);
-    this.align();
+    this.align(targets ?? true);
     return asked;
   }
 
@@ -92,23 +92,50 @@ export class WatchList<Known, Entry extends WatchedEntry> {
     this.shown.clear();
   }
 
-  /** Takes on the watches the manager has, and lets go of those it has not. */
-  private align(): void {
+  /**
+   * Takes on the watches the manager has, and lets go of those it has not.
+   * A refused entry the manager dropped past its cap stays shown until its
+   * target is watched again or explicitly unwatched, so the surface never
+   * loses a refused target without a call from the application.
+   */
+  private align(prune: true | readonly string[] = []): void {
     if (this.closed) {
       return;
     }
     const watches = new Map(this.manager.all(this.options.event).map((watch) => [watch.address, watch]));
+    this.dropAbsent(watches, prune);
+    this.takeOn(watches);
+  }
+
+  /** Lets go of rows the manager no longer has, except refused rows the cap forgot until asked. */
+  private dropAbsent(watches: Map<string, Watch>, prune: true | readonly string[]): void {
     for (const [address, { entry }] of this.rows) {
-      if (!watches.has(address)) {
-        this.rows.delete(address);
-        this.shown.delete(entry.target);
+      if (watches.has(address)) {
+        continue;
       }
+      if (entry.subscription === 'refused' && !this.asked(entry, address, prune)) {
+        continue;
+      }
+      this.rows.delete(address);
+      this.shown.delete(entry.target);
     }
+  }
+
+  private asked(entry: Entry, address: string, prune: true | readonly string[]): boolean {
+    return prune === true || prune.includes(entry.target) || prune.includes(address);
+  }
+
+  /** Adds the manager's watches and brings existing rows in line with their current state. */
+  private takeOn(watches: Map<string, Watch>): void {
     for (const [address, { target, state }] of watches) {
-      if (!this.rows.has(address)) {
+      const existing = this.rows.get(address);
+      if (!existing) {
         const entry = this.entryOf(target, state, undefined);
         this.rows.set(address, { known: undefined, entry });
         this.shown.set(target, entry);
+      } else if (existing.entry.subscription !== state) {
+        const over = state === 'terminated' || state === 'refused';
+        this.update(existing, state, over ? undefined : existing.known);
       }
     }
   }

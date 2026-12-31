@@ -129,6 +129,41 @@ describe('watching lines', () => {
     expect(blf.lines.get('1001')).toMatchObject({ state: 'unknown', subscription: 'pending' });
   });
 
+  it('keeps refused lines past the cap and raises pending when one is watched again', async () => {
+    const { transport, blf, seen } = rig({ maxSubscriptions: 2 });
+    for (const target of ['1001', '1002', '1003']) {
+      await expect(blf.watch([target])).resolves.toEqual({ status: 'ok' });
+      transport.state(target, 'terminated', { reason: 'refused', status: 404 });
+    }
+    // The manager dropped the oldest refusal (1001), but the surface keeps
+    // showing every refused line until the application watches or unwatches it.
+    expect([...blf.lines.keys()]).toEqual(['1001', '1002', '1003']);
+    expect([...blf.lines.values()].map((line) => line.subscription)).toEqual(['refused', 'refused', 'refused']);
+    expect(seen()).toEqual(['1001 unknown refused', '1002 unknown refused', '1003 unknown refused']);
+
+    // Watching the evicted target asks again and raises pending, like a retained one.
+    await expect(blf.watch(['1001'])).resolves.toEqual({ status: 'ok' });
+    expect(seen()).toEqual(['1001 unknown pending']);
+    expect(blf.lines.get('1001')).toMatchObject({ subscription: 'pending' });
+    transport.state('1001', 'terminated', { reason: 'refused', status: 404 });
+    expect(seen()).toEqual(['1001 unknown refused']);
+
+    // Watched once more, it is accepted.
+    await expect(blf.watch(['1001'])).resolves.toEqual({ status: 'ok' });
+    expect(seen()).toEqual(['1001 unknown pending']);
+    transport.state('1001', 'active');
+    expect(seen()).toEqual(['1001 unknown active']);
+    transport.notify('1001', info(1, [['a', 'confirmed']]));
+    expect(seen()).toEqual(['1001 busy active']);
+    expect(blf.lines.get('1001')?.state).toBe('busy');
+
+    // Unwatch removes named refused lines, also those the manager already forgot, and all.
+    await expect(blf.unwatch(['1002', '1003'])).resolves.toEqual({ status: 'ok' });
+    expect([...blf.lines.keys()]).toEqual(['1001']);
+    await expect(blf.unwatch()).resolves.toEqual({ status: 'ok' });
+    expect(blf.lines.size).toBe(0);
+  });
+
   it('is over with the device', async () => {
     const { transport, device, blf, seen } = await watching('1001');
     device.destroy();

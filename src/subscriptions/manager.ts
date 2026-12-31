@@ -81,6 +81,8 @@ export class WatchRecord {
   options: WatchOptions | undefined = undefined;
   /** Whether the record was refused for good before it was asked for again. */
   wasRefused = false;
+  /** When the record was last refused for good; higher is more recent. */
+  refusedSeq = 0;
 
   constructor(
     /** The target as the application gave it. */
@@ -166,6 +168,7 @@ export class SubscriptionManager {
   private readonly own: () => string | undefined;
   private readonly ownsLog: boolean;
   private released = false;
+  private refusalSeq = 0;
 
   constructor(
     private readonly transport: Transport,
@@ -610,9 +613,11 @@ export class SubscriptionManager {
     this.announce(record);
   }
 
-  /** Keeps finally-refused records per event package within the same limit, dropping the oldest. */
+  /** Keeps finally-refused records per event package within the same limit, dropping the longest-refused first. */
   private boundRefused(event: TransportEventPackage): void {
-    const refused = this.records(event).filter((watch) => watch.state === 'refused');
+    const refused = this.records(event)
+      .filter((watch) => watch.state === 'refused')
+      .sort((one, other) => one.refusedSeq - other.refusedSeq);
     for (let index = 0; index < refused.length - this.maxSubscriptions; index += 1) {
       const record = refused[index];
       this.forget(record);
@@ -628,6 +633,7 @@ export class SubscriptionManager {
     // `target`: the device turned out to be in another domain, so asking again cannot help.
     if (isFinalRefusal(detail?.status) || detail?.reason === 'target') {
       record.state = 'refused';
+      record.refusedSeq = ++this.refusalSeq;
       this.log.debug(`${record.address} ${record.event} is refused for good: ${detail?.status ?? detail?.reason}`);
       return;
     }
@@ -654,6 +660,7 @@ export class SubscriptionManager {
       if (error instanceof InvalidArgumentError) {
         // The device is in another domain now: asking again cannot help.
         record.state = 'refused';
+        record.refusedSeq = ++this.refusalSeq;
         record.detail = { reason: 'target' };
         this.announce(record);
         this.boundRefused(record.event);
