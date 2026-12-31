@@ -139,6 +139,12 @@ moves to `closed`. A `not_configured` answer on the initial open also rejects
 `Meeting.connect()` without retrying. Other connection failures keep retrying
 until the session is destroyed or the service answers terminally.
 
+Leaving the page ends the session when the browser raises `pagehide`, like
+`destroy()`. A lone `beforeunload` does not, since the person may choose to
+stay after the browser asks; reconnect attempts are then held back for one
+second and allowed again if the page is still there. The `pagehide` that
+follows a real departure still closes the session at once.
+
 Terminal events from the service (`removed`, `ended`) emit the corresponding
 `removed`/`ended` event with the optional reason and close the session. A
 normal `leave()` or `destroy()` closes without emitting `removed` or `ended`.

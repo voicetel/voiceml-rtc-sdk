@@ -50,6 +50,10 @@ export interface MeetingRecoveryContext {
 export interface MeetingRecovery {
   onDisconnected(info: { code: number; reason: string }): void;
   onConnected(): void;
+  /** Holds back reconnect attempts while it is not yet certain that the page is going. */
+  suspend(): void;
+  /** Lets held-back attempts continue when the page turns out to stay. */
+  resume(): void;
   destroy(): void;
 }
 
@@ -67,6 +71,7 @@ class RecoveryController implements MeetingRecovery {
   private pending = false;
   private destroyed = false;
   private finished = false;
+  private suspended = false;
 
   constructor(context: MeetingRecoveryContext) {
     this.context = context;
@@ -92,6 +97,23 @@ class RecoveryController implements MeetingRecovery {
     this.clearTimer();
   }
 
+  suspend(): void {
+    if (this.inactive()) return;
+    this.suspended = true;
+    if (this.timer !== undefined) {
+      this.clearTimer();
+      this.pending = true;
+    }
+  }
+
+  resume(): void {
+    if (!this.suspended) return;
+    this.suspended = false;
+    if (!this.inactive() && this.pending && !this.attempting && this.timer === undefined) {
+      this.schedule(RECOVERY_FIRST_DELAY_MS);
+    }
+  }
+
   private clearTimer(): void {
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
@@ -102,6 +124,11 @@ class RecoveryController implements MeetingRecovery {
   private schedule(delay: number): void {
     if (this.destroyed || this.finished) return;
     this.clearTimer();
+    if (this.suspended) {
+      // Keep the attempt alive for when the hold is released.
+      this.pending = true;
+      return;
+    }
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.runAttempt();
@@ -124,7 +151,7 @@ class RecoveryController implements MeetingRecovery {
       return;
     }
     this.attempt = 0;
-    if (this.pending) {
+    if (this.pending && !this.suspended) {
       this.pending = false;
       void this.runAttempt();
     }

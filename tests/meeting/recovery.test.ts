@@ -419,6 +419,102 @@ describe('recovery controller', () => {
     expect(reported).toHaveLength(1);
     expect((reported[0] as Error).message).toBe('listener failed');
   });
+
+  it('holds a scheduled attempt while suspended and runs it after resume', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    expect(vi.getTimerCount()).toBe(1);
+    tools.recovery.suspend();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS * 4);
+    await flush();
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    tools.recovery.resume();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    expect(tools.restore).toHaveBeenCalledTimes(1);
+    tools.recovery.destroy();
+  });
+
+  it('holds a disconnect that arrives while suspended and retries after resume, then with backoff', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.reconnect.mockRejectedValue(new MeetingError('unavailable', 'down'));
+    tools.recovery.suspend();
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_MAX_DELAY_MS * 2);
+    await flush();
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    expect(tools.end).not.toHaveBeenCalled();
+    tools.recovery.resume();
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    // The failed attempt continues the normal backoff from the base delay.
+    await vi.advanceTimersByTimeAsync(RECOVERY_BASE_DELAY_MS - 1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    tools.recovery.destroy();
+  });
+
+  it('does not start a queued attempt mid-flight when a suspend arrives during it', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    let resolveFirst!: () => void;
+    tools.reconnect.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }));
+    tools.recovery.onDisconnected({ code: 4000, reason: 'first' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    // A second loss queues behind the in-flight attempt, then the page may leave.
+    tools.recovery.onDisconnected({ code: 4000, reason: 'second' });
+    tools.recovery.suspend();
+    resolveFirst();
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(1);
+    tools.recovery.resume();
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    await flush();
+    expect(tools.reconnect).toHaveBeenCalledTimes(2);
+    tools.recovery.destroy();
+  });
+
+  it('ignores suspend and resume once destroyed or after the hold released nothing', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    tools.recovery.onDisconnected({ code: 4000, reason: 'lost' });
+    await flush();
+    tools.recovery.suspend();
+    tools.recovery.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+    tools.recovery.resume();
+    await vi.advanceTimersByTimeAsync(RECOVERY_MAX_DELAY_MS * 2);
+    await flush();
+    expect(tools.reconnect).not.toHaveBeenCalled();
+    expect(tools.end).not.toHaveBeenCalled();
+
+    // A suspend without anything pending just parks the controller; resume starts nothing.
+    const idle = makeTools();
+    idle.recovery.suspend();
+    idle.recovery.suspend();
+    idle.recovery.resume();
+    idle.recovery.resume();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(idle.reconnect).not.toHaveBeenCalled();
+    idle.recovery.onDisconnected({ code: 4000, reason: 'after resume' });
+    await vi.advanceTimersByTimeAsync(RECOVERY_FIRST_DELAY_MS);
+    await flush();
+    expect(idle.reconnect).toHaveBeenCalledTimes(1);
+    idle.recovery.destroy();
+  });
 });
 
 describe('session recovery and terminal cleanup', () => {
