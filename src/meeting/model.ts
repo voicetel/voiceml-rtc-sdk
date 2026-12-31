@@ -118,6 +118,7 @@ export class MeetingModel {
   }
 
   applySnapshot(snapshot: MeetingSnapshot): void {
+    const localBefore = this.participants.get(this.localId);
     this.participants.clear();
     this.tracks.clear();
     this.activeSpeakerId = typeof snapshot.activeSpeakerId === 'string' ? snapshot.activeSpeakerId : null;
@@ -143,6 +144,7 @@ export class MeetingModel {
         state: defaultState(),
       });
     }
+    this.keepLocalMuteIntent(localBefore);
     for (const raw of snapshot.tracks) {
       const track = normalizeTrack(raw);
       if (track !== null) {
@@ -150,6 +152,18 @@ export class MeetingModel {
       }
     }
     this.syncSharingScreen();
+  }
+
+  private keepLocalMuteIntent(localBefore: MeetingParticipant | undefined): void {
+    if (localBefore === undefined) {
+      return;
+    }
+    const local = this.participants.get(this.localId);
+    if (local === undefined) {
+      return;
+    }
+    local.state.micMuted = localBefore.state.micMuted;
+    local.state.cameraOff = localBefore.state.cameraOff;
   }
 
   upsertParticipant(update: MeetingParticipantUpdate): boolean {
@@ -171,6 +185,10 @@ export class MeetingModel {
       state: { ...base.state, ...statePatch(update.state) },
     };
     if (next.id === this.localId) {
+      // The local participant's own mute and camera flags are intent, not
+      // server state: a host's mute arrives as its own event.
+      next.state.micMuted = base.state.micMuted;
+      next.state.cameraOff = base.state.cameraOff;
       this.localRole = next.role;
     }
     this.participants.set(next.id, next);

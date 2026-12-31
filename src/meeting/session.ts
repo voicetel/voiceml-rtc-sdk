@@ -447,6 +447,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   }
 
   private applySessionResponse(response: MeetingSessionResponse, initial: boolean): void {
+    const localIntent = initial ? undefined : this.model.localView();
     this.participantId = response.participantId;
     this.policyValue = clonePolicy(response.policy);
     this.iceServersValue = cloneIceServers(response.iceServers);
@@ -454,6 +455,12 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.eventsUrl = resolveMeetingEventsUrl(this.options.url, response.eventsUrl);
     this.model = new MeetingModel(response.participantId, response.role);
     this.model.applySnapshot(response.snapshot);
+    if (localIntent !== undefined) {
+      this.model.setLocalPatch({
+        micMuted: localIntent.micMuted,
+        cameraOff: localIntent.cameraOff,
+      });
+    }
     this.lastSeq = typeof response.snapshot.seq === 'number' ? response.snapshot.seq : -1;
     if (initial) {
       this.publisher = createPublisher({
@@ -556,6 +563,12 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.recovery?.onConnected();
     this.emitParticipants();
     this.flushPendingRemoteRemovals();
+    const local = this.model.localView();
+    try {
+      await this.signaling.state({ micMuted: local.micMuted, cameraOff: local.cameraOff });
+    } catch {
+      // A state report failure does not undo the reconnected session.
+    }
   }
 
   private isEnding(): boolean {

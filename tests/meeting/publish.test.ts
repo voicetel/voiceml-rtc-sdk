@@ -2242,3 +2242,51 @@ describe('listener failures during meeting media changes', () => {
     preview.stop();
   });
 });
+
+describe('state reports for what is published', () => {
+  it('reports micMuted and cameraOff when adopted preview tracks are published', async () => {
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const previewMedia = new FakeMediaDevices();
+    vi.stubGlobal('navigator', { mediaDevices: previewMedia });
+    const microphone = audioStream('adopted-state-mic');
+    const camera = videoStream('adopted-state-camera');
+    previewMedia.queueAudio(microphone.stream).queueVideo(camera.stream);
+    const preview = createMeetingPreview();
+    await preview.startMicrophone();
+    await preview.startCamera();
+    const h = harness({ audio: true, video: true });
+    await expect(h.publisher.adopt(preview)).resolves.toEqual({ status: 'ok' });
+    expect(h.stateRequests).toEqual([{ micMuted: false, cameraOff: false }]);
+    preview.stop();
+  });
+
+  it('reports cameraOff on stop, ended and forced camera removal, and micMuted on ended microphone', async () => {
+    const h = harness();
+    const camera = videoStream('state-camera');
+    h.media.queueVideo(camera.stream);
+    await h.publisher.startVideo();
+    await h.publisher.stopVideo();
+    expect(h.stateRequests.at(-1)).toEqual({ cameraOff: true });
+
+    const ended = videoStream('state-ended-camera');
+    h.media.queueVideo(ended.stream);
+    await h.publisher.startVideo();
+    ended.track.end();
+    await waitFor(() => h.unpublishRequests.length === 2);
+    expect(h.stateRequests.at(-1)).toEqual({ cameraOff: true });
+
+    const forced = videoStream('state-forced-camera');
+    h.media.queueVideo(forced.stream);
+    await h.publisher.startVideo();
+    h.publisher.onMuted({ participantId: 'p1', camera: true });
+    await waitFor(() => h.unpublishRequests.length === 3);
+    expect(h.stateRequests.at(-1)).toEqual({ cameraOff: true });
+
+    const mic = audioStream('state-mic');
+    h.media.queueAudio(mic.stream);
+    await h.publisher.setMicrophoneEnabled(true);
+    mic.track.end();
+    await waitFor(() => h.unpublishRequests.length === 4);
+    expect(h.stateRequests.at(-1)).toEqual({ micMuted: true });
+  });
+});

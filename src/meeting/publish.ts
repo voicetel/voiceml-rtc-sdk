@@ -638,6 +638,12 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     });
     detached(() => this.updateLocals());
     detached(() => this.patchForSources(removedSources));
+    const state: MeetingStateRequest = {};
+    if (removedSources.includes('mic')) state.micMuted = true;
+    if (removedSources.includes('camera')) state.cameraOff = true;
+    if (state.micMuted !== undefined || state.cameraOff !== undefined) {
+      await this.reportState(state);
+    }
     const mids = removed.map((managed) => managed.mid).filter((mid) => mid !== '');
     return this.negotiateUnpublish(mids);
   }
@@ -1127,7 +1133,13 @@ class BrowserMeetingPublisher implements MeetingPublisher {
     const patch: MeetingLocalPatch = {};
     if (entries.some((entry) => entry.source === 'mic')) patch.micMuted = this.micMuted;
     if (entries.some((entry) => entry.source === 'camera')) patch.cameraOff = false;
-    if (Object.keys(patch).length > 0) detached(() => this.context.onLocalPatch(patch));
+    if (Object.keys(patch).length > 0) {
+      detached(() => this.context.onLocalPatch(patch));
+      const state: MeetingStateRequest = {};
+      if (patch.micMuted !== undefined) state.micMuted = patch.micMuted;
+      if (patch.cameraOff !== undefined) state.cameraOff = patch.cameraOff;
+      await this.reportState(state);
+    }
     return ok();
   }
 

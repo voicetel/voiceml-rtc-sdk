@@ -138,4 +138,27 @@ describe('MeetingModel', () => {
     expect(model.setLocalPatch({ sharingScreen: true })).toBe(true);
     expect(model.setLocalPatch({ sharingScreen: true })).toBe(false);
   });
+
+  it('keeps the local microphone and camera intent against server snapshots and updates', () => {
+    const model = new MeetingModel('p1', 'member');
+    model.applySnapshot({
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+      ],
+      tracks: [],
+    });
+    expect(model.upsertParticipant({ id: 'p1', state: { micMuted: true, cameraOff: true } })).toBe(false);
+    expect(model.localView()).toMatchObject({ micMuted: false, cameraOff: false });
+
+    model.applySnapshot({
+      participants: [
+        { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: true, cameraOff: true, hand: false, speaking: false } },
+      ],
+      tracks: [],
+    });
+    expect(model.localView()).toMatchObject({ micMuted: false, cameraOff: false });
+
+    expect(model.applyMuted({ participantId: 'p1', mic: true, camera: true })).toBe(true);
+    expect(model.localView()).toMatchObject({ micMuted: true, cameraOff: true });
+  });
 });
