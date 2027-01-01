@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.6] - 2027-01-01
+
 ### Fixed
 
 - **A refused lamp or contact stays listed.** Past `maxSubscriptions` refused
@@ -15,6 +17,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **A change of output device reaches everyone in a meeting.** A participant
   whose sound arrived during the change stayed on the previous device, and two
   changes at once could leave the sound on both.
+- **Two calls from the same caller each wake the phone.** A push with a new
+  bridge token was taken for a late copy of the caller's previous wake, or was
+  merged with it while both calls were waiting. An arriving call now also uses
+  up one waiting wake instead of all of them.
 
 ## [0.10.5] - 2026-12-31
 
