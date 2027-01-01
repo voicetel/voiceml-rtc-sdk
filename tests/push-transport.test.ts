@@ -461,6 +461,45 @@ describe('SipTransport push registration', () => {
     expect(incoming).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['with a caller', (token: string) => bridgePayload(token)],
+    ['without a caller', (token: string) => ({ twi_to: 'client:alice', twi_bridge_token: token })],
+  ])('keeps two pending bridge calls from the same caller separate and redeems both %s', async (_name, payload) => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    const incoming = vi.fn();
+    const incomingPush = vi.fn();
+    device.on('incoming', incoming);
+    device.on('incomingPush', incomingPush);
+    let release!: () => void;
+    registrar.script.registerGate = new Promise<void>(resolve => { release = resolve; });
+
+    device.handlePushNotification(payload(BRIDGE_ONE));
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]));
+    device.handlePushNotification(payload(BRIDGE_TWO));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incomingPush).toHaveBeenCalledTimes(2);
+
+    // The first INVITE arrives before the second claim's authenticated REGISTER.
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incoming).toHaveBeenCalledOnce();
+
+    release();
+    await vi.waitFor(() => expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE, BRIDGE_TWO]));
+    const authenticated = registrar.received.filter(message =>
+      !message.isResponse && message.method === 'REGISTER' && headerOf(message, 'authorization'));
+    expect(headerOf(authenticated[0]!, 'x-voiceml-bridge-token')).toBe(BRIDGE_ONE);
+    expect(headerOf(authenticated[1]!, 'x-voiceml-bridge-token')).toBe(BRIDGE_TWO);
+
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incoming).toHaveBeenCalledTimes(2);
+  });
+
   it('redeems two distinct waiting calls FIFO while the first response is held', async () => {
     vi.useFakeTimers();
     const { device, registrar } = makeRig();
