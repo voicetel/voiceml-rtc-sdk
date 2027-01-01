@@ -65,6 +65,48 @@ describe('usage reporting', () => {
     reporter.stop();
   });
 
+  it('prunes departed streams after the grace period while keeping briefly absent ones', async () => {
+    vi.useFakeTimers();
+    let streams: Array<[string, number, number]> = [];
+    const reports: number[] = [];
+    const reporter = new UsageReporter({
+      intervalMs: 1000,
+      getStats: async () => report(streams.map(([id, ssrc, bytesReceived]) =>
+        [id, { type: 'inbound-rtp', ssrc, bytesReceived }])),
+      report: async (usage) => { reports.push(usage.bytesReceived); },
+    });
+    const internal = reporter as unknown as {
+      lastBytes: Map<string, number>;
+      lastSeen: Map<string, number>;
+    };
+    const next = async (...now: Array<[string, number, number]>): Promise<number | undefined> => {
+      streams = now;
+      await vi.advanceTimersByTimeAsync(1000);
+      return reports.at(-1);
+    };
+    reporter.start();
+    expect(await next(['gone', 1, 100])).toBe(100);
+    // Absent for two successful reports: its baseline is still retained.
+    expect(await next(['live', 2, 50])).toBe(50);
+    expect(await next(['live', 2, 70])).toBe(20);
+    expect(internal.lastBytes.get('gone/1')).toBe(100);
+    // Absent for a third: pruned with its sighting record.
+    expect(await next(['live', 2, 90])).toBe(20);
+    expect(internal.lastBytes.has('gone/1')).toBe(false);
+    expect(internal.lastSeen.has('gone/1')).toBe(false);
+    // A returning stream beyond the grace period counts from zero again.
+    expect(await next(['live', 2, 100], ['gone', 1, 600])).toBe(610);
+
+    // Many distinct stats objects over a long meeting do not accumulate.
+    for (let i = 0; i < 50; i++) {
+      streams = [[`stream-${i}`, i, 100]];
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(internal.lastBytes.size).toBeLessThanOrEqual(3);
+    expect(internal.lastSeen.size).toBe(internal.lastBytes.size);
+    reporter.stop();
+  });
+
   it('reports deltas periodically, handles counter resets and keeps baselines on failure', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-26T12:00:00Z'));

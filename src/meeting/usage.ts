@@ -8,6 +8,12 @@ import type { MeetingUsageRequest } from './types.js';
 /** How often the subscriber reports received bytes by default. */
 export const DEFAULT_USAGE_INTERVAL_MS = 10_000;
 
+// A stream missing from this many successful reports after its last sighting is
+// dropped from the baselines. Returning after a shorter gap still counts only
+// what it received since its previous baseline; retaining forever would grow
+// with every stats object a renegotiation replaces.
+const MISSING_STREAM_GRACE_REPORTS = 2;
+
 /** Reads bytesReceived of every inbound-rtp stat in an RTCStatsReport, one counter per stream. */
 export function receivedBytesByStream(report: RTCStatsReport | undefined): Map<string, number> {
   const streams = new Map<string, number>();
@@ -37,9 +43,12 @@ export class UsageReporter {
   private readonly intervalMs: number;
   private readonly now: () => number;
   private timer: ReturnType<typeof setInterval> | undefined;
-  // The last reported counter of every stream seen. Streams that left the
-  // statistics stay, so one that returns is not reported from zero again.
+  // The last reported counter of every stream seen, by the successful report
+  // that last saw it. A stream that left briefly keeps its baseline; one gone
+  // for more than the grace period is pruned.
   private readonly lastBytes = new Map<string, number>();
+  private readonly lastSeen = new Map<string, number>();
+  private reportCount = 0;
   private lastTime = 0;
   private running = false;
   private stopped = false;
@@ -68,6 +77,21 @@ export class UsageReporter {
       clearInterval(this.timer);
       this.timer = undefined;
     }
+  }
+
+  private recordReported(streams: Map<string, number>): void {
+    const reportNumber = this.reportCount + 1;
+    for (const [stream, bytes] of streams) {
+      this.lastBytes.set(stream, bytes);
+      this.lastSeen.set(stream, reportNumber);
+    }
+    for (const stream of this.lastBytes.keys()) {
+      if (streams.has(stream)) continue;
+      if (reportNumber - (this.lastSeen.get(stream) ?? 0) <= MISSING_STREAM_GRACE_REPORTS) continue;
+      this.lastBytes.delete(stream);
+      this.lastSeen.delete(stream);
+    }
+    this.reportCount = reportNumber;
   }
 
   private receivedSinceLastReport(streams: Map<string, number>): number {
@@ -102,7 +126,7 @@ export class UsageReporter {
         seconds: Number(secondsDelta.toFixed(3)),
       };
       await this.options.report(usage);
-      for (const [stream, bytes] of streams) this.lastBytes.set(stream, bytes);
+      this.recordReported(streams);
       this.lastTime = now;
     } catch (error) {
       this.options.onError?.(error);
