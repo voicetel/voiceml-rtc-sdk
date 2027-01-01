@@ -81,12 +81,13 @@ export class MeetingPlayback {
   }
 
   /**
-   * Selects the output device for current and later elements; a refusal leaves
-   * the previous device in place. Changes run one after another.
+   * Selects the output device for current and later elements; an empty id is
+   * the system default. A refusal leaves the previous device in place. Changes
+   * run one after another.
    */
   async setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
     const id = deviceId.trim();
-    if (id === '') return { status: 'failed', reason: 'A device id is required.' };
+    if (id === '' && deviceId !== '') return { status: 'failed', reason: 'A device id is required.' };
     const change = this.deviceChange.then(() => this.changeOutputDevice(id));
     this.deviceChange = change.catch(() => undefined);
     return change;

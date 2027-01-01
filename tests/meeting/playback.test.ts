@@ -205,6 +205,29 @@ describe('meeting playback', () => {
     noDocument.destroy();
   });
 
+  it('goes back to the system default and on to a chosen device again', async () => {
+    const document = new FakeDocument();
+    vi.stubGlobal('document', document);
+    const playback = new MeetingPlayback();
+    playback.add(playbackTrack('a1').input);
+    const first = document.created[0]!;
+    await playback.setOutputDevice('speaker-1');
+    await expect(playback.setOutputDevice('')).resolves.toEqual({ status: 'ok' });
+    playback.add(playbackTrack('a2').input);
+    const second = document.created[1]!;
+    expect(first.setSinkCalls).toEqual(['speaker-1', '']);
+    expect(second.setSinkCalls).toEqual([]);
+    await expect(playback.setOutputDevice('speaker-2')).resolves.toEqual({ status: 'ok' });
+    expect(second.setSinkCalls).toEqual(['speaker-2']);
+
+    // Refused: everyone stays on the device that was chosen, also later ones.
+    second.sinkFailure = new Error('sink refused');
+    await expect(playback.setOutputDevice('')).resolves.toMatchObject({ status: 'failed' });
+    expect(first.setSinkCalls).toEqual(['speaker-1', '', 'speaker-2', '', 'speaker-2']);
+    playback.add(playbackTrack('a3').input);
+    expect(document.created[2]!.setSinkCalls).toEqual(['speaker-2']);
+  });
+
   describe('output device changes that overlap other work', () => {
     /** Every setSinkId call waits until the test settles it. */
     function held() {

@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.7] - 2027-01-01
+
 ### Fixed
 
 - **A lamp or contact that is gone is not asked for without end.** When the
@@ -12,6 +14,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **A subscription that keeps ending is asked for less and less often.** One that
   the platform accepted and ended soon after was asked for every 2 seconds. The
   wait now starts over only once it has stayed active for a while.
+- **A microphone or camera chosen before joining is the one that is used.**
+  Starting the preview with another device while one was on reported `ok` and
+  kept the first.
+- **Meeting audio can go back to the system's speaker.**
+  `setOutputDevice('')` chooses the default output instead of failing.
+- **A meeting's usage report stays small.** Streams that have ended are no
+  longer kept in its account of received bytes.
 
 ## [0.10.6] - 2027-01-01
 

@@ -209,6 +209,10 @@ preview.stop();
   cancellation state, so both may be started together (for example with
   `Promise.all`) and both succeed; a newer call for the same source replaces
   the older pending one.
+- Starting a source that is on with another `deviceId` changes the device: the
+  one in use stays on until the new one has opened, and is kept when that fails.
+  An empty `deviceId` chooses the system default. The same id, or none, leaves
+  the source as it is.
 - `level` reports the microphone volume from 0 to 1 on the same Web Audio
   meter the call volume control uses, every 100 ms while the microphone is open.
 - `devices` fires with `MeetingDeviceInfo[]` after a browser `devicechange`.
@@ -311,8 +315,9 @@ budget mode is not `normal`. A browser that does not provide
   detector follows the new track.
 - `selectCamera(deviceId)` is described under Camera.
 - `setOutputDevice(deviceId)` delegates to the session's meeting playback implementation: it
-  applies `setSinkId` to current and later hidden audio elements, returns
-  `failed` for an empty or rejected device, and reports `unsupported` where the
+  applies `setSinkId` to current and later hidden audio elements. An empty
+  string returns to the system default. It returns `failed` for a blank or
+  rejected device, and reports `unsupported` where the
   browser has no output selection. With `playAudio: false` it reports
   `unsupported` with the playback-disabled reason. Changes run one
   after another, and one that is refused leaves every element on the previous
