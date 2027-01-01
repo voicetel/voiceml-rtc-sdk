@@ -4,6 +4,15 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **A lamp or contact that is gone is not asked for without end.** When the
+  platform ends a subscription and says not to subscribe again (`rejected`,
+  `noresource` or `invariant`), the entry is now `refused`, as after 403 or 404.
+- **A subscription that keeps ending is asked for less and less often.** One that
+  the platform accepted and ended soon after was asked for every 2 seconds. The
+  wait now starts over only once it has stayed active for a while.
+
 ## [0.10.6] - 2027-01-01
 
 ### Fixed

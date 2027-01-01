@@ -96,6 +96,23 @@ describe('a watch made before the first registration is answered', () => {
     expect(targets(registrar)).toEqual([`1001@${REAL}`]);
   });
 
+  it('is refused for good when the platform says that it no longer exists', async () => {
+    const { registrar, device, blf } = rig();
+    void device.register();
+    await blf.watch(['1001']);
+    await tick(20);
+    const lines: string[] = [];
+    blf.on('line', (line) => lines.push(line.subscription));
+    const asked = requests(registrar, 'SUBSCRIBE').length;
+    registrar.terminateSubscription([...registrar.subscriptions.keys()][0], 'noresource');
+    await tick(20);
+    expect(lamps(device)).toEqual([['1001', 'refused']]);
+    await tick(600_000);
+    expect(lines.filter((state) => state === 'refused')).toHaveLength(1);
+    expect(lamps(device)).toEqual([['1001', 'refused']]);
+    expect(requests(registrar, 'SUBSCRIBE')).toHaveLength(asked);
+  });
+
   it('of the device\'s own mailbox keeps what it knows when the subscription is made again', async () => {
     const { registrar, device, voicemail } = rig();
     void device.register();

@@ -18,7 +18,7 @@ import type {
 } from '../transport.js';
 import type { SubscriptionResult, SubscriptionState } from '../types.js';
 import type { TargetAddress } from './target.js';
-import { isFinalRefusal, retryDelayMs } from './backoff.js';
+import { isFinalReason, isFinalRefusal, retryDelayMs, wasSteady } from './backoff.js';
 import { isEventPackage, resolveTarget, splitAddress } from './target.js';
 
 // The state of a watch and the result of a control are the public
@@ -66,7 +66,7 @@ export interface Watch {
   readonly state: SubscriptionState;
   /** What ended or refused it last, when the transport said. */
   readonly detail: SubscriptionDetail | undefined;
-  /** The attempts in a row that ended without the watch becoming active. */
+  /** The attempts in a row that ended without the watch staying active. */
   readonly attempts: number;
 }
 
@@ -74,8 +74,10 @@ export interface Watch {
 export class WatchRecord {
   state: SubscriptionState = 'pending';
   detail: SubscriptionDetail | undefined = undefined;
-  /** The attempts in a row that ended without the watch becoming active. */
+  /** The attempts in a row that ended without the watch staying active. */
   attempts = 0;
+  /** When the subscription it holds became active, by the clock. */
+  activeSince: number | undefined = undefined;
   subscription: TransportSubscription | undefined = undefined;
   retry: ReturnType<typeof setTimeout> | undefined = undefined;
   options: WatchOptions | undefined = undefined;
@@ -91,6 +93,14 @@ export class WatchRecord {
     readonly address: string,
     readonly event: TransportEventPackage,
   ) {}
+
+  /** It is active no longer. One that was for long enough starts its backoff over. */
+  leaveActive(): void {
+    if (this.activeSince !== undefined && wasSteady(Date.now() - this.activeSince, this.attempts)) {
+      this.attempts = 0;
+    }
+    this.activeSince = undefined;
+  }
 
   /** What the surfaces read. */
   get view(): Watch {
@@ -128,6 +138,11 @@ function notDone(status: SubscriptionNotDone['status'], reason: string): Subscri
 
 function reasonOf(error: unknown): string {
   return asVoiceMLError(error).message;
+}
+
+/** Whether asking again cannot help. `target`: the device turned out to be in another domain. */
+function isFinal(detail: SubscriptionDetail | undefined): boolean {
+  return isFinalRefusal(detail?.status) || isFinalReason(detail?.reason) || detail?.reason === 'target';
 }
 
 /** A document to publish, or how it is written for the address it is published for. */
@@ -489,6 +504,7 @@ export class SubscriptionManager {
     record.state = 'pending';
     record.detail = undefined;
     record.attempts = 0;
+    record.activeSince = undefined;
     record.options = options;
     this.watches.set(id, record);
     // One refused for good is news again; a new watch is pending from the moment it is asked for.
@@ -616,7 +632,7 @@ export class SubscriptionManager {
     }
     record.state = state;
     if (state === 'active') {
-      record.attempts = 0;
+      record.activeSince ??= Date.now();
       this.clearRetry(record);
     }
     this.announce(record);
@@ -639,8 +655,8 @@ export class SubscriptionManager {
     record.subscription = undefined;
     record.detail = detail;
     this.clearRetry(record);
-    // `target`: the device turned out to be in another domain, so asking again cannot help.
-    if (isFinalRefusal(detail?.status) || detail?.reason === 'target') {
+    record.leaveActive();
+    if (isFinal(detail)) {
       record.state = 'refused';
       record.refusedSeq = ++this.refusalSeq;
       this.log.debug(`${record.address} ${record.event} is refused for good: ${detail?.status ?? detail?.reason}`);
