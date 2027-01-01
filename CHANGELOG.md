@@ -4,6 +4,13 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **Escape no longer spends the retry of refused call audio.** When the browser
+  wants a user gesture to play or to choose a speaker, a key press it does not
+  count as one left the call silent or on the default speaker. The SDK now waits
+  for the next gesture.
+
 ## [0.10.8] - 2027-01-01
 
 ### Fixed

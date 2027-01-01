@@ -102,8 +102,9 @@ pass or failure for each step. Omit tokens, phone numbers and raw logs.
    up and confirm the microphone indicator clears.
 4. Reverse the call and accept in Safari. Check playback with the site's
    default autoplay policy. A `PlaybackError` on the call is nonfatal.
-   When `play()` is refused with `NotAllowedError`, the SDK retries once
-   on the next click or keydown. Safari plays without a gesture
+   When `play()` is refused with `NotAllowedError`, the SDK retries on
+   the next click or keydown. Some keys, such as Escape, are no user gesture
+   to the browser: after a refused key press it waits for the next one. Safari plays without a gesture
    once the page has the microphone, and refuses to choose a speaker: the
    call is then heard on the default one, and moves to the chosen one on the
    next click or keydown. Verify audible recovery, not just packets.

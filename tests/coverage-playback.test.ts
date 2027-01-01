@@ -124,6 +124,85 @@ describe('startPlayback()', () => {
     vi.unstubAllGlobals();
   });
 
+  describe('a key press that is no user gesture', () => {
+    const refused = new DOMException('A user gesture is required', 'NotAllowedError');
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const begin = (audio: object, deviceId = '') => {
+      const document = fakeDocument();
+      vi.stubGlobal('document', document);
+      const report = vi.fn();
+      const stop = startPlayback({ paused: true, ...audio } as unknown as HTMLAudioElement, deviceId, report);
+      return { document, report, stop };
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['click', 'keydown'])('leaves the audio waiting for the next %s', async (gesture) => {
+      const play = vi.fn().mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValue(undefined);
+      const { document, report } = begin({ play });
+      await settle();
+      document.dispatch('keydown');
+      await settle();
+      expect(play).toHaveBeenCalledTimes(2);
+      document.dispatch(gesture);
+      await settle();
+      expect(play).toHaveBeenCalledTimes(3);
+      expect(report).toHaveBeenCalledOnce();
+      expect(document.count('click') + document.count('keydown')).toBe(0);
+    });
+
+    it('leaves the chosen speaker waiting for the next click', async () => {
+      const setSinkId = vi.fn().mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValue(undefined);
+      const { document, report } = begin({ play: vi.fn().mockResolvedValue(undefined), setSinkId, sinkId: '' }, 'headset');
+      await settle();
+      document.dispatch('keydown');
+      await settle();
+      document.dispatch('click');
+      await settle();
+      expect(setSinkId).toHaveBeenCalledTimes(3);
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it('is waited out a few times, and a refused click ends it', async () => {
+      const play = vi.fn().mockRejectedValue(refused);
+      const { document, report } = begin({ play });
+      await settle();
+      for (let i = 0; i < 20; i += 1) {
+        document.dispatch('keydown');
+        await settle();
+      }
+      expect(play).toHaveBeenCalledTimes(6);
+      expect(report).toHaveBeenCalledOnce();
+      expect(document.count('keydown')).toBe(0);
+      expect(document.count('click')).toBe(1);
+
+      document.dispatch('click');
+      await settle();
+      expect(play).toHaveBeenCalledTimes(7);
+      expect(report).toHaveBeenCalledTimes(2);
+      expect(document.count('click')).toBe(0);
+    });
+
+    it('does not hide another failure, and a stop ends the wait', async () => {
+      const broken = vi.fn().mockRejectedValueOnce(refused).mockRejectedValue(new DOMException('Broken', 'NotSupportedError'));
+      const failing = begin({ play: broken });
+      await settle();
+      failing.document.dispatch('keydown');
+      await settle();
+      expect(failing.report).toHaveBeenCalledTimes(2);
+      expect(failing.document.count('click')).toBe(0);
+
+      const waiting = begin({ play: vi.fn().mockRejectedValue(refused) });
+      await settle();
+      waiting.document.dispatch('keydown');
+      await settle();
+      waiting.stop();
+      expect(waiting.document.count('click') + waiting.document.count('keydown')).toBe(0);
+    });
+  });
+
   describe('a speaker that needs a gesture', () => {
     const refused = new DOMException('A user gesture is required', 'NotAllowedError');
     const start = (setSinkId: ReturnType<typeof vi.fn>) => {
