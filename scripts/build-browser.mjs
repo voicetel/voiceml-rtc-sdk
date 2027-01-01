@@ -143,8 +143,12 @@ export const BUNDLES = Object.freeze({
  * Changing the microphone or camera while the pre-join preview is on, and
  * ending a watch the platform ended for good, bring it to about 682,100 bytes
  * minified; the minified limit rises for it.
+ *
+ * Preferring VP8 for published meeting video and keeping audio when the
+ * service refuses an undecodable video codec bring it to about 684,200 bytes
+ * minified and 173,600 gzipped; both limits rise for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 683_000, gzipped: 173_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 685_000, gzipped: 174_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
