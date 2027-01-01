@@ -373,7 +373,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       }
       this.remember(this.deliveredCallTimers, callId);
       if (!hadPending) {
-        this.consumeAnonymousWakes();
+        this.consumeOldestAnonymousWake();
       }
     } else {
       // Without a Call-ID, a late INVITE for an expired wake cannot be told
@@ -384,7 +384,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       }
 
       // Match the anonymous wakes that carried no Call-ID.
-      this.consumeAnonymousWakes();
+      this.consumeOldestAnonymousWake();
     }
 
     return 'accept';
@@ -590,18 +590,20 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   /**
    * Returns null for a late copy of a consumed wake, the merged notification
    * for a duplicate still pending, and undefined for a new anonymous wake. A
-   * bridge token identifies a distinct waiting call, so it is never a late
-   * copy of an earlier anonymous wake from the same caller.
+   * bridge token identifies a distinct waiting call, so it never matches an
+   * earlier anonymous wake, consumed or pending, from the same caller. Same-
+   * token redelivery is filtered by the transport's bridge claim queue first.
    */
   private anonymousDuplicate(
     notification: PushIncomingCallNotification,
     bridgeToken: boolean,
   ): PushIncomingCallNotification | null | undefined {
-    if (!bridgeToken) {
-      for (const consumed of this.consumedAnonymousWakes) {
-        if (sameAnonymousWake(consumed.notification, notification)) {
-          return null;
-        }
+    if (bridgeToken) {
+      return undefined;
+    }
+    for (const consumed of this.consumedAnonymousWakes) {
+      if (sameAnonymousWake(consumed.notification, notification)) {
+        return null;
       }
     }
     for (const entry of this.anonymousWakes) {
@@ -648,16 +650,19 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
   }
 
   /**
-   * Takes every pending wake that carried no Call-ID, stopping its timer and
-   * remembering it for the wake window so a late copy does not arm again.
+   * Takes the oldest pending wake that carried no Call-ID, stopping its timer
+   * and remembering it for the wake window so a late copy does not arm again.
+   * An INVITE consumes one waiting call, leaving later anonymous wakes armed.
    */
-  private consumeAnonymousWakes(): void {
-    for (const entry of [...this.anonymousWakes]) {
-      clearTimeout(entry.timer);
-      this.anonymousWakes.delete(entry);
-      this.rememberConsumedAnonymousWake(entry.notification);
-      this.onAnonymousWakeConsumed?.(entry.notification);
+  private consumeOldestAnonymousWake(): void {
+    const entry = this.anonymousWakes.values().next().value as PendingWakeEntry | undefined;
+    if (!entry) {
+      return;
     }
+    clearTimeout(entry.timer);
+    this.anonymousWakes.delete(entry);
+    this.rememberConsumedAnonymousWake(entry.notification);
+    this.onAnonymousWakeConsumed?.(entry.notification);
   }
 
   private rememberConsumedAnonymousWake(notification: PushIncomingCallNotification): void {
