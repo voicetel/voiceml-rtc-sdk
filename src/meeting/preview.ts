@@ -41,6 +41,14 @@ function previewDeviceId(deviceId: string | undefined): string | undefined {
   return typeof deviceId === 'string' && deviceId !== '' ? deviceId : undefined;
 }
 
+/**
+ * Whether the live track is what a start asks for. No id asks for whatever is
+ * on; an empty one asks for the system default.
+ */
+function isAskedFor(track: MediaStreamTrack | null, captured: string | undefined, asked: string | undefined): boolean {
+  return isLive(track) && (asked === undefined || previewDeviceId(asked) === captured);
+}
+
 interface PreviewListenerState {
   level: Array<(level: number) => void>;
   devices: Array<(devices: readonly MeetingDeviceInfo[]) => void>;
@@ -170,7 +178,11 @@ class BrowserMeetingPreview implements MeetingPreview {
 
   async startMicrophone(deviceId?: string): Promise<MeetingActionResult> {
     this.attachDeviceListener();
-    if (isLive(this.microphoneTrack)) return { status: 'ok' };
+    if (isAskedFor(this.microphoneTrack, this.microphoneDeviceId, deviceId)) {
+      // The choice is back on the device that is on: one still being opened is not wanted any more.
+      if (deviceId !== undefined) this.microphoneGeneration += 1;
+      return { status: 'ok' };
+    }
     this.clearEndedSource('mic');
     const media = meetingMediaDevices();
     if (typeof media?.getUserMedia !== 'function') {
@@ -194,6 +206,8 @@ class BrowserMeetingPreview implements MeetingPreview {
         stopTrack(track);
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
+      // A device that is on stays on until the new one has opened, and when it does not.
+      stopTrack(this.microphoneTrack ?? undefined);
       this.microphoneTrack = track;
       this.microphoneDeviceId = previewDeviceId(deviceId);
       this.refreshStream();
@@ -207,7 +221,11 @@ class BrowserMeetingPreview implements MeetingPreview {
 
   async startCamera(deviceId?: string): Promise<MeetingActionResult> {
     this.attachDeviceListener();
-    if (isLive(this.cameraTrack)) return { status: 'ok' };
+    if (isAskedFor(this.cameraTrack, this.cameraDeviceId, deviceId)) {
+      // The choice is back on the device that is on: one still being opened is not wanted any more.
+      if (deviceId !== undefined) this.cameraGeneration += 1;
+      return { status: 'ok' };
+    }
     this.clearEndedSource('camera');
     const media = meetingMediaDevices();
     if (typeof media?.getUserMedia !== 'function') {
@@ -231,6 +249,8 @@ class BrowserMeetingPreview implements MeetingPreview {
         stopTrack(track);
         return { status: 'failed', reason: 'The meeting preview was stopped.' };
       }
+      // A device that is on stays on until the new one has opened, and when it does not.
+      stopTrack(this.cameraTrack ?? undefined);
       this.cameraTrack = track;
       this.cameraDeviceId = previewDeviceId(deviceId);
       this.refreshStream();
@@ -278,10 +298,12 @@ class BrowserMeetingPreview implements MeetingPreview {
     // system default; getSettings() is only a fallback for foreign previews.
     const deviceId = source === 'mic' ? this.microphoneDeviceId : this.cameraDeviceId;
     if (source === 'mic') {
+      this.microphoneGeneration += 1;
       this.microphoneTrack = null;
       this.microphoneDeviceId = undefined;
       this.stopLevelMeter();
     } else {
+      this.cameraGeneration += 1;
       this.cameraTrack = null;
       this.cameraDeviceId = undefined;
     }

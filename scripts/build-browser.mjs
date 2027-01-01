@@ -139,8 +139,12 @@ export const BUNDLES = Object.freeze({
  * Counting received meeting bytes per stream, and running output device
  * changes in order with the elements added meanwhile, bring it to about
  * 681,100 bytes minified; the minified limit rises for it.
+ *
+ * Changing the microphone or camera while the pre-join preview is on, and
+ * ending a watch the platform ended for good, bring it to about 682,100 bytes
+ * minified; the minified limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 682_000, gzipped: 173_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 683_000, gzipped: 173_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

@@ -149,6 +149,123 @@ describe('meeting preview capture', () => {
     preview.stop();
   });
 
+  describe.each(['microphone', 'camera'] as const)('changing the %s that is on', (source) => {
+    const kind = source === 'microphone' ? 'audio' : 'video';
+    function bench() {
+      const { media, preview } = rig();
+      return {
+        media,
+        preview,
+        start: (id?: string) => (source === 'microphone' ? preview.startMicrophone(id) : preview.startCamera(id)),
+        live: () => preview[source] as unknown as FakeMediaTrack | null,
+        adopt: () => adoptPreviewTrack(preview, source === 'microphone' ? 'mic' : 'camera'),
+        queue: (reply: FakeMediaStream | Error | Promise<FakeMediaStream>) => {
+          if (kind === 'audio') media.queueAudio(reply as FakeMediaStream);
+          else media.queueVideo(reply as FakeMediaStream);
+        },
+        asked: () => media.calls.map((call) => {
+          const constraints = call.constraints as Record<string, { deviceId?: { exact: string } }>;
+          return constraints[kind]?.deviceId?.exact;
+        }),
+      };
+    }
+    const reply = (id: string) => {
+      const track = new FakeMediaTrack(kind, id);
+      return { track, stream: new FakeMediaStream([track]) };
+    };
+
+    it('captures the new one, stops the old one and hands the new one over', async () => {
+      const env = bench();
+      const [first, second, fallback] = [reply('d1'), reply('d2'), reply('d0')];
+      env.queue(first.stream);
+      env.queue(second.stream);
+      await env.start('d1');
+      await expect(env.start('d2')).resolves.toEqual({ status: 'ok' });
+      expect(env.asked()).toEqual(['d1', 'd2']);
+      expect(first.track.stopCount).toBe(1);
+      expect(env.live()).toBe(second.track);
+      expect(env.preview.stream.getTracks()).toEqual([second.track]);
+      // No id leaves it as it is, and an empty one is the system default.
+      await env.start();
+      await env.start('d2');
+      expect(env.asked()).toHaveLength(2);
+      env.queue(fallback.stream);
+      await env.start('');
+      await env.start('');
+      expect(env.asked()).toEqual(['d1', 'd2', undefined]);
+      expect(second.track.stopCount).toBe(1);
+      expect(env.adopt()).not.toHaveProperty('deviceId');
+
+      env.queue(reply('d1').stream);
+      env.queue(reply('d2').stream);
+      await env.start('d1');
+      await env.start('d2');
+      expect(env.adopt()?.deviceId).toBe('d2');
+      env.preview.stop();
+    });
+
+    it('keeps the old one when the new one does not open', async () => {
+      const env = bench();
+      const first = reply('d1');
+      env.queue(first.stream);
+      await env.start('d1');
+      env.queue(namedError('OverconstrainedError'));
+      await expect(env.start('gone')).resolves.toMatchObject({ status: 'failed' });
+      env.queue(new FakeMediaStream([]));
+      await expect(env.start('empty')).resolves.toMatchObject({ status: 'failed' });
+      expect(first.track.stopCount).toBe(0);
+      expect(env.live()).toBe(first.track);
+      expect(env.adopt()?.deviceId).toBe('d1');
+      env.preview.stop();
+    });
+
+    it('ends on the last choice, whichever device opens last', async () => {
+      const env = bench();
+      const [first, slow, last] = [reply('d1'), reply('d2'), reply('d3')];
+      env.queue(first.stream);
+      await env.start('d1');
+      const opening = deferred<FakeMediaStream>();
+      env.queue(opening.promise);
+      env.queue(last.stream);
+      const overtaken = env.start('d2');
+      await expect(env.start('d3')).resolves.toEqual({ status: 'ok' });
+      opening.resolve(slow.stream);
+      await expect(overtaken).resolves.toMatchObject({ status: 'failed' });
+      expect(slow.track.stopCount).toBe(1);
+      expect(env.live()).toBe(last.track);
+
+      // Back to the one that is on while another opens.
+      const again = reply('d4');
+      const other = deferred<FakeMediaStream>();
+      env.queue(other.promise);
+      const unwanted = env.start('d4');
+      await expect(env.start('d3')).resolves.toEqual({ status: 'ok' });
+      other.resolve(again.stream);
+      await unwanted;
+      expect(again.track.stopCount).toBe(1);
+      expect(env.live()).toBe(last.track);
+      expect(last.track.stopCount).toBe(0);
+      env.preview.stop();
+    });
+
+    it('does not open another once the session has taken the one that is on', async () => {
+      const env = bench();
+      const [first, late] = [reply('d1'), reply('d2')];
+      env.queue(first.stream);
+      await env.start('d1');
+      const opening = deferred<FakeMediaStream>();
+      env.queue(opening.promise);
+      const changing = env.start('d2');
+      expect(env.adopt()?.track).toBe(first.track);
+      opening.resolve(late.stream);
+      await expect(changing).resolves.toMatchObject({ status: 'failed' });
+      expect(late.track.stopCount).toBe(1);
+      expect(first.track.stopCount).toBe(0);
+      expect(env.live()).toBeNull();
+      env.preview.stop();
+    });
+  });
+
   it('starts microphone and camera together without cancelling either source', async () => {
     for (const order of ['audio-first', 'video-first'] as const) {
       const { media, preview } = rig();
