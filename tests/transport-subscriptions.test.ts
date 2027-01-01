@@ -509,6 +509,21 @@ describe('a watch that ended', () => {
     expect(wasSteady(RETRY_MAX_MS, 40)).toBe(true);
   });
 
+  it.each([123, null, {}])('ends and asks again when a transport gives a reason that is no text (%j)', async (reason) => {
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    const seen = surface();
+    await over.watch(['1001'], watchOptions(seen));
+    transport.subscriptions.state(address('1001'), 'dialog', 'active');
+    seen.onState.mockClear();
+    const detail = { reason } as unknown as { reason: string };
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', detail);
+    expect(seen.onState).toHaveBeenCalledExactlyOnceWith('terminated', detail, address('1001'));
+    expect(over.at('1001', 'dialog')?.state).toBe('terminated');
+    await tick(600_000);
+    expect(transport.subscriptions.made.length).toBeGreaterThan(1);
+  });
+
   it.each(['rejected', 'noresource', 'invariant', 'NoResource'])('is refused for good when the platform ends it as %s', async (reason) => {
     const transport = new PresenceTransport();
     const over = manager(transport);
