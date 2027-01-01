@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.8] - 2027-01-01
+
 ### Fixed
 
 - **Media setup failures keep their reason.** When sip.js terminates an outgoing
