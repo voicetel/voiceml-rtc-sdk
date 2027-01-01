@@ -2728,6 +2728,22 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       onRefer: (referral) => this.followReferral(referral, session),
       onSessionDescriptionHandler: () => {
         if (this.session === session) {
+          // sip.js can consume an answer error before its request delegate runs.
+          // Keep it with the pending close so setup does not end as a bare hangup.
+          const sdh = session.sessionDescriptionHandler;
+          if (sdh) {
+            const setDescription = sdh.setDescription.bind(sdh);
+            sdh.setDescription = async (...args) => {
+              try {
+                return await setDescription(...args);
+              } catch (error) {
+                if (!this.openEmitted && !this.hasEnded()) {
+                  this.pendingEnd ??= { cause: 'hangup', error: asVoiceMLError(error, ErrorCode.MediaConnectionFailed) };
+                }
+                throw error;
+              }
+            };
+          }
           this.wireMediaHandlers();
           this.applyMuteToTracks();
         }

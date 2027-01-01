@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Device } from '../src/device.js';
 import type { Call } from '../src/call.js';
+import { ErrorCode } from '../src/errors.js';
 import { SipTransport } from '../src/sip/sip-transport.js';
 import { FakeRegistrar, headerOf } from './helpers/fake-registrar.js';
 import { flushMicrotasks, tokenExpiringAt, waitForOpen } from './helpers/fake-transport.js';
@@ -84,13 +85,20 @@ describe('an answer that cannot be applied (#375)', () => {
     const { device, registrar } = makeDevice();
     refuseAnswersFrom(registrar, 0);
     const events: string[] = [];
+    const errors: unknown[] = [];
     const call = await device.connect({ params: { To: 'client:bob' } });
     call.on('accept', () => events.push('accept'));
+    call.on('error', (error) => {
+      events.push('error');
+      errors.push(error);
+    });
     call.on('disconnect', () => events.push('disconnect'));
 
     await vi.waitFor(() => expect(events).toContain('disconnect'));
     await flushMicrotasks();
-    expect(events).toEqual(['disconnect']);
+    expect(events).toEqual(['disconnect', 'error']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: ErrorCode.MediaConnectionFailed });
     expect(call.status()).toBe('closed');
   });
 });

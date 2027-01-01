@@ -6,6 +6,10 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Media setup failures keep their reason.** When sip.js terminates an outgoing
+  INVITE or an incoming accept while the browser cannot apply a media
+  description, the call now reports the mapped error after disconnect instead
+  of losing it as a bare hangup.
 - **A subscription that ends with an unreadable reason is asked for again.** A
   custom transport that gave a reason that is not text left the entry showing
   its last state for good.
