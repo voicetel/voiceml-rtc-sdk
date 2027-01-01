@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidArgumentError, InvalidStateError } from '../src/errors.js';
 import { Logger } from '../src/logger.js';
 import { SubscriptionManager } from '../src/subscriptions/manager.js';
-import { RETRY_MAX_MS, isFinalRefusal, retryDelayMs } from '../src/subscriptions/backoff.js';
+import { RETRY_MAX_MS, isFinalReason, isFinalRefusal, retryDelayMs, wasSteady } from '../src/subscriptions/backoff.js';
 import { normalizeTarget, resolveTarget, splitAddress } from '../src/subscriptions/target.js';
 // The seam's types, as an application names them: from the package root.
 import type {
@@ -456,7 +456,7 @@ describe('a watch that ended', () => {
     expect(transport.subscriptions.made).toHaveLength(2);
   });
 
-  it('is asked for again from the start once it became active', async () => {
+  it('is asked for again from the start once it stayed active', async () => {
     const transport = new PresenceTransport();
     const over = manager(transport);
     await over.watch(['1001'], watchOptions(surface()));
@@ -466,12 +466,77 @@ describe('a watch that ended', () => {
     }
     expect(over.at('1001', 'dialog')?.attempts).toBe(4);
     transport.subscriptions.state(address('1001'), 'dialog', 'active');
-    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'active', attempts: 0 });
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'active', attempts: 4 });
+    await tick(40_000);
+    // A refresh is answered with another NOTIFY: the time goes on from the first.
+    transport.subscriptions.state(address('1001'), 'dialog', 'active');
+    await tick(20_000);
     transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'timeout' });
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'terminated', attempts: 1 });
     await tick(1_999);
     expect(transport.subscriptions.made).toHaveLength(5);
     await tick(1);
     expect(transport.subscriptions.made).toHaveLength(6);
+  });
+
+  it('is asked for at growing intervals when it is taken and ended soon after, again and again', async () => {
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    await over.watch(['1001'], watchOptions(surface()));
+    for (const seconds of [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]) {
+      transport.subscriptions.state(address('1001'), 'dialog', 'active');
+      await tick(1_000);
+      transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'deactivated' });
+      const made = transport.subscriptions.made.length;
+      await tick(seconds * 1_000 - 1);
+      expect(transport.subscriptions.made).toHaveLength(made);
+      await tick(1);
+      expect(transport.subscriptions.made).toHaveLength(made + 1);
+    }
+    // Asked for by the application, it starts over.
+    await over.unwatch('dialog');
+    await over.watch(['1001'], watchOptions(surface()));
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason: 'deactivated' });
+    expect(over.at('1001', 'dialog')?.attempts).toBe(1);
+  });
+
+  it('counts as steady after a minute, or after the wait it had reached when that is longer', () => {
+    expect(wasSteady(59_999, 0)).toBe(false);
+    expect(wasSteady(60_000, 0)).toBe(true);
+    expect(wasSteady(60_000, 5)).toBe(true);
+    expect(wasSteady(127_999, 7)).toBe(false);
+    expect(wasSteady(128_000, 7)).toBe(true);
+    expect(wasSteady(RETRY_MAX_MS, 40)).toBe(true);
+  });
+
+  it.each(['rejected', 'noresource', 'invariant', 'NoResource'])('is refused for good when the platform ends it as %s', async (reason) => {
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    const seen = surface();
+    await over.watch(['1001', '1002'], watchOptions(seen));
+    transport.subscriptions.state(address('1001'), 'dialog', 'active');
+    seen.onState.mockClear();
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason, retryAfter: 5 });
+    expect(seen.onState).toHaveBeenCalledExactlyOnceWith('refused', { reason, retryAfter: 5 }, address('1001'));
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'refused', detail: { reason, retryAfter: 5 } });
+    expect(over.count).toBe(1);
+    await tick(600_000);
+    expect(transport.subscriptions.made).toHaveLength(2);
+    await expect(over.watch(['1001'], watchOptions(seen))).resolves.toEqual({ status: 'ok' });
+    expect(transport.subscriptions.made).toHaveLength(3);
+    expect(over.at('1001', 'dialog')).toMatchObject({ state: 'pending', detail: undefined, attempts: 0 });
+  });
+
+  it.each(['deactivated', 'timeout', 'probation', 'giveup', 'somethingelse'])('is asked for again when the platform ends it as %s', async (reason) => {
+    expect(isFinalReason(reason)).toBe(false);
+    expect(isFinalReason(undefined)).toBe(false);
+    const transport = new PresenceTransport();
+    const over = manager(transport);
+    await over.watch(['1001'], watchOptions(surface()));
+    transport.subscriptions.state(address('1001'), 'dialog', 'terminated', { reason });
+    expect(over.at('1001', 'dialog')?.state).toBe('terminated');
+    await tick(2_000);
+    expect(transport.subscriptions.made).toHaveLength(2);
   });
 
   it.each([[403], [404]])('is refused for good after a %i, and asked for again no more', async (status) => {
