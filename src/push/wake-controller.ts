@@ -330,7 +330,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
       this.handleCallEnded(parsed);
       return { notification: parsed };
     }
-    const wake = this.handleIncomingPush(parsed);
+    const wake = this.handleIncomingPush(parsed, bridgeTokenFromPayload(raw) !== undefined);
     return { notification: parsed, ...(wake ? { wake } : {}) };
   }
 
@@ -522,7 +522,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
     }
   }
 
-  private handleIncomingPush(notification: PushIncomingCallNotification): PushIncomingCallNotification | undefined {
+  private handleIncomingPush(notification: PushIncomingCallNotification, bridgeToken = false): PushIncomingCallNotification | undefined {
     const callId = notification.callId;
     if (callId) {
       if (this.endedCallTimers.has(callId)) {
@@ -556,7 +556,7 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
 
       this.pendingByCallId.set(callId, { notification, timer });
     } else {
-      const duplicate = this.anonymousDuplicate(notification);
+      const duplicate = this.anonymousDuplicate(notification, bridgeToken);
       if (duplicate !== undefined) {
         return duplicate ?? undefined;
       }
@@ -589,12 +589,19 @@ export class PushWakeController extends Emitter<PushWakeEvents> {
 
   /**
    * Returns null for a late copy of a consumed wake, the merged notification
-   * for a duplicate still pending, and undefined for a new anonymous wake.
+   * for a duplicate still pending, and undefined for a new anonymous wake. A
+   * bridge token identifies a distinct waiting call, so it is never a late
+   * copy of an earlier anonymous wake from the same caller.
    */
-  private anonymousDuplicate(notification: PushIncomingCallNotification): PushIncomingCallNotification | null | undefined {
-    for (const consumed of this.consumedAnonymousWakes) {
-      if (sameAnonymousWake(consumed.notification, notification)) {
-        return null;
+  private anonymousDuplicate(
+    notification: PushIncomingCallNotification,
+    bridgeToken: boolean,
+  ): PushIncomingCallNotification | null | undefined {
+    if (!bridgeToken) {
+      for (const consumed of this.consumedAnonymousWakes) {
+        if (sameAnonymousWake(consumed.notification, notification)) {
+          return null;
+        }
       }
     }
     for (const entry of this.anonymousWakes) {
