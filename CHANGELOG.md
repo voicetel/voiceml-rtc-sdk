@@ -4,6 +4,12 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **A subscription that ends with an unreadable reason is asked for again.** A
+  custom transport that gave a reason that is not text left the entry showing
+  its last state for good.
+
 ## [0.10.7] - 2027-01-01
 
 ### Fixed

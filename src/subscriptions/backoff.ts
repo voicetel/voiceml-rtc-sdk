@@ -32,9 +32,12 @@ export function isFinalRefusal(status: number | undefined): boolean {
   return status === 403 || status === 404;
 }
 
-/** The reasons after which a subscription is not asked for again. They are tokens, whose case does not count. */
-export function isFinalReason(reason: string | undefined): boolean {
-  return reason !== undefined && FINAL_REASONS.has(reason.toLowerCase());
+/**
+ * The reasons after which a subscription is not asked for again. They are tokens, whose case does not count. The
+ * reason comes from outside, through any transport, so one that is no text is no reason.
+ */
+export function isFinalReason(reason: unknown): boolean {
+  return typeof reason === 'string' && FINAL_REASONS.has(reason.toLowerCase());
 }
 
 /**
