@@ -20,7 +20,7 @@ import type {
   URI,
 } from 'sip.js' with { 'resolution-mode': 'import' };
 import { Emitter } from '../emitter.js';
-import { ClientRejectionError, ErrorCode, InvalidStateError, asCaptureError, asVoiceMLError, isMicrophoneError, voiceMLError } from '../errors.js';
+import { ClientRejectionError, ErrorCode, InvalidStateError, asCaptureError, asVoiceMLError, voiceMLError } from '../errors.js';
 import type { VoiceMLError } from '../errors.js';
 import type { TransportCall, TransportCallEnd, TransportCallEvents } from '../transport.js';
 import type { AcceptOptions, CallDirection, CallMessage, CallerInfo, Codec, FeedbackIssue, FeedbackScoreInput, RejectOptions, WarningData } from '../types.js';
@@ -696,7 +696,6 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
   private rejectStatus: 486 | 603 | 503 | 600 = 600;
   private closedEmitted = false;
   private setupPending = false;
-  private readonly observedMediaHandlers = new WeakSet<SessionDescriptionHandler>();
   /** Events an early INVITE answer produced before Device could expose its Call. */
   private heldEvents: Array<() => void> | undefined;
   private eventFlush: ReturnType<typeof setTimeout> | undefined;
@@ -1058,7 +1057,11 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
             // sip.js hands over a 200 whose answer could not be applied too,
             // once it has hung up on it.
             if (String(inviter.state) !== SIP_STATE.Established) {
-              this.handleUnusableAccept();
+              if (this.referral) {
+                this.failReferral(voiceMLError(ErrorCode.MediaConnectionFailed, 'The answer of the transfer target could not be applied.'));
+              } else if (!this.hasEnded()) {
+                this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
+              }
               return;
             }
             readCallHeaders(response.message, this.parameters);
@@ -1124,33 +1127,13 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       }
     } catch (error) {
       failed = true;
-      const failure = this.initialInputFailure(error);
       if (!this.locallyEnded) {
-        throw failure;
+        throw asVoiceMLError(error, ErrorCode.SignalingConnectionError);
       }
     } finally {
       this.finishSetup(failed);
       this.eventFlush = setTimeout(() => this.flushEvents(), 0);
     }
-  }
-
-  private handleUnusableAccept(): void {
-    if (this.referral) {
-      this.failReferral(voiceMLError(ErrorCode.MediaConnectionFailed, 'The answer of the transfer target could not be applied.'));
-    } else if (!this.hasEnded() && !this.setupPending) {
-      this.emitClosed(this.pendingEnd ?? { cause: 'hangup' });
-    }
-  }
-
-  private initialInputFailure(error: unknown): VoiceMLError {
-    const failure = asVoiceMLError(error, ErrorCode.SignalingConnectionError);
-    if (!this.referral && !this.locallyEnded && isMicrophoneError(failure)) {
-      // sip.js terminates before rejecting invite(). Keep the reason with
-      // the termination so a queued close cannot replace it with a bare
-      // hangup before the transport reports the failed initial input.
-      this.pendingEnd = { cause: 'hangup', error: failure };
-    }
-    return failure;
   }
 
   /** Accepts a far-end transfer and adopts its target under this same Call. */
@@ -2745,6 +2728,22 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
       onRefer: (referral) => this.followReferral(referral, session),
       onSessionDescriptionHandler: () => {
         if (this.session === session) {
+          // sip.js can consume an answer error before its request delegate runs.
+          // Keep it with the pending close so setup does not end as a bare hangup.
+          const sdh = session.sessionDescriptionHandler;
+          if (sdh) {
+            const setDescription = sdh.setDescription.bind(sdh);
+            sdh.setDescription = async (...args) => {
+              try {
+                return await setDescription(...args);
+              } catch (error) {
+                if (!this.openEmitted && !this.hasEnded()) {
+                  this.pendingEnd ??= { cause: 'hangup', error: asVoiceMLError(error, ErrorCode.MediaConnectionFailed) };
+                }
+                throw error;
+              }
+            };
+          }
           this.wireMediaHandlers();
           this.applyMuteToTracks();
         }
@@ -2812,42 +2811,12 @@ export class SipTransportCall extends Emitter<TransportCallEvents> implements Tr
     });
   }
 
-  /**
-   * sip.js handles some answer failures inside Inviter.onAccept and then
-   * reports the acceptance to its request delegate. Observe the media handler
-   * before that happens so the reason survives the resulting termination.
-   */
-  private observeMediaSetupErrors(sdh: SessionDescriptionHandler): void {
-    if (this.observedMediaHandlers.has(sdh)) {
-      return;
-    }
-    this.observedMediaHandlers.add(sdh);
-    const setDescription = sdh.setDescription.bind(sdh);
-    sdh.setDescription = async (...args) => {
-      try {
-        return await setDescription(...args);
-      } catch (error) {
-        this.captureMediaSetupError(error);
-        throw error;
-      }
-    };
-  }
-
-  private captureMediaSetupError(error: unknown): void {
-    if (this.openEmitted || this.hasEnded()) {
-      return;
-    }
-    const failure = asVoiceMLError(error, ErrorCode.MediaConnectionFailed);
-    this.pendingEnd ??= { cause: 'hangup', error: failure };
-  }
-
   private wireMediaHandlers(): void {
     const sdh = this.session?.sessionDescriptionHandler as MediaCapableSdh | undefined;
     if (!sdh) {
       return;
     }
 
-    this.observeMediaSetupErrors(sdh);
     this.initialInput.guard(sdh);
     const pc = sdh.peerConnection;
     if (pc && pc !== this.trackedPc && typeof pc.addEventListener === 'function') {
