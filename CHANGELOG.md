@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.7] - 2027-01-01
+
 ### Fixed
 
 - **A lamp or contact that is gone is not asked for without end.** When the
