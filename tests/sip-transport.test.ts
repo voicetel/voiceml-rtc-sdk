@@ -688,6 +688,26 @@ describe('SipTransport outgoing calls', () => {
     expect(call.status()).toBe('closed');
     expect(disconnected).toBe(true);
   });
+
+  it('reports an outgoing answer media failure instead of losing it on termination', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+    const push = registrar.sdhs.push.bind(registrar.sdhs);
+    registrar.sdhs.push = (...sdhs) => {
+      for (const sdh of sdhs) {
+        sdh.setDescription = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+      }
+      return push(...sdhs);
+    };
+
+    const call = await device.connect({ params: { To: '+18005550123' } });
+    const events: (string | number)[] = [];
+    call.on('error', (error) => events.push(error.code));
+    call.on('disconnect', () => events.push('disconnect'));
+    await flushMicrotasks();
+
+    expect(events).toEqual(['disconnect', ErrorCode.MicrophonePermissionDenied]);
+  });
 });
 
 describe('SipTransport incoming calls and re-INVITE', () => {
@@ -704,6 +724,29 @@ describe('SipTransport incoming calls and re-INVITE', () => {
     registrar.sendIncomingInvite({ from: 'bob', to: 'alice' });
     await flushMicrotasks();
     expect(events).toEqual(['disconnect', 31401]);
+  });
+
+  it('reports an incoming answer media failure instead of losing it on termination', async () => {
+    const { device, registrar } = track(makeRig());
+    await device.register();
+    const push = registrar.sdhs.push.bind(registrar.sdhs);
+    registrar.sdhs.push = (...sdhs) => {
+      for (const sdh of sdhs) {
+        sdh.setDescription = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+      }
+      return push(...sdhs);
+    };
+
+    const events: (string | number)[] = [];
+    device.on('incoming', (call) => {
+      call.on('error', (error) => events.push(error.code));
+      call.on('disconnect', () => events.push('disconnect'));
+      call.accept();
+    });
+    registrar.sendIncomingInvite({ from: 'bob', to: 'alice' });
+    await flushMicrotasks();
+
+    expect(events).toEqual(['disconnect', ErrorCode.MicrophonePermissionDenied]);
   });
 
   it('reports outgoing microphone denial on the call, after its disconnect', async () => {
