@@ -1138,6 +1138,68 @@ describe('local speaking, usage, output devices and cleanup', () => {
     h.subscriber.destroy();
   });
 
+  it('keeps audio when the service refuses a video codec this browser cannot decode', async () => {
+    const h = makeSubscriber();
+    const tracks = [track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')];
+    h.signaling.answer.mockImplementationOnce(async (request: MeetingAnswerRequest) => {
+      h.answerRequests.push(request);
+      throw new MeetingError('unavailable', "The subscriber's SDP is missing the published track's codec.", 400);
+    });
+    h.subscriber.onSnapshot(view(tracks));
+    await waitFor(() => h.answerRequests.length === 2);
+
+    expect(h.subscribeRequests).toEqual([
+      { tracks: [{ trackId: 'c1', layer: 'high' }, { trackId: 'm1' }] },
+      { tracks: [{ trackId: 'm1' }] },
+    ]);
+    expect(h.unsubscribeRequests).toEqual([{ mids: ['rmid-1', 'rmid-2'] }]);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toMatchObject({
+      code: 'unavailable',
+      status: 400,
+      message: expect.stringMatching(/camera.*codec/i),
+    });
+    expect(h.subscriber.getReceivedTrack('c1')).toBeUndefined();
+
+    const pc = FakeReceivePeerConnection.instances[0]!;
+    const remoteMic = new FakeMediaTrack('audio', 'remote-mic');
+    pc.emitTrack('rmid-3', remoteMic);
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({
+      trackId: 'm1', mid: 'rmid-3', source: 'mic', track: remoteMic,
+    });
+    await expect(h.subscriber.setLayer('c1', 'low')).resolves.toMatchObject({ status: 'failed' });
+
+    // A later snapshot does not retry the refused video track or report it again.
+    h.subscriber.onSnapshot(view(tracks));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.subscribeRequests).toHaveLength(2);
+    expect(h.errors).toHaveLength(1);
+    h.subscriber.destroy();
+  });
+
+  it('drops and reports video-only tracks refused for codec without retrying forever', async () => {
+    const h = makeSubscriber();
+    const camera = track('c1', 'p2', 'camera');
+    h.signaling.answer.mockImplementationOnce(async (request: MeetingAnswerRequest) => {
+      h.answerRequests.push(request);
+      throw new MeetingError('unavailable', "The subscriber's SDP is missing the published track's codec.", 400);
+    });
+    h.subscriber.onSnapshot(view([camera]));
+    await waitFor(() => h.errors.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(h.subscribeRequests).toEqual([{ tracks: [{ trackId: 'c1', layer: 'high' }] }]);
+    expect(h.answerRequests).toHaveLength(1);
+    expect(h.subscriber.getReceivedTracks()).toEqual([]);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toMatchObject({ code: 'unavailable', status: 400 });
+
+    h.subscriber.onSnapshot(view([camera]));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.subscribeRequests).toHaveLength(1);
+    h.subscriber.destroy();
+  });
+
   it('sends an unsubscribe that failed again on the next reconcile', async () => {
     vi.useFakeTimers();
     let attempts = 0;
@@ -1291,5 +1353,55 @@ describe('local speaking, usage, output devices and cleanup', () => {
     session.destroy();
     expect(pc.closed).toBe(true);
     await server.stop();
+  });
+
+  it('keeps receiving audio through a session when the service refuses the video codec', async () => {
+    vi.useRealTimers();
+    vi.stubGlobal('RTCPeerConnection', FakeReceivePeerConnection);
+    const server = new FakeMeetingServer({
+      snapshot: {
+        roomId: 'room-1',
+        participants: [
+          { id: 'p1', displayName: 'Alice', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+          { id: 'p2', displayName: 'Bob', role: 'member', state: { micMuted: false, cameraOff: false, hand: false, speaking: false } },
+        ],
+        tracks: [
+          { id: 'c1', participantId: 'p2', source: 'camera' },
+          { id: 'm1', participantId: 'p2', source: 'mic' },
+        ],
+      },
+    });
+    server.enqueue('answer', {
+      status: 400,
+      body: {
+        error: {
+          code: 'invalid_session_description',
+          message: "The subscriber's SDP is missing the published track's codec.",
+        },
+      },
+    });
+    await server.start();
+    const session = await Meeting.connect({ url: server.url, token: server.token, webSocket: wsCtor });
+    const errors: MeetingError[] = [];
+    session.on('error', (error) => errors.push(error));
+    try {
+      await waitFor(() => errors.length === 1 && server.requestsFor('answer').length === 2, 5000);
+      expect(server.requestsFor('subscribe')).toHaveLength(2);
+      expect(server.lastRequest('subscribe')?.body).toEqual({ tracks: [{ trackId: 'm1' }] });
+      expect(server.lastRequest('unsubscribe')?.body).toEqual({ mids: ['mid-1', 'mid-2'] });
+      expect(errors[0]).toMatchObject({
+        code: 'unavailable',
+        status: 400,
+        message: expect.stringMatching(/camera.*codec/i),
+      });
+      const pc = FakeReceivePeerConnection.instances[0]!;
+      const remoteMic = new FakeMediaTrack('audio', 'remote-mic');
+      pc.emitTrack('mid-1', remoteMic);
+      expect(session.remoteTracks).toHaveLength(1);
+      expect(session.remoteTracks[0]).toMatchObject({ trackId: 'm1', source: 'mic', track: remoteMic });
+    } finally {
+      session.destroy();
+      await server.stop();
+    }
   });
 });

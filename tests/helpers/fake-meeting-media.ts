@@ -170,12 +170,17 @@ export class FakeTransceiver {
   stopped = 0;
   removed = false;
   direction: RTCRtpTransceiverDirection = 'sendonly';
+  readonly codecPreferencesCalls: RTCRtpCodec[][] = [];
 
   constructor(
     readonly mid: string,
     readonly sender: FakeSender,
     readonly init: RTCRtpTransceiverInit | undefined,
   ) {}
+
+  setCodecPreferences(codecs: RTCRtpCodec[]): void {
+    this.codecPreferencesCalls.push([...codecs]);
+  }
 
   stop(): void {
     this.stopped += 1;
@@ -186,6 +191,8 @@ export class FakeRTCPeerConnection {
   static instances: FakeRTCPeerConnection[] = [];
   static createdFailure: Error | undefined;
   static addTransceiverFailure: Error | undefined;
+  /** Whether the fake transceiver exposes setCodecPreferences(), as current browsers do. */
+  static supportsSetCodecPreferences = true;
 
   iceGatheringState: 'new' | 'gathering' | 'complete' = 'complete';
   localDescription: RTCSessionDescriptionInit | null = null;
@@ -212,6 +219,9 @@ export class FakeRTCPeerConnection {
     }
     this.midCounter += 1;
     const transceiver = new FakeTransceiver(`mid-${this.midCounter}`, new FakeSender(track), init);
+    if (!FakeRTCPeerConnection.supportsSetCodecPreferences) {
+      (transceiver as unknown as { setCodecPreferences?: unknown }).setCodecPreferences = undefined;
+    }
     this.transceivers.push(transceiver);
     return transceiver;
   }
@@ -263,6 +273,7 @@ export class FakeRTCPeerConnection {
     FakeRTCPeerConnection.instances = [];
     FakeRTCPeerConnection.createdFailure = undefined;
     FakeRTCPeerConnection.addTransceiverFailure = undefined;
+    FakeRTCPeerConnection.supportsSetCodecPreferences = true;
   }
 }
 

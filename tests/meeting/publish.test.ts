@@ -438,6 +438,70 @@ describe('camera and screen publishing', () => {
     expect(sender.track).toBe(replacement.track);
   });
 
+  it('prefers VP8 for camera and screen tracks where codec preferences are supported', async () => {
+    const codecs: RTCRtpCodec[] = [
+      { mimeType: 'video/H264', clockRate: 90_000 },
+      { mimeType: 'video/rtx', clockRate: 90_000, sdpFmtpLine: 'apt=102' },
+      { mimeType: 'video/VP9', clockRate: 90_000 },
+      { mimeType: 'video/VP8', clockRate: 90_000 },
+      { mimeType: 'video/rtx', clockRate: 90_000, sdpFmtpLine: 'apt=96' },
+    ];
+    const getCapabilities = vi.fn((kind: string) =>
+      kind === 'video' ? { codecs, headerExtensions: [] } : null);
+    vi.stubGlobal('RTCRtpSender', { getCapabilities });
+    const h = harness();
+
+    const mic = audioStream();
+    h.media.queueAudio(mic.stream);
+    expect(await h.publisher.setMicrophoneEnabled(true)).toEqual({ status: 'ok' });
+    const camera = videoStream();
+    h.media.queueVideo(camera.stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    const screen = screenStream();
+    h.media.queueScreen(screen.stream);
+    expect(await h.publisher.startScreenShare()).toEqual({ status: 'ok' });
+
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(getCapabilities).toHaveBeenCalledWith('video');
+    expect(pc.transceivers).toHaveLength(3);
+    expect(pc.transceivers[0]!.codecPreferencesCalls).toEqual([]);
+    const expected: RTCRtpCodec[] = [
+      { mimeType: 'video/VP8', clockRate: 90_000 },
+      { mimeType: 'video/rtx', clockRate: 90_000, sdpFmtpLine: 'apt=96' },
+      { mimeType: 'video/H264', clockRate: 90_000 },
+      { mimeType: 'video/rtx', clockRate: 90_000, sdpFmtpLine: 'apt=102' },
+      { mimeType: 'video/VP9', clockRate: 90_000 },
+    ];
+    expect(pc.transceivers[1]!.codecPreferencesCalls).toEqual([expected]);
+    expect(pc.transceivers[2]!.codecPreferencesCalls).toEqual([expected]);
+  });
+
+  it('keeps the browser codec order when setCodecPreferences is unavailable', async () => {
+    const codecs: RTCRtpCodec[] = [
+      { mimeType: 'video/H264', clockRate: 90_000 },
+      { mimeType: 'video/VP8', clockRate: 90_000 },
+    ];
+    const getCapabilities = vi.fn(() => ({ codecs, headerExtensions: [] }));
+    vi.stubGlobal('RTCRtpSender', { getCapabilities });
+    FakeRTCPeerConnection.supportsSetCodecPreferences = false;
+    const h = harness();
+
+    const camera = videoStream();
+    h.media.queueVideo(camera.stream);
+    expect(await h.publisher.startVideo()).toEqual({ status: 'ok' });
+    const screen = screenStream();
+    h.media.queueScreen(screen.stream);
+    expect(await h.publisher.startScreenShare()).toEqual({ status: 'ok' });
+
+    const pc = FakeRTCPeerConnection.instances[0]!;
+    expect(pc.transceivers[0]!.codecPreferencesCalls).toEqual([]);
+    expect(pc.transceivers[1]!.codecPreferencesCalls).toEqual([]);
+    expect(h.publishRequests.at(-1)?.tracks).toEqual([
+      { mid: 'mid-1', source: 'camera' },
+      { mid: 'mid-2', source: 'screen' },
+    ]);
+  });
+
   it('refuses video and screen publishing in audio-only mode without dropping audio', async () => {
     const h = harness();
     const mic = audioStream();
