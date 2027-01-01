@@ -314,7 +314,9 @@ budget mode is not `normal`. A browser that does not provide
   applies `setSinkId` to current and later hidden audio elements, returns
   `failed` for an empty or rejected device, and reports `unsupported` where the
   browser has no output selection. With `playAudio: false` it reports
-  `unsupported` with the playback-disabled reason.
+  `unsupported` with the playback-disabled reason. Changes run one
+  after another, and one that is refused leaves every element on the previous
+  device.
 - Forced mute events from the service (`muted`) mute the local microphone,
   stop the named camera/screen publications, update the room snapshot and emit
   `muted`. The service closes the microphone's publication too, so the session

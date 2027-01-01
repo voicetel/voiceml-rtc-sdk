@@ -10,6 +10,11 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   watches, `lines` and `entries` lost step with what the device still held. The
   one refused longest ago is now forgotten first, and watching it again asks the
   platform once more.
+- **A meeting reports received bytes once.** When one received stream ended, the
+  bytes already reported for all the others were reported again.
+- **A change of output device reaches everyone in a meeting.** A participant
+  whose sound arrived during the change stayed on the previous device, and two
+  changes at once could leave the sound on both.
 
 ## [0.10.5] - 2026-12-31
 

@@ -205,6 +205,104 @@ describe('meeting playback', () => {
     noDocument.destroy();
   });
 
+  describe('output device changes that overlap other work', () => {
+    /** Every setSinkId call waits until the test settles it. */
+    function held() {
+      const document = new FakeDocument();
+      const calls: Array<{ element: FakeAudioElement; id: string; settle(error?: Error): void }> = [];
+      const sinks = new Map<FakeAudioElement, string>();
+      const create = document.createElement.bind(document);
+      document.createElement = (tag: string) => {
+        const element = create(tag) as FakeAudioElement;
+        sinks.set(element, '');
+        element.setSinkId = (id: string) => new Promise<void>((resolve, reject) => {
+          calls.push({
+            element,
+            id,
+            settle: (error) => {
+              if (error !== undefined) { reject(error); return; }
+              sinks.set(element, id);
+              resolve();
+            },
+          });
+        });
+        return element;
+      };
+      vi.stubGlobal('document', document);
+      const flush = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+      /** Settles calls in order until none is left; `refuse` names a refused device. */
+      const settleAll = async (refuse?: string) => {
+        await flush();
+        while (calls.length > 0) {
+          const call = calls.shift()!;
+          call.settle(call.id === refuse ? new Error('sink refused') : undefined);
+          await flush();
+        }
+      };
+      return { calls, flush, settleAll, sinks: () => [...sinks.values()] };
+    }
+
+    it('moves an element added while the change is pending', async () => {
+      const env = held();
+      const playback = new MeetingPlayback();
+      playback.add(playbackTrack('a1').input);
+      const change = playback.setOutputDevice('speaker-1');
+      await env.flush();
+      playback.add(playbackTrack('a2').input);
+      await env.settleAll();
+      await expect(change).resolves.toEqual({ status: 'ok' });
+      expect(env.sinks()).toEqual(['speaker-1', 'speaker-1']);
+
+      // The new element's own device is applied before the chosen one.
+      const second = playback.setOutputDevice('speaker-2');
+      await env.flush();
+      playback.add(playbackTrack('a3').input);
+      await env.settleAll();
+      await expect(second).resolves.toEqual({ status: 'ok' });
+      expect(env.sinks()).toEqual(['speaker-2', 'speaker-2', 'speaker-2']);
+    });
+
+    it('keeps every element on the previous device when the change is refused', async () => {
+      const env = held();
+      const playback = new MeetingPlayback();
+      playback.add(playbackTrack('a1').input);
+      const first = playback.setOutputDevice('speaker-1');
+      await env.settleAll();
+      await first;
+
+      const refused = playback.setOutputDevice('speaker-2');
+      await env.flush();
+      playback.add(playbackTrack('a2').input);
+      await env.settleAll('speaker-2');
+      await expect(refused).resolves.toMatchObject({ status: 'failed' });
+      expect(env.sinks()).toEqual(['speaker-1', 'speaker-1']);
+
+      // Refused only by the element that was added meanwhile.
+      const late = playback.setOutputDevice('speaker-3');
+      await env.flush();
+      playback.add(playbackTrack('a3').input);
+      for (const call of env.calls.splice(0)) call.settle();
+      await env.settleAll('speaker-3');
+      await expect(late).resolves.toMatchObject({ status: 'failed' });
+      expect(env.sinks()).toEqual(['speaker-1', 'speaker-1', 'speaker-1']);
+    });
+
+    it.each([undefined, 'speaker-1'])('applies overlapping changes in order (refused: %s)', async (refuse) => {
+      const env = held();
+      const playback = new MeetingPlayback();
+      playback.add(playbackTrack('a1').input);
+      playback.add(playbackTrack('a2').input);
+      const first = playback.setOutputDevice('speaker-1');
+      const second = playback.setOutputDevice('speaker-2');
+      await env.settleAll(refuse);
+      await expect(first).resolves.toMatchObject({ status: refuse === undefined ? 'ok' : 'failed' });
+      await expect(second).resolves.toEqual({ status: 'ok' });
+      playback.add(playbackTrack('a3').input);
+      await env.settleAll();
+      expect(env.sinks()).toEqual(['speaker-2', 'speaker-2', 'speaker-2']);
+    });
+  });
+
   it('retries autoplay-refused and throwing elements on the next user gesture', async () => {
     const document = new FakeDocument();
     vi.stubGlobal('document', document);
