@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_USAGE_INTERVAL_MS, receivedBytesFromStats, UsageReporter } from '../../src/meeting/usage.js';
+import { DEFAULT_USAGE_INTERVAL_MS, receivedBytesByStream, UsageReporter } from '../../src/meeting/usage.js';
 import type { MeetingUsageRequest } from '../../src/meeting/types.js';
 import { FakeStatsReport } from '../helpers/fake-meeting-receive.js';
 
@@ -12,17 +12,57 @@ afterEach(() => {
 });
 
 describe('usage reporting', () => {
-  it('sums inbound-rtp bytes and ignores other or invalid stats', () => {
-    expect(receivedBytesFromStats(undefined)).toBe(0);
-    expect(receivedBytesFromStats({} as RTCStatsReport)).toBe(0);
-    expect(receivedBytesFromStats(report([
-      ['a', { type: 'inbound-rtp', bytesReceived: 120 }],
-      ['b', { type: 'inbound-rtp', bytesReceived: 80 }],
+  it('reads inbound-rtp bytes per stream and ignores other or invalid stats', () => {
+    expect(receivedBytesByStream(undefined).size).toBe(0);
+    expect(receivedBytesByStream({} as RTCStatsReport).size).toBe(0);
+    expect([...receivedBytesByStream(report([
+      ['a', { type: 'inbound-rtp', ssrc: 1, bytesReceived: 120 }],
+      ['b', { type: 'inbound-rtp', ssrc: 2, bytesReceived: 80 }],
       ['c', { type: 'outbound-rtp', bytesReceived: 999 }],
       ['d', { type: 'inbound-rtp', bytesReceived: -5 }],
       ['e', { type: 'inbound-rtp', bytesReceived: Number.NaN }],
       ['f', { type: 'inbound-rtp', bytesReceived: '100' }],
-    ]))).toBe(200);
+    ])).values()]).toEqual([120, 80, 0]);
+  });
+
+  it('reports only what each stream received when streams leave, return, join or are replaced', async () => {
+    vi.useFakeTimers();
+    let streams: Array<[string, number, number]> = [];
+    const reports: number[] = [];
+    let failReport = false;
+    const reporter = new UsageReporter({
+      intervalMs: 1000,
+      getStats: async () => report(streams.map(([id, ssrc, bytesReceived]) =>
+        [id, { type: 'inbound-rtp', ssrc, bytesReceived }])),
+      report: async (usage) => {
+        if (failReport) throw new Error('report failed');
+        reports.push(usage.bytesReceived);
+      },
+    });
+    const next = async (...now: Array<[string, number, number]>): Promise<number | undefined> => {
+      streams = now;
+      await vi.advanceTimersByTimeAsync(1000);
+      return reports.at(-1);
+    };
+    reporter.start();
+    expect(await next(['video', 1, 4000], ['audio', 2, 60])).toBe(4060);
+    // The audio stream leaves while the video grows by less than its counter.
+    expect(await next(['video', 1, 4010])).toBe(10);
+    // It returns with its old counter plus what it received since.
+    expect(await next(['video', 1, 4020], ['audio', 2, 65])).toBe(15);
+    // It leaves while the video grows by more than its counter.
+    expect(await next(['video', 1, 4520])).toBe(500);
+    // A new stream counts from zero, once.
+    expect(await next(['video', 1, 4530], ['late', 3, 300])).toBe(310);
+    expect(await next(['video', 1, 4530], ['late', 3, 300])).toBe(0);
+    // The same id with another SSRC is another stream.
+    expect(await next(['video', 9, 5000], ['late', 3, 300])).toBe(5000);
+    // A failed report moves no stream's baseline.
+    failReport = true;
+    await next(['video', 9, 5100], ['late', 3, 320]);
+    failReport = false;
+    expect(await next(['video', 9, 5150], ['late', 3, 330])).toBe(180);
+    reporter.stop();
   });
 
   it('reports deltas periodically, handles counter resets and keeps baselines on failure', async () => {

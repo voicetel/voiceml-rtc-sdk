@@ -19,6 +19,8 @@ type PlaybackElement = Omit<HTMLAudioElement, 'setSinkId'> & {
 interface PlaybackEntry {
   element: PlaybackElement;
   track: MeetingPlaybackTrack;
+  /** Settles when the device given to a new element was applied or refused. */
+  sink: Promise<void>;
 }
 
 const USER_GESTURES = ['click', 'keydown', 'pointerdown', 'touchstart'] as const;
@@ -37,6 +39,7 @@ export class MeetingPlayback {
   private readonly entries = new Map<string, PlaybackEntry>();
   private readonly pendingGesture = new Set<PlaybackElement>();
   private outputDeviceId = '';
+  private deviceChange: Promise<unknown> = Promise.resolve();
   private gestureAttached = false;
 
   private readonly onGesture = (): void => {
@@ -49,10 +52,10 @@ export class MeetingPlayback {
     if (this.entries.has(track.trackId)) this.remove(track.trackId);
     const element = this.createElement(track);
     if (element === undefined) return;
-    this.entries.set(track.trackId, { element, track });
-    if (this.outputDeviceId !== '' && typeof element.setSinkId === 'function') {
-      void element.setSinkId(this.outputDeviceId).catch(() => undefined);
-    }
+    const sink = this.outputDeviceId !== '' && typeof element.setSinkId === 'function'
+      ? element.setSinkId(this.outputDeviceId).catch(() => undefined)
+      : Promise.resolve();
+    this.entries.set(track.trackId, { element, track, sink });
     this.play(element);
   }
 
@@ -77,36 +80,55 @@ export class MeetingPlayback {
     }
   }
 
-  /** Selects the output device for current and later elements; a refusal leaves the previous device in place. */
+  /**
+   * Selects the output device for current and later elements; a refusal leaves
+   * the previous device in place. Changes run one after another.
+   */
   async setOutputDevice(deviceId: string): Promise<MeetingActionResult> {
     const id = deviceId.trim();
     if (id === '') return { status: 'failed', reason: 'A device id is required.' };
-    const elements = [...this.entries.values()].map(({ element }) => element);
-    const unsupported = elements.some((element) => typeof element.setSinkId !== 'function');
-    if (unsupported || (elements.length === 0 && !this.supportsOutputSelection())) {
+    const change = this.deviceChange.then(() => this.changeOutputDevice(id));
+    this.deviceChange = change.catch(() => undefined);
+    return change;
+  }
+
+  private async changeOutputDevice(id: string): Promise<MeetingActionResult> {
+    const current = [...this.entries.values()];
+    const unsupported = current.some(({ element }) => typeof element.setSinkId !== 'function');
+    if (unsupported || (current.length === 0 && !this.supportsOutputSelection())) {
       return {
         status: 'unsupported',
         reason: 'This browser does not support choosing an audio output device.',
       };
     }
 
-    const previous = this.outputDeviceId;
-    const outcomes = await Promise.allSettled(elements.map(async (element) => {
-      await element.setSinkId!(id);
-    }));
-    const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-    if (rejected !== undefined) {
-      // Roll back every element that already moved so audio is never split
-      // between the refused device and the previous one.
-      await Promise.allSettled(outcomes.flatMap((outcome, index) =>
-        outcome.status === 'fulfilled'
-          ? [elements[index]!.setSinkId!(previous)]
-          : []));
-      return {
-        status: 'failed',
-        reason: 'The audio output device could not be selected.',
-        originalError: rejected.reason,
-      };
+    // Elements added while the change waits start on the previous device and
+    // are moved in the next round, before the change is reported.
+    const seen = new Set<PlaybackEntry>();
+    const moved: PlaybackElement[] = [];
+    for (;;) {
+      const entries = [...this.entries.values()].filter((entry) => !seen.has(entry));
+      if (entries.length === 0) break;
+      const outcomes = await Promise.allSettled(entries.map(async (entry) => {
+        seen.add(entry);
+        await entry.sink;
+        await entry.element.setSinkId!(id);
+        moved.push(entry.element);
+      }));
+      const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+      if (rejected !== undefined) {
+        // Roll back every element that already moved so audio is never split
+        // between the refused device and the previous one.
+        const previous = this.outputDeviceId;
+        await Promise.allSettled(moved.map(async (element) => {
+          await element.setSinkId!(previous);
+        }));
+        return {
+          status: 'failed',
+          reason: 'The audio output device could not be selected.',
+          originalError: rejected.reason,
+        };
+      }
     }
 
     this.outputDeviceId = id;

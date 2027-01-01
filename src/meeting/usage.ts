@@ -8,18 +8,19 @@ import type { MeetingUsageRequest } from './types.js';
 /** How often the subscriber reports received bytes by default. */
 export const DEFAULT_USAGE_INTERVAL_MS = 10_000;
 
-/** Sums bytesReceived over every inbound-rtp stat in an RTCStatsReport. */
-export function receivedBytesFromStats(report: RTCStatsReport | undefined): number {
+/** Reads bytesReceived of every inbound-rtp stat in an RTCStatsReport, one counter per stream. */
+export function receivedBytesByStream(report: RTCStatsReport | undefined): Map<string, number> {
+  const streams = new Map<string, number>();
   if (report === undefined || typeof report.forEach !== 'function') {
-    return 0;
+    return streams;
   }
-  let bytes = 0;
-  report.forEach((stat: { type?: unknown; bytesReceived?: unknown }) => {
+  report.forEach((stat: { type?: unknown; ssrc?: unknown; bytesReceived?: unknown }, id: string) => {
     if (stat.type === 'inbound-rtp' && typeof stat.bytesReceived === 'number' && Number.isFinite(stat.bytesReceived)) {
-      bytes += Math.max(0, stat.bytesReceived);
+      // A reused id with another SSRC is another stream with its own counter.
+      streams.set(`${id}/${String(stat.ssrc)}`, Math.max(0, stat.bytesReceived));
     }
   });
-  return bytes;
+  return streams;
 }
 
 export interface UsageReporterOptions {
@@ -36,7 +37,9 @@ export class UsageReporter {
   private readonly intervalMs: number;
   private readonly now: () => number;
   private timer: ReturnType<typeof setInterval> | undefined;
-  private lastBytes = 0;
+  // The last reported counter of every stream seen. Streams that left the
+  // statistics stay, so one that returns is not reported from zero again.
+  private readonly lastBytes = new Map<string, number>();
   private lastTime = 0;
   private running = false;
   private stopped = false;
@@ -52,7 +55,6 @@ export class UsageReporter {
     if (this.timer !== undefined || this.stopped) {
       return;
     }
-    this.lastBytes = 0;
     this.lastTime = this.now();
     this.timer = setInterval(() => {
       void this.tick();
@@ -68,6 +70,16 @@ export class UsageReporter {
     }
   }
 
+  private receivedSinceLastReport(streams: Map<string, number>): number {
+    let received = 0;
+    for (const [stream, bytes] of streams) {
+      const last = this.lastBytes.get(stream) ?? 0;
+      // A counter that fell started again from zero.
+      received += bytes >= last ? bytes - last : bytes;
+    }
+    return received;
+  }
+
   private async tick(): Promise<void> {
     if (this.running || this.stopped) {
       return;
@@ -78,9 +90,9 @@ export class UsageReporter {
       if (this.stopped) {
         return;
       }
-      const totalBytes = receivedBytesFromStats(report);
+      const streams = receivedBytesByStream(report);
       const now = this.now();
-      const bytesDelta = totalBytes >= this.lastBytes ? totalBytes - this.lastBytes : totalBytes;
+      const bytesDelta = this.receivedSinceLastReport(streams);
       const secondsDelta = Math.max(0, (now - this.lastTime) / 1000);
       if (bytesDelta <= 0 && secondsDelta <= 0) {
         return;
@@ -90,7 +102,7 @@ export class UsageReporter {
         seconds: Number(secondsDelta.toFixed(3)),
       };
       await this.options.report(usage);
-      this.lastBytes = totalBytes;
+      for (const [stream, bytes] of streams) this.lastBytes.set(stream, bytes);
       this.lastTime = now;
     } catch (error) {
       this.options.onError?.(error);

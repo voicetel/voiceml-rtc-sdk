@@ -135,8 +135,12 @@ export const BUNDLES = Object.freeze({
  * Watching a meeting's two media connections and replacing one that fails
  * brings it to about 679,700 bytes minified and 172,200 gzipped; both limits
  * rise for it.
+ *
+ * Counting received meeting bytes per stream, and running output device
+ * changes in order with the elements added meanwhile, bring it to about
+ * 681,100 bytes minified; the minified limit rises for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 681_000, gzipped: 173_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 682_000, gzipped: 173_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.
