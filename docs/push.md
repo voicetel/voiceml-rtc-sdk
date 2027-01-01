@@ -25,7 +25,15 @@ consumed when its authenticated request is constructed, so a lost response or a
 BFCache/socket retry does not replay it. Distinct waiting calls use separate
 registrations in arrival order; duplicate delivery of one token creates one
 claim. A pending claim is tied to the account and identity that received it and
-is discarded on unregister or destroy.
+is discarded on unregister or destroy. A new bridge token wakes again even for
+the same caller within the 120-second window after the platform consumed the
+earlier wake, because each token is a distinct waiting call.
+
+A type-less APNs VoIP wake without a bridge token or Call-ID cannot be told
+apart from a late copy after its INVITE consumed it: within that 120-second
+window, another wake for the same caller (or one naming no caller fields) is
+treated as a late copy and does not wake the transport again. Use a Call-ID or
+a bridge token when the platform can supply one.
 
 After successful platform redemption, the waiting invitation arrives as an
 ordinary `incoming` call. The identity's registered contacts may ring, and the

@@ -426,6 +426,41 @@ describe('SipTransport push registration', () => {
     expect(wakeTimeout).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['with a caller', (token: string) => bridgePayload(token)],
+    ['without a caller', (token: string) => ({ twi_to: 'client:alice', twi_bridge_token: token })],
+  ])('wakes again for a second bridge call from the same caller inside the late-copy window %s', async (_name, payload) => {
+    vi.useFakeTimers();
+    const { device, registrar } = makeRig();
+    const incoming = vi.fn();
+    const incomingPush = vi.fn();
+    device.on('incoming', incoming);
+    device.on('incomingPush', incomingPush);
+
+    device.handlePushNotification(payload(BRIDGE_ONE));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incomingPush).toHaveBeenCalledOnce();
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE]);
+
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incoming).toHaveBeenCalledOnce();
+
+    // A new bridge token from the same caller inside 120 s is a new waiting call.
+    device.handlePushNotification(payload(BRIDGE_TWO));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incomingPush).toHaveBeenCalledTimes(2);
+    expect(bridgeHeaders(registrar)).toEqual([BRIDGE_ONE, BRIDGE_TWO]);
+
+    registrar.sendIncomingInvite({ from: '+15550001111', to: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(incoming).toHaveBeenCalledTimes(2);
+  });
+
   it('redeems two distinct waiting calls FIFO while the first response is held', async () => {
     vi.useFakeTimers();
     const { device, registrar } = makeRig();
