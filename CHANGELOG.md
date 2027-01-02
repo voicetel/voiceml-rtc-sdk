@@ -4,6 +4,8 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.9] - 2027-01-02
+
 ### Fixed
 
 - **Escape no longer spends the retry of refused call audio.** When the browser
