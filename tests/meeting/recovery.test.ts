@@ -545,6 +545,59 @@ describe('media that is lost', () => {
     tools.recovery.destroy();
   });
 
+  it('reports media diagnostics with the side and defaults when the browser has none', async () => {
+    const tools = makeTools();
+    const details = {
+      everConnected: true,
+      connectionState: 'failed',
+      iceConnectionState: 'failed',
+      negotiationAgeMs: 1200,
+      localCandidates: [{ type: 'host', protocol: 'udp', addressFamily: 'ipv4' as const, count: 1 }],
+      remoteCandidates: [],
+      pairTried: true,
+    };
+    tools.recovery.onMediaLost('receive', Promise.resolve(details));
+    expect(tools.renew).toHaveBeenCalledTimes(1);
+    await flush();
+    const error = tools.report.mock.calls[0]?.[0] as MeetingError;
+    expect(error).toBeInstanceOf(MeetingError);
+    expect(error.media).toEqual({ side: 'receive', ...details });
+    tools.recovery.destroy();
+
+    const fallback = makeTools();
+    fallback.recovery.onMediaLost('publish');
+    const fallbackError = fallback.report.mock.calls[0]?.[0] as MeetingError;
+    expect(fallbackError.media).toEqual({
+      side: 'publish',
+      everConnected: false,
+      connectionState: 'unknown',
+      iceConnectionState: 'unknown',
+      negotiationAgeMs: null,
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    });
+    fallback.recovery.destroy();
+  });
+
+  it('does not report diagnostics that arrive after destroy', async () => {
+    vi.useFakeTimers();
+    const tools = makeTools();
+    let resolve!: (value: {
+      everConnected: boolean; connectionState: string; iceConnectionState: string;
+      negotiationAgeMs: number | null; localCandidates: []; remoteCandidates: []; pairTried: boolean;
+    }) => void;
+    const pending = new Promise<Parameters<typeof resolve>[0]>((yes) => { resolve = yes; });
+    tools.recovery.onMediaLost('receive', pending);
+    tools.recovery.destroy();
+    resolve({
+      everConnected: false, connectionState: 'failed', iceConnectionState: 'failed',
+      negotiationAgeMs: 0, localCandidates: [], remoteCandidates: [], pairTried: false,
+    });
+    await flush();
+    expect(tools.report).not.toHaveBeenCalled();
+  });
+
   it('is replaced after an attempt that is under way, and by any attempt that starts', async () => {
     vi.useFakeTimers();
     const tools = makeTools();

@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error: ws has no bundled type declarations in this package.
 import WebSocket from 'ws';
-import { MEDIA_CONNECT_MS, MEDIA_INTERRUPTION_MS, MediaLink } from '../../src/meeting/media-link.js';
+import {
+  MEDIA_CONNECT_MS,
+  MEDIA_DIAGNOSTICS_TIMEOUT_MS,
+  MEDIA_INTERRUPTION_MS,
+  MediaLink,
+} from '../../src/meeting/media-link.js';
 import { Meeting, type MeetingSession } from '../../src/meeting/session.js';
-import { MeetingState } from '../../src/meeting/types.js';
+import { MeetingError, MeetingState, type MeetingMediaDiagnostics } from '../../src/meeting/types.js';
 import { FakeMeetingServer } from '../helpers/fake-meeting-server.js';
 import {
   FakeMediaDevices, FakeMediaStream, FakeMediaTrack, FakeRTCPeerConnection, StatefulConnection,
 } from '../helpers/fake-meeting-media.js';
+import { FakeStatsReport } from '../helpers/fake-meeting-receive.js';
 
 function link(pc: FakeRTCPeerConnection = new StatefulConnection(undefined)) {
   const onConnected = vi.fn();
@@ -23,6 +29,19 @@ async function isSettled(promise: Promise<void>): Promise<boolean> {
   void promise.then(() => { settled = true; });
   await vi.advanceTimersByTimeAsync(0);
   return settled;
+}
+
+function report(entries: Array<[string, Record<string, unknown>]>): RTCStatsReport {
+  return new FakeStatsReport(entries) as unknown as RTCStatsReport;
+}
+
+function withStats(pc: StatefulConnection, stats: () => Promise<RTCStatsReport>): StatefulConnection {
+  (pc as unknown as { getStats: () => Promise<RTCStatsReport> }).getStats = stats;
+  return pc;
+}
+
+function lostDiagnostics(onLost: ReturnType<typeof vi.fn>): Promise<MeetingMediaDiagnostics> {
+  return onLost.mock.calls[0]![0] as Promise<MeetingMediaDiagnostics>;
 }
 
 describe('a watched media connection', () => {
@@ -101,6 +120,157 @@ describe('a watched media connection', () => {
     expect(silent.onLost).not.toHaveBeenCalled();
     expect(await isSettled(silent.link.ready())).toBe(true);
   });
+
+  it('reports states, negotiation age, candidate counts and tried pairs without addresses', async () => {
+    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'));
+    const pc = withStats(new StatefulConnection(undefined), async () => report([
+      ['l1', { type: 'local-candidate', candidateType: 'host', protocol: 'udp', address: '192.0.2.10' }],
+      ['l2', { type: 'local-candidate', candidateType: 'srflx', protocol: 'udp', address: '198.51.100.2' }],
+      ['l3', { type: 'local-candidate', candidateType: 'host', protocol: 'tcp', address: '2001:db8::1' }],
+      ['l4', { type: 'local-candidate', candidateType: 'host', protocol: 'udp', address: '192.0.2.11' }],
+      ['r1', { type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '203.0.113.5' }],
+      ['r2', { type: 'remote-candidate', candidateType: 'relay', protocol: 'tcp', ip: '2001:db8::2' }],
+      ['p1', { type: 'candidate-pair', state: 'failed', requestsSent: 1 }],
+      ['c1', { type: 'codec', mimeType: 'video/VP8' }],
+    ]));
+    const h = link(pc);
+    h.link.expect();
+    h.pc.move('connected');
+    h.pc.iceConnectionState = 'failed';
+    await vi.advanceTimersByTimeAsync(250);
+    h.pc.move('failed');
+    const diagnostics = await lostDiagnostics(h.onLost);
+    expect(diagnostics).toEqual({
+      everConnected: true,
+      connectionState: 'failed',
+      iceConnectionState: 'failed',
+      negotiationAgeMs: 250,
+      localCandidates: [
+        { type: 'host', protocol: 'tcp', addressFamily: 'ipv6', count: 1 },
+        { type: 'host', protocol: 'udp', addressFamily: 'ipv4', count: 2 },
+        { type: 'srflx', protocol: 'udp', addressFamily: 'ipv4', count: 1 },
+      ],
+      remoteCandidates: [
+        { type: 'host', protocol: 'udp', addressFamily: 'ipv4', count: 1 },
+        { type: 'relay', protocol: 'tcp', addressFamily: 'ipv6', count: 1 },
+      ],
+      pairTried: true,
+    });
+    const serialized = JSON.stringify(diagnostics);
+    for (const secret of ['192.0.2.10', '192.0.2.11', '198.51.100.2', '203.0.113.5', '2001:db8::1', '2001:db8::2', 'VP8']) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it.each([
+    [
+      'no local candidate',
+      [['r1', { type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '203.0.113.5' }]],
+      [],
+      [{ type: 'host', protocol: 'udp', addressFamily: 'ipv4', count: 1 }],
+    ],
+    [
+      'no remote candidate',
+      [['l1', { type: 'local-candidate', candidateType: 'srflx', protocol: 'tcp', address: '198.51.100.2' }]],
+      [{ type: 'srflx', protocol: 'tcp', addressFamily: 'ipv4', count: 1 }],
+      [],
+    ],
+  ])('reports the candidates it has when there is %s', async (_name, entries, local, remote) => {
+    const list = entries as Array<[string, Record<string, unknown>]>;
+    const pc = withStats(new StatefulConnection(undefined), async () => report(list));
+    const h = link(pc);
+    h.link.expect();
+    h.pc.move('failed');
+    await expect(lostDiagnostics(h.onLost)).resolves.toMatchObject({
+      localCandidates: local,
+      remoteCandidates: remote,
+      pairTried: false,
+    });
+  });
+
+  it('reports whether any candidate pair was tried, including pairs that all failed', async () => {
+    const waiting = link(withStats(new StatefulConnection(undefined), async () => report([
+      ['p1', { type: 'candidate-pair', state: 'waiting' }],
+      ['p2', { type: 'candidate-pair', state: 'frozen' }],
+    ])));
+    waiting.link.expect();
+    waiting.pc.move('failed');
+    await expect(lostDiagnostics(waiting.onLost)).resolves.toMatchObject({ pairTried: false });
+
+    const failed = link(withStats(new StatefulConnection(undefined), async () => report([
+      ['p1', { type: 'candidate-pair', state: 'failed' }],
+      ['p2', { type: 'candidate-pair', state: 'failed' }],
+    ])));
+    failed.link.expect();
+    failed.pc.move('failed');
+    await expect(lostDiagnostics(failed.onLost)).resolves.toMatchObject({ pairTried: true });
+  });
+
+  it('distinguishes a connection dropped after it was up from one that never connected', async () => {
+    const up = link();
+    up.link.expect();
+    up.pc.move('connected');
+    up.pc.move('failed');
+    await expect(lostDiagnostics(up.onLost)).resolves.toMatchObject({ everConnected: true });
+
+    const never = link();
+    never.link.expect();
+    never.pc.move('failed');
+    await expect(lostDiagnostics(never.onLost)).resolves.toMatchObject({ everConnected: false });
+
+    const early = link();
+    early.pc.move('failed');
+    await expect(lostDiagnostics(early.onLost)).resolves.toMatchObject({
+      everConnected: false,
+      negotiationAgeMs: null,
+    });
+  });
+
+  it('reports what it has when the browser has no statistics or the statistics fail', async () => {
+    const none = link();
+    none.link.expect();
+    none.pc.move('failed');
+    await expect(lostDiagnostics(none.onLost)).resolves.toEqual({
+      everConnected: false,
+      connectionState: 'failed',
+      iceConnectionState: 'new',
+      negotiationAgeMs: 0,
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    });
+
+    const rejected = link(withStats(new StatefulConnection(undefined), async () => {
+      throw new Error('getStats refused');
+    }));
+    rejected.link.expect();
+    rejected.pc.move('failed');
+    await expect(lostDiagnostics(rejected.onLost)).resolves.toMatchObject({
+      connectionState: 'failed',
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    });
+  });
+
+  it('does not wait forever for statistics that never arrive', async () => {
+    const h = link(withStats(new StatefulConnection(undefined), () => new Promise<RTCStatsReport>(() => undefined)));
+    h.link.expect();
+    h.pc.move('failed');
+    const pending = lostDiagnostics(h.onLost);
+    await vi.advanceTimersByTimeAsync(MEDIA_DIAGNOSTICS_TIMEOUT_MS - 1);
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toMatchObject({
+      connectionState: 'failed',
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    });
+  });
 });
 
 describe('a meeting whose media connection fails', () => {
@@ -145,10 +315,11 @@ describe('a meeting whose media connection fails', () => {
     sessions.push(session);
     const states: string[] = [];
     const errors: string[] = [];
+    const errorObjects: MeetingError[] = [];
     session.on('state', (state) => { states.push(state); });
-    session.on('error', (error) => { errors.push(error.message); });
+    session.on('error', (error) => { errors.push(error.message); errorObjects.push(error); });
     await until(() => server.requestsFor('publish').length === 1 && server.requestsFor('answer').length === 1);
-    return { server, session, states, errors, track, sockets };
+    return { server, session, states, errors, errorObjects, track, sockets };
   }
 
   function sides(): { publish: StatefulConnection; receive: StatefulConnection } {
@@ -235,5 +406,30 @@ describe('a meeting whose media connection fails', () => {
     expect(first).toBe(false);
     await until(() => h.server.requestsFor('session').length === 3);
     expect(errors).toEqual(['The meeting media connection was lost.']);
+  });
+
+  it('attaches media diagnostics only to media failures, not to a closed event socket', async () => {
+    const h = await open();
+    const { publish } = sides();
+    publish.move('connected');
+    publish.iceConnectionState = 'failed';
+    publish.move('failed');
+    await until(() => h.server.requestsFor('publish').length === 2);
+    expect(h.errorObjects[0]).toBeInstanceOf(MeetingError);
+    expect(h.errorObjects[0]?.media).toMatchObject({
+      side: 'publish',
+      everConnected: true,
+      connectionState: 'failed',
+      iceConnectionState: 'failed',
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    });
+    expect(h.errorObjects[0]?.media?.negotiationAgeMs).toEqual(expect.any(Number));
+
+    h.server.closeSockets(4000, 'network lost');
+    await until(() => h.errorObjects.some((error) => error.message === 'network lost'));
+    const socketError = h.errorObjects.find((error) => error.message === 'network lost');
+    expect(socketError?.media).toBeUndefined();
   });
 });

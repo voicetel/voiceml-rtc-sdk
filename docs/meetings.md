@@ -149,6 +149,18 @@ Between the attempts the session is `connected`, so chat and room events go on.
 An interruption that heals within 5 seconds changes nothing. A browser without
 `RTCPeerConnection.connectionState` is not watched.
 
+A media failure error carries `error.media` with the side (`publish` or
+`receive`), whether that connection had ever reached `connected`, its
+`connectionState` and `iceConnectionState`, `negotiationAgeMs` since its latest
+negotiation (or `null` when none was sent), the local and remote candidate
+counts grouped by `type`, `protocol` and `addressFamily` (`ipv4`, `ipv6` or
+`unknown`), and `pairTried`, whether any candidate pair was tried. It never
+contains addresses, SDP or ICE credentials. A browser without `getStats()`, or
+whose statistics fail or take longer than a second, reports the states and
+negotiation age it has with empty candidate lists and `pairTried: false`. Only
+media failures carry `media`; a closed event socket emits an error without it,
+so an application can tell them apart without comparing message text.
+
 Leaving the page ends the session when the browser raises `pagehide`, like
 `destroy()`. A lone `beforeunload` does not, since the person may choose to
 stay after the browser asks; reconnect attempts are then held back for one
@@ -589,6 +601,8 @@ optional `fetch`/`webSocket` overrides for tests or non-browser hosts.
 | `MeetingRemoteTrack` | `trackId`, `participantId`, `source`, `kind: 'audio' \| 'video'`, `track`, `stream`, optional `layer` |
 | `MeetingLobbyEntry` | `id`, `displayName`, `kind: 'guest' \| 'phone'` |
 | `MeetingNotice` | `code`, `message` |
+| `MeetingMediaFailure` | `side: 'publish' \| 'receive'`, `everConnected`, `connectionState`, `iceConnectionState`, `negotiationAgeMs`, `localCandidates`, `remoteCandidates`, `pairTried` |
+| `MeetingCandidateCount` | `type`, `protocol`, `addressFamily: 'ipv4' \| 'ipv6' \| 'unknown'`, `count` |
 
 ### `MeetingRecorder`
 
@@ -605,7 +619,9 @@ optional `fetch`/`webSocket` overrides for tests or non-browser hosts.
 
 `MeetingError` extends `Error` with `name === 'MeetingError'`, a stable
 `code` (`MeetingErrorCode`), an optional HTTP `status`, and the standard
-`cause` when wrapping a transport/setup error. HTTP statuses map to stable
+`cause` when wrapping a transport/setup error. A failed meeting media
+connection adds `media` (`MeetingMediaFailure`, described above); every other
+error, including a closed event socket, leaves it `undefined`. HTTP statuses map to stable
 codes when the response has no machine-readable code: `401` → `unauthorized`,
 `403` → `not_allowed`, `404` → `ended`, `409` → `conflict`, `423` →
 `locked`, `429` → `rate_limited`, `503` → `unavailable`; other statuses fall

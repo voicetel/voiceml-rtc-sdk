@@ -16,6 +16,7 @@ import {
   type MeetingLayer,
   type MeetingLayersRequest,
   type MeetingLocalSnapshot,
+  type MeetingMediaDiagnostics,
   type MeetingParticipantsView,
   type MeetingPolicy,
   type MeetingSource,
@@ -74,7 +75,7 @@ export interface MeetingSubscribeContext {
   /** The receive connection is up. */
   onMediaConnected?(): void;
   /** The receive connection failed or did not come up, and has to be replaced. */
-  onMediaLost?(): void;
+  onMediaLost?(diagnostics: Promise<MeetingMediaDiagnostics>): void;
 }
 
 /** One remote media track received and mapped to its participant and source. */
@@ -567,7 +568,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.pc.addEventListener('track', (event) => this.handleRemoteTrack(event as RTCTrackEvent));
     this.link = new MediaLink(this.pc, {
       onConnected: () => this.context.onMediaConnected?.(),
-      onLost: () => this.context.onMediaLost?.(),
+      onLost: (diagnostics) => this.context.onMediaLost?.(diagnostics),
     });
     if (typeof this.pc.getStats === 'function') {
       const signal = this.abortController.signal;
