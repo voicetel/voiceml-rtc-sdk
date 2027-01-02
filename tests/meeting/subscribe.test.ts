@@ -7,6 +7,7 @@ import {
   SPEAKER_LAYER_DELAY_MS,
   SUBSCRIBE_RETRY_BASE_DELAY_MS,
   SUBSCRIBE_RETRY_MAX_DELAY_MS,
+  VIDEO_REFUSAL_LIMIT,
 } from '../../src/meeting/subscribe.js';
 import type { MeetingSubscriber, MeetingSubscribeContext, ReceivedMeetingTrack } from '../../src/meeting/subscribe.js';
 import { MeetingError } from '../../src/meeting/types.js';
@@ -1213,6 +1214,143 @@ describe('local speaking, usage, output devices and cleanup', () => {
     h.subscriber.onSnapshot(view([camera]));
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(h.subscribeRequests).toHaveLength(1);
+    h.subscriber.destroy();
+  });
+
+  /** Refuses every answer to an offer that carries one of the given tracks. */
+  function refuseAnswersWith(h: Harness, trackIds: string[], refusal: () => MeetingError): void {
+    h.signaling.answer.mockImplementation(async (request: MeetingAnswerRequest) => {
+      h.answerRequests.push(request);
+      const asked = h.subscribeRequests.at(-1)!.tracks.map((item) => item.trackId);
+      if (asked.some((id) => trackIds.includes(id))) throw refusal();
+    });
+  }
+  const asked = (h: Harness): string[][] => h.subscribeRequests.map((request) => request.tracks.map((item) => item.trackId));
+
+  it.each([400, 406])('keeps audio when a refusal with HTTP %i does not mention the codec', async (status) => {
+    const h = makeSubscriber();
+    refuseAnswersWith(h, ['c1'], () => new MeetingError('unavailable', 'The request was refused.', status));
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await waitFor(() => h.answerRequests.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(asked(h)).toEqual([['c1', 'm1'], ['m1']]);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]!.message).toMatch(/camera.*codec/i);
+    FakeReceivePeerConnection.instances[0]!.emitTrack('rmid-3', new FakeMediaTrack('audio', 'remote-mic'));
+    expect(h.subscriber.getReceivedTrack('m1')).toMatchObject({ mid: 'rmid-3' });
+    h.subscriber.destroy();
+  });
+
+  it('gives up only the refused video when several were answered together', async () => {
+    const h = makeSubscriber();
+    refuseAnswersWith(h, ['c1'], () => new MeetingError('unavailable', 'The request was refused.', 400));
+    h.subscriber.onSnapshot(view([
+      track('c1', 'p2', 'camera'), track('c2', 'p3', 'camera'), track('m1', 'p2', 'mic'),
+    ]));
+    await waitFor(() => h.answerRequests.length === 4);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(asked(h)).toEqual([['c1', 'c2', 'm1'], ['m1'], ['c1'], ['c2']]);
+    expect(h.errors).toHaveLength(1);
+    FakeReceivePeerConnection.instances[0]!.emitTrack('rmid-6', new FakeMediaTrack('video', 'remote-camera'));
+    expect(h.subscriber.getReceivedTrack('c2')).toMatchObject({ mid: 'rmid-6' });
+    h.subscriber.destroy();
+  });
+
+  it('keeps audio and gives up video after repeated refusals when the service hides the reason', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    refuseAnswersWith(h, ['c1'], () => new MeetingError('unavailable', 'the answer was not accepted', 503));
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h)).toEqual([['c1', 'm1'], ['m1'], ['c1']]);
+    FakeReceivePeerConnection.instances[0]!.emitTrack('rmid-3', new FakeMediaTrack('audio', 'remote-mic'));
+    expect(h.subscriber.getReceivedTrack('m1')).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_MAX_DELAY_MS * 10);
+    expect(asked(h).slice(2)).toEqual(Array.from({ length: VIDEO_REFUSAL_LIMIT }, () => ['c1']));
+    expect(h.errors.at(-1)).toMatchObject({ code: 'unavailable', status: 503 });
+    expect(h.errors.filter((error) => /camera.*codec/i.test(error.message))).toHaveLength(1);
+    expect(h.subscriber.getReceivedTrack('m1')).toBeDefined();
+
+    // Published again, it is asked for again together with everything else.
+    h.signaling.answer.mockImplementation(async () => undefined);
+    h.subscriber.onTrackPublished(track('c1', 'p2', 'camera'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h)).toHaveLength(3 + VIDEO_REFUSAL_LIMIT);
+    h.subscriber.destroy();
+  });
+
+  it('receives the video again when a refusal without a reason was temporary', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    let refusals = 0;
+    h.signaling.answer.mockImplementation(async () => {
+      const ids = h.subscribeRequests.at(-1)!.tracks.map((item) => item.trackId);
+      if (ids.includes('c1') && refusals++ < 2) throw new MeetingError('unavailable', 'try later', 503);
+    });
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(asked(h)).toEqual([['c1', 'm1'], ['m1'], ['c1'], ['c1']]);
+    expect(h.errors).toEqual([]);
+    FakeReceivePeerConnection.instances[0]!.emitTrack('rmid-5', new FakeMediaTrack('video', 'remote-camera'));
+    expect(h.subscriber.getReceivedTrack('c1')).toMatchObject({ mid: 'rmid-5' });
+    h.subscriber.destroy();
+  });
+
+  it.each([
+    ['a contract code', new MeetingError('conflict', 'the codec session changed', 400)],
+    ['a rate limit', new MeetingError('rate_limited', 'slow down', 429)],
+    ['a lost connection', new MeetingError('unavailable', 'codec')],
+  ])('retries audio and video together after %s', async (_name, error) => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    h.signaling.answer.mockImplementationOnce(() => Promise.reject(error));
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(asked(h)).toEqual([['c1', 'm1'], ['c1', 'm1']]);
+    expect(h.errors).toEqual([]);
+    h.subscriber.destroy();
+  });
+
+  it('stops trying refused videos when a release, a subscribe or the session fails', async () => {
+    vi.useFakeTimers();
+    let releases = 0;
+    const h = makeSubscriber({
+      unsubscribe: () => {
+        releases += 1;
+        if (releases === 1) return Promise.reject(new MeetingError('unavailable', 'unsubscribe failed'));
+        return Promise.resolve({});
+      },
+    });
+    const videos = [track('c1', 'p2', 'camera'), track('c2', 'p3', 'camera')];
+    h.signaling.answer.mockImplementationOnce(() => Promise.reject(new MeetingError('unavailable', 'no', 503)));
+    h.subscriber.onSnapshot(view(videos));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h)).toEqual([['c1', 'c2']]);
+
+    // A subscribe that fails without an answer ends the pass.
+    h.signaling.subscribe.mockImplementationOnce(() => Promise.reject(new MeetingError('unavailable', 'offline')));
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS);
+    expect(asked(h)).toEqual([['c1', 'c2']]);
+
+    // A video that was unpublished during the pass is not asked for.
+    h.signaling.answer.mockImplementationOnce(async () => { h.subscriber.onTrackUnpublished(videos[1]!); });
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_BASE_DELAY_MS * 2);
+    expect(asked(h)).toEqual([['c1', 'c2'], ['c1']]);
+    h.subscriber.destroy();
+  });
+
+  it('leaves a pass when the session is reset while refused media is released', async () => {
+    const h = makeSubscriber({
+      unsubscribe: async () => { h.subscriber.reset(); return {}; },
+    });
+    refuseAnswersWith(h, ['c1'], () => new MeetingError('unavailable', 'refused', 400));
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p2', 'mic')]));
+    await waitFor(() => h.unsubscribeRequests.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked(h)).toEqual([['c1', 'm1']]);
     h.subscriber.destroy();
   });
 

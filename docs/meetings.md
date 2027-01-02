@@ -392,13 +392,15 @@ sends `/meet/v1/unsubscribe` for them before subscribing again; a failed
 unsubscribe keeps its media identifiers and sends them again on the next
 reconcile. A track whose subscribe response omits its media identifier is
 retried alone without rolling back the other tracks. When the service refuses
-an answer because the browser lacks the published video track's codec, the
-refused video subscriptions are dropped and each is reported once through the
-session's `error` event, and the batch's audio tracks are subscribed again on
-their own so the participant still receives sound; the refused video track is
-tried again only when it is published again, on reset, or after a new
-connection. `reset()`, terminal states and `destroy()` clear the retry timer
-and pending unsubscribes.
+an answer that carries video, usually because the browser lacks a published
+track's codec, the audio is subscribed again on its own so the participant
+still receives sound, and each of the videos is then tried alone. What counts
+is the HTTP status, not the message: a video track refused with 400 or 406 is
+given up at once, and one refused with 503, where the reason is not known, after
+five attempts. Each given-up track is reported once through the session's
+`error` event and is tried again only when it is published again, on reset, or
+after a new connection. `reset()`, terminal states and `destroy()` clear the
+retry timer and pending unsubscribes.
 
 `session.remoteTracks` is the frozen list of received
 `MeetingRemoteTrack` objects: `trackId`, `participantId`, `source`, `kind`
