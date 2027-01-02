@@ -39,6 +39,7 @@ import {
   type MeetingLocalPatch,
   type MeetingLocalSnapshot,
   type MeetingLocalTrack,
+  type MeetingMediaDiagnostics,
   type MeetingMutedEvent,
   type MeetingNotice,
   type MeetingParticipantsView,
@@ -225,7 +226,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
   private lastSeq = -1;
   private closing = false;
   /** The side whose media connection was lost before the session was open. */
-  private lostEarly: MeetingMediaSide | undefined;
+  private lostEarly: { side: MeetingMediaSide; diagnostics: Promise<MeetingMediaDiagnostics> | undefined } | undefined;
   private pageHold: ReturnType<typeof setTimeout> | undefined;
   private readonly onPageLeave = (): void => {
     this.destroy();
@@ -524,7 +525,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onLocalAudioTrack: (track) => this.subscriber?.onLocalAudioTrack(track),
         onLocalTracks: (tracks) => this.emitSafe('localTracks', tracks),
         onMediaConnected: () => this.recovery?.onMediaConnected('publish'),
-        onMediaLost: () => this.mediaLost('publish'),
+        onMediaLost: (diagnostics) => this.mediaLost('publish', diagnostics),
       });
       if (this.options.preview !== undefined) {
         this.adoption = this.publisher.adopt(this.options.preview);
@@ -550,7 +551,7 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
         onTrackRemoved: (received) => this.trackRemoved(received),
         onError: (error) => this.emitError(error),
         onMediaConnected: () => this.recovery?.onMediaConnected('receive'),
-        onMediaLost: () => this.mediaLost('receive'),
+        onMediaLost: (diagnostics) => this.mediaLost('receive', diagnostics),
       });
       this.subscriber.onSnapshot(this.model.view());
       this.recovery = createRecovery({
@@ -629,17 +630,17 @@ export class MeetingSession extends PublicEmitter<MeetingSessionEvents> {
     this.finish('ended');
   }
 
-  private mediaLost(side: MeetingMediaSide): void {
-    if (this.stateValue === MeetingState.Connecting) this.lostEarly = side;
-    else this.recovery?.onMediaLost(side);
+  private mediaLost(side: MeetingMediaSide, diagnostics?: Promise<MeetingMediaDiagnostics>): void {
+    if (this.stateValue === MeetingState.Connecting) this.lostEarly = { side, diagnostics };
+    else this.recovery?.onMediaLost(side, diagnostics);
   }
 
   /** In a task of its own, as in reportAdoption(). */
   private reportEarlyLoss(): void {
-    const side = this.lostEarly;
-    if (side === undefined) return;
+    const early = this.lostEarly;
+    if (early === undefined) return;
     setTimeout(() => {
-      if (!this.isEnding()) this.recovery?.onMediaLost(side);
+      if (!this.isEnding()) this.recovery?.onMediaLost(early.side, early.diagnostics);
     }, 0);
   }
 

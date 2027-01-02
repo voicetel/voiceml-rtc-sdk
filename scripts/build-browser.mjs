@@ -147,8 +147,12 @@ export const BUNDLES = Object.freeze({
  * Preferring VP8 for published meeting video and keeping audio when the
  * service refuses an undecodable video codec bring it to about 684,200 bytes
  * minified and 173,600 gzipped; both limits rise for it.
+ *
+ * Reporting meeting media failure diagnostics (states, negotiation age,
+ * candidate counts and pair status) without addresses brings it to about
+ * 687,100 bytes minified and 174,500 gzipped; both limits rise for it.
  */
-export const SIZE_BUDGET = Object.freeze({ minified: 685_000, gzipped: 174_000 });
+export const SIZE_BUDGET = Object.freeze({ minified: 688_000, gzipped: 175_000 });
 
 // A licence text as lines of a block comment. A comment terminator inside
 // the text is broken up, so that it cannot end the banner early.

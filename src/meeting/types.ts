@@ -60,16 +60,58 @@ export function isMeetingErrorCode(value: unknown): value is MeetingErrorCode {
   return typeof value === 'string' && (ERROR_CODES as readonly string[]).includes(value);
 }
 
+/** Which of the session's two media connections is meant. */
+export type MeetingMediaSide = 'publish' | 'receive';
+
+/** The address family of an ICE candidate, without exposing the address itself. */
+export type MeetingAddressFamily = 'ipv4' | 'ipv6' | 'unknown';
+
+/** The number of ICE candidates sharing a type, protocol and address family. */
+export interface MeetingCandidateCount {
+  type: string;
+  protocol: string;
+  addressFamily: MeetingAddressFamily;
+  count: number;
+}
+
+/** What was observed about a failed meeting media connection, without addresses or credentials. */
+export interface MeetingMediaDiagnostics {
+  everConnected: boolean;
+  connectionState: string;
+  iceConnectionState: string;
+  /** Milliseconds since the connection's latest negotiation, or null when none was sent. */
+  negotiationAgeMs: number | null;
+  localCandidates: MeetingCandidateCount[];
+  remoteCandidates: MeetingCandidateCount[];
+  /** Whether any candidate pair was tried. */
+  pairTried: boolean;
+}
+
+/** Diagnostics carried by the error of a failed meeting media connection. */
+export interface MeetingMediaFailure extends MeetingMediaDiagnostics {
+  side: MeetingMediaSide;
+}
+
+/** Options for constructing a MeetingError. */
+export interface MeetingErrorOptions {
+  cause?: unknown;
+  /** Present only when a meeting media connection failed. */
+  media?: MeetingMediaFailure;
+}
+
 /** An error from the meeting service or its signaling client. */
 export class MeetingError extends Error {
   readonly code: MeetingErrorCode;
   readonly status: number | undefined;
+  /** Details of a meeting media failure; undefined for every other error, including a closed event socket. */
+  readonly media: MeetingMediaFailure | undefined;
 
-  constructor(code: MeetingErrorCode, message: string, status?: number, options?: { cause?: unknown }) {
+  constructor(code: MeetingErrorCode, message: string, status?: number, options?: MeetingErrorOptions) {
     super(message, options);
     this.name = 'MeetingError';
     this.code = code;
     this.status = status;
+    this.media = options?.media;
   }
 }
 
