@@ -11,7 +11,7 @@
     "sync": "vite build && cap sync"
   },
   "dependencies": {
-    "@capacitor/core": "9.2.0",
+    "@capacitor/core": "9.2.1",
     "@voicetel.com/voiceml-rtc": "file:../..",
     "sip.js": "0.21.2"
   },
