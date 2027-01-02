@@ -1299,6 +1299,75 @@ describe('local speaking, usage, output devices and cleanup', () => {
     h.subscriber.destroy();
   });
 
+  it('batches a recovered video with other wanted tracks after a mode toggle', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    let refused = false;
+    h.signaling.answer.mockImplementation(async (request: MeetingAnswerRequest) => {
+      h.answerRequests.push(request);
+      const ids = h.subscribeRequests.at(-1)!.tracks.map((item) => item.trackId);
+      if (!refused && ids.includes('c1')) {
+        refused = true;
+        throw new MeetingError('unavailable', 'try later', 503);
+      }
+    });
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h)).toEqual([['c1', 'm1'], ['m1'], ['c1']]);
+
+    h.subscriber.onTrackPublished(track('c2', 'p4', 'camera'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h).at(-1)).toEqual(['c2']);
+
+    h.subscriber.onMode('audio_only');
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeNormal = h.subscribeRequests.length;
+    h.subscriber.onMode('normal');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h).slice(beforeNormal)).toEqual([['c1', 'c2']]);
+    h.subscriber.destroy();
+  });
+
+  it('starts a fresh refusal budget after a recovered subscription', async () => {
+    vi.useFakeTimers();
+    const h = makeSubscriber();
+    let initialAloneRefusals = 0;
+    let fresh = false;
+    h.signaling.answer.mockImplementation(async (request: MeetingAnswerRequest) => {
+      h.answerRequests.push(request);
+      const ids = h.subscribeRequests.at(-1)!.tracks.map((item) => item.trackId);
+      if (!ids.includes('c1')) return;
+      if (fresh || ids.length > 1 || initialAloneRefusals < 2) {
+        if (ids.length === 1 && !fresh) initialAloneRefusals += 1;
+        throw new MeetingError('unavailable', 'try later', 503);
+      }
+    });
+    h.subscriber.onSnapshot(view([track('c1', 'p2', 'camera'), track('m1', 'p3', 'mic')]));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_MAX_DELAY_MS * 3);
+    expect(asked(h)).toEqual([
+      ['c1', 'm1'], ['m1'], ['c1'], ['c1'], ['c1'],
+    ]);
+
+    // Recover the camera once more, then make every later camera answer fail.
+    h.subscriber.onMode('audio_only');
+    await vi.advanceTimersByTimeAsync(0);
+    h.subscriber.onMode('normal');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked(h).at(-1)).toEqual(['c1']);
+    h.subscriber.onMode('audio_only');
+    await vi.advanceTimersByTimeAsync(0);
+    fresh = true;
+    const freshStart = h.subscribeRequests.length;
+    h.subscriber.onMode('normal');
+    await vi.advanceTimersByTimeAsync(SUBSCRIBE_RETRY_MAX_DELAY_MS * 10);
+    expect(asked(h).slice(freshStart)).toEqual(
+      Array.from({ length: VIDEO_REFUSAL_LIMIT }, () => ['c1']),
+    );
+    expect(h.errors.at(-1)).toMatchObject({ code: 'unavailable', status: 503 });
+    h.subscriber.destroy();
+  });
+
   it.each([
     ['a contract code', new MeetingError('conflict', 'the codec session changed', 400)],
     ['a rate limit', new MeetingError('rate_limited', 'slow down', 429)],
