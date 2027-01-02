@@ -279,11 +279,12 @@ export class FakeRTCPeerConnection {
 
 /**
  * A connection whose ICE gathering waits for the test after every local
- * description, as it does behind a slow relay: the gathering event or the
- * negotiation's five-second limit ends the wait.
+ * description, as it does behind a slow relay: a reachable candidate, the
+ * gathering event or the negotiation's five-second limit ends the wait.
  */
 export class SlowGatheringConnection extends FakeRTCPeerConnection {
   private readonly gatheringListeners = new Set<() => void>();
+  private readonly candidateListeners = new Set<(event: { candidate: { candidate: string } }) => void>();
 
   override async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
     await super.setLocalDescription(description);
@@ -292,14 +293,22 @@ export class SlowGatheringConnection extends FakeRTCPeerConnection {
 
   override addEventListener(type?: string, listener?: () => void): void {
     if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.add(listener);
+    if (type === 'icecandidate' && listener !== undefined) this.candidateListeners.add(listener);
   }
 
   override removeEventListener(type?: string, listener?: () => void): void {
     if (type === 'icegatheringstatechange' && listener !== undefined) this.gatheringListeners.delete(listener);
+    if (type === 'icecandidate' && listener !== undefined) this.candidateListeners.delete(listener);
   }
 
   get gatheringListenerCount(): number {
-    return this.gatheringListeners.size;
+    return this.gatheringListeners.size + this.candidateListeners.size;
+  }
+
+  /** The browser's event for one candidate, while gathering goes on. */
+  findCandidate(type: 'host' | 'srflx' | 'relay'): void {
+    const candidate = `candidate:1 1 udp 1 192.0.2.1 50000 typ ${type} generation 0`;
+    for (const listener of [...this.candidateListeners]) listener({ candidate: { candidate } });
   }
 
   /** The browser's event once every candidate is in. */

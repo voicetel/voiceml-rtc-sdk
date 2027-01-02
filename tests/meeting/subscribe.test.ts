@@ -1026,6 +1026,22 @@ describe('local speaking, usage, output devices and cleanup', () => {
       h.subscriber.destroy();
     });
 
+    it('answers at the first candidate reachable from outside, while gathering goes on', async () => {
+      vi.useFakeTimers();
+      const h = makeSubscriber({ connection: SlowGatheringConnection });
+      const pc = await parkAnswer(h);
+
+      pc.findCandidate('host');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.answerRequests).toEqual([]);
+      pc.findCandidate('srflx');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pc.iceGatheringState).toBe('gathering');
+      expect(h.answerRequests).toEqual([{ sdp: 'answer:server-offer:m1' }]);
+      expect(pc.gatheringListenerCount).toBe(0);
+      h.subscriber.destroy();
+    });
+
     it('answers once the gathering event reports completion, and keeps no timer or listener', async () => {
       vi.useFakeTimers();
       const h = makeSubscriber({ connection: SlowGatheringConnection });

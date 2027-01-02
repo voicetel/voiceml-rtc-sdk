@@ -1930,6 +1930,23 @@ describe('ICE gathering before a publish', () => {
     expect(h.patches).toEqual([{ cameraOff: false }]);
   });
 
+  it('publishes at the first candidate reachable from outside, while gathering goes on', async () => {
+    vi.useFakeTimers();
+    const h = harness({ connection: SlowGatheringConnection });
+    h.media.queueVideo(videoStream('quick-camera').stream);
+    const { pc, result } = await parkInGathering(() => h.publisher.startVideo());
+
+    pc.findCandidate('host');
+    await drain();
+    expect(h.publishRequests).toEqual([]);
+    pc.findCandidate('relay');
+    expect(await result).toEqual({ status: 'ok' });
+    expect(pc.iceGatheringState).toBe('gathering');
+    expect(h.publishRequests).toEqual([{ sdp: 'offer:mid-1', tracks: [{ mid: 'mid-1', source: 'camera' }] }]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pc.gatheringListenerCount).toBe(0);
+  });
+
   it('publishes at the five-second limit when gathering never reports completion', async () => {
     vi.useFakeTimers();
     const h = harness({ connection: SlowGatheringConnection });

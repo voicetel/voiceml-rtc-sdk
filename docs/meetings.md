@@ -149,6 +149,10 @@ Between the attempts the session is `connected`, so chat and room events go on.
 An interruption that heals within 5 seconds changes nothing. A browser without
 `RTCPeerConnection.connectionState` is not watched.
 
+A description is sent to the service at the first network candidate reachable
+from outside (server-reflexive or relayed), at the end of gathering, or after 5
+seconds without one.
+
 A media failure error carries `error.media` with the side (`publish` or
 `receive`), whether that connection had ever reached `connected`, its
 `connectionState` and `iceConnectionState`, `negotiationAgeMs` since its latest

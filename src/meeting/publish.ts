@@ -34,6 +34,7 @@ import {
   screenConstraints,
   unsupportedCaptureResult,
 } from './devices.js';
+import { waitForIceGathering } from './gathering.js';
 import { MediaLink } from './media-link.js';
 import { adoptPreviewTrack } from './preview.js';
 import {
@@ -155,12 +156,6 @@ interface StartFlight {
 /** What applying a start settles with: a result, or the start that replaced it. */
 interface AppliedStart {
   result: MeetingActionResult | Promise<MeetingActionResult>;
-}
-
-/** A wait for ICE gathering; `cancel` ends it before the event or the limit does. */
-interface GatheringWait {
-  promise: Promise<void>;
-  cancel(): void;
 }
 
 function ok(): MeetingActionResult {
@@ -318,35 +313,6 @@ function preferVp8(transceiver: RTCRtpTransceiver): void {
   } catch {
     // Keep the browser's default order where the preference is unavailable or refused.
   }
-}
-
-function waitForIceGathering(pc: RTCPeerConnection): GatheringWait {
-  const wait: GatheringWait = { promise: Promise.resolve(), cancel: () => undefined };
-  if (pc.iceGatheringState === 'complete' || typeof pc.addEventListener !== 'function') {
-    return wait;
-  }
-  wait.promise = new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      pc.removeEventListener?.('icegatheringstatechange', check);
-      clearTimeout(timer);
-      resolve();
-    };
-    const check = (): void => {
-      if (pc.iceGatheringState === 'complete') {
-        finish();
-      }
-    };
-    pc.addEventListener('icegatheringstatechange', check);
-    const timer = setTimeout(finish, 5000);
-    wait.cancel = finish;
-    check();
-  });
-  return wait;
 }
 
 /** The description a negotiation sends: the one gathering completed, else the offer as it was created. */
