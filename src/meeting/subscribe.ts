@@ -4,6 +4,7 @@
 // and drops video subscriptions cleanly when the room becomes audio-only.
 
 import { reportUncaught } from '../emitter.js';
+import { waitForIceGathering } from './gathering.js';
 import { MediaLink } from './media-link.js';
 import { SpeakingDetector } from './speaking.js';
 import {
@@ -160,37 +161,6 @@ function copyIceServers(servers: readonly MeetingIceServer[]): RTCIceServer[] {
     if (server.credential !== undefined) copy.credential = server.credential;
     return copy;
   });
-}
-
-/** A wait for ICE gathering; `cancel` ends it before the event or the limit does. */
-interface GatheringWait {
-  promise: Promise<void>;
-  cancel(): void;
-}
-
-function waitForIceGathering(pc: RTCPeerConnection): GatheringWait {
-  const wait: GatheringWait = { promise: Promise.resolve(), cancel: () => undefined };
-  if (pc.iceGatheringState === 'complete' || typeof pc.addEventListener !== 'function') {
-    return wait;
-  }
-  wait.promise = new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      pc.removeEventListener?.('icegatheringstatechange', check);
-      clearTimeout(timer);
-      resolve();
-    };
-    const check = (): void => {
-      if (pc.iceGatheringState === 'complete') finish();
-    };
-    pc.addEventListener('icegatheringstatechange', check);
-    const timer = setTimeout(finish, 5000);
-    wait.cancel = finish;
-    check();
-  });
-  return wait;
 }
 
 function isVideoSource(source: MeetingSource): boolean {

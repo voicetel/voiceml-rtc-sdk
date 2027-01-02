@@ -10,6 +10,20 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
   wants a user gesture to play or to choose a speaker, a key press it does not
   count as one left the call silent or on the default speaker. The SDK now waits
   for the next gesture.
+- **Joining a meeting no longer waits for every network candidate.** Where the
+  browser did not finish looking for them, publishing and receiving each
+  started up to 5 seconds late. The first candidate reachable from outside is
+  now enough.
+- **A video format the browser cannot decode no longer costs the sound.** The
+  media service refused audio and video together. The audio is now received on
+  its own and the missing video is reported. Cameras and shared screens prefer
+  VP8, which every supported browser decodes.
+
+### Added
+
+- **A failed meeting media connection says what the browser saw.** Its `error`
+  has `media`: the side, the states, and the candidate counts, without
+  addresses. A closed event socket has none.
 
 ## [0.10.8] - 2027-01-01
 
