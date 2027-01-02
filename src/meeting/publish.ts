@@ -45,6 +45,7 @@ import {
   type MeetingLocalPatch,
   type MeetingLocalSnapshot,
   type MeetingLocalTrack,
+  type MeetingMediaDiagnostics,
   type MeetingMutedEvent,
   type MeetingParticipantsView,
   type MeetingPolicy,
@@ -84,7 +85,7 @@ export interface MeetingPublishContext {
   /** The publish connection is up. */
   onMediaConnected?(): void;
   /** The publish connection failed or did not come up, and has to be replaced. */
-  onMediaLost?(): void;
+  onMediaLost?(diagnostics: Promise<MeetingMediaDiagnostics>): void;
 }
 
 export interface MeetingPublisher {
@@ -532,7 +533,9 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       this.link = new MediaLink(this.pc, {
         onConnected: () => this.context.onMediaConnected?.(),
         // A reconnect under way replaces the connection in restore().
-        onLost: () => { if (!this.reopened && !this.isReconnecting()) this.context.onMediaLost?.(); },
+        onLost: (diagnostics) => {
+          if (!this.reopened && !this.isReconnecting()) this.context.onMediaLost?.(diagnostics);
+        },
       });
       return this.pc;
     } catch {

@@ -15,6 +15,9 @@ import type { MeetingSubscriber } from './subscribe.js';
 import { MeetingError, MeetingState } from './types.js';
 import type {
   MeetingErrorCode,
+  MeetingMediaDiagnostics,
+  MeetingMediaFailure,
+  MeetingMediaSide,
   MeetingParticipantsView,
   MeetingPolicy,
 } from './types.js';
@@ -30,8 +33,7 @@ export const MEDIA_RETRY_BASE_DELAY_MS = 2_500;
 /** The longest delay between attempts to bring the media up. */
 export const MEDIA_RETRY_MAX_DELAY_MS = 30_000;
 
-/** Which of the session's two media connections is meant. */
-export type MeetingMediaSide = 'publish' | 'receive';
+export type { MeetingMediaSide } from './types.js';
 
 const TERMINAL_CODES: ReadonlySet<MeetingErrorCode> = new Set([
   'removed',
@@ -65,7 +67,7 @@ export interface MeetingRecovery {
   onConnected(): void;
   onMediaConnected(side: MeetingMediaSide): void;
   /** A media connection failed or did not come up: the session is opened again to replace it. */
-  onMediaLost(side: MeetingMediaSide): void;
+  onMediaLost(side: MeetingMediaSide, diagnostics?: Promise<MeetingMediaDiagnostics>): void;
   /** Holds back reconnect attempts while it is not yet certain that the page is going. */
   suspend(): void;
   /** Lets held-back attempts continue when the page turns out to stay. */
@@ -77,6 +79,22 @@ function asMeetingError(error: unknown): MeetingError {
   if (error instanceof MeetingError) return error;
   const message = error instanceof Error && error.message !== '' ? error.message : 'The meeting could not be reconnected.';
   return new MeetingError('unavailable', message, undefined, { cause: error });
+}
+
+function mediaFailure(side: MeetingMediaSide, details?: MeetingMediaDiagnostics): MeetingMediaFailure {
+  if (details === undefined) {
+    return {
+      side,
+      everConnected: false,
+      connectionState: 'unknown',
+      iceConnectionState: 'unknown',
+      negotiationAgeMs: null,
+      localCandidates: [],
+      remoteCandidates: [],
+      pairTried: false,
+    };
+  }
+  return { side, ...details };
 }
 
 class RecoveryController implements MeetingRecovery {
@@ -116,11 +134,11 @@ class RecoveryController implements MeetingRecovery {
     this.mediaLosses.delete(side);
   }
 
-  onMediaLost(side: MeetingMediaSide): void {
+  onMediaLost(side: MeetingMediaSide, diagnostics?: Promise<MeetingMediaDiagnostics>): void {
     if (this.inactive()) return;
     const before = this.lossesInARow();
     this.mediaLosses.set(side, (this.mediaLosses.get(side) ?? 0) + 1);
-    if (this.lossesInARow() > before) this.reportMedia(before + 1);
+    if (this.lossesInARow() > before) this.reportMedia(side, before + 1, diagnostics);
     if (this.attempting) {
       this.mediaPending = true;
     } else {
@@ -134,11 +152,22 @@ class RecoveryController implements MeetingRecovery {
   }
 
   /** Once for a loss and once for media that does not come back; further attempts are silent. */
-  private reportMedia(losses: number): void {
+  private reportMedia(side: MeetingMediaSide, losses: number, diagnostics?: Promise<MeetingMediaDiagnostics>): void {
     if (losses > 2) return;
-    this.context.report(new MeetingError('unavailable', losses === 1
+    const message = losses === 1
       ? 'The meeting media connection was lost.'
-      : 'The meeting media connection could not be established. The network may block it.'));
+      : 'The meeting media connection could not be established. The network may block it.';
+    const report = (details?: MeetingMediaDiagnostics): void => {
+      if (this.inactive()) return;
+      this.context.report(new MeetingError('unavailable', message, undefined, {
+        media: mediaFailure(side, details),
+      }));
+    };
+    if (diagnostics === undefined) {
+      report();
+      return;
+    }
+    void Promise.resolve(diagnostics).then(report, () => report());
   }
 
   /**

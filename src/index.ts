@@ -152,7 +152,9 @@ export { Meeting, MeetingSession } from './meeting/session.js';
 export { MeetingError, MeetingState } from './meeting/types.js';
 export type {
   MeetingActionResult,
+  MeetingAddressFamily,
   MeetingBudgetMode,
+  MeetingCandidateCount,
   MeetingChatMessage,
   MeetingChatRequest,
   MeetingClientCapabilities,
@@ -167,6 +169,9 @@ export type {
   MeetingLocalPatch,
   MeetingLocalSnapshot,
   MeetingLocalTrack,
+  MeetingMediaDiagnostics,
+  MeetingMediaFailure,
+  MeetingMediaSide,
   MeetingMutedEvent,
   MeetingNotice,
   MeetingParticipantsView,
