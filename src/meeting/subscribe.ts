@@ -699,6 +699,9 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     if (answered.status !== 'ok') {
       return this.answerFailed(tracks, pending, answered, signal, generation);
     }
+    // Staging an offer is not proof that a refused track is receivable again;
+    // reset its budget only after the answer succeeds.
+    for (const subscribed of pending) this.refusedVideo.delete(subscribed.track.id);
     if (missing.length > 0) {
       return failed('The meeting service did not return a media identifier for a subscribed track.');
     }
