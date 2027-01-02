@@ -17,7 +17,9 @@ Notable changes to this package. The format follows [Keep a Changelog](https://k
 - **A video format the browser cannot decode no longer costs the sound.** The
   media service refused audio and video together. The audio is now received on
   its own and the missing video is reported. Cameras and shared screens prefer
-  VP8, which every supported browser decodes.
+  VP8, which every supported browser decodes. The refusal is recognized by
+  its HTTP status, also when the service hides the reason behind 503, and only
+  the video it is about is given up.
 
 ### Added
 
