@@ -296,6 +296,12 @@ Use `Meeting.listDevices('videoinput')` (or listen to `MeetingPreview`'s
 `devices` event) to list video inputs; applications do not call
 `navigator.mediaDevices` for a meeting.
 
+Camera and screen publications prefer VP8 where the browser supports
+`RTCRtpTransceiver.setCodecPreferences()` and `RTCRtpSender.getCapabilities()`,
+so a published video track uses a codec the supported browsers can decode. A
+browser without that API, or without VP8 among its video codecs, keeps its
+default codec order.
+
 ### Screen share
 
 `startScreenShare()` calls `getDisplayMedia()` with the policy's screen
@@ -369,8 +375,14 @@ reconcile succeeds. A failed answer records the staged media identifiers and
 sends `/meet/v1/unsubscribe` for them before subscribing again; a failed
 unsubscribe keeps its media identifiers and sends them again on the next
 reconcile. A track whose subscribe response omits its media identifier is
-retried alone without rolling back the other tracks. `reset()`, terminal
-states and `destroy()` clear the retry timer and pending unsubscribes.
+retried alone without rolling back the other tracks. When the service refuses
+an answer because the browser lacks the published video track's codec, the
+refused video subscriptions are dropped and each is reported once through the
+session's `error` event, and the batch's audio tracks are subscribed again on
+their own so the participant still receives sound; the refused video track is
+tried again only when it is published again, on reset, or after a new
+connection. `reset()`, terminal states and `destroy()` clear the retry timer
+and pending unsubscribes.
 
 `session.remoteTracks` is the frozen list of received
 `MeetingRemoteTrack` objects: `trackId`, `participantId`, `source`, `kind`

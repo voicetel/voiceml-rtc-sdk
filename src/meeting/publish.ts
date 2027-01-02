@@ -273,6 +273,52 @@ function transceiverInit(policy: MeetingPolicy, source: MeetingSource, stream: M
   return init;
 }
 
+function isVp8(codec: RTCRtpCodec): boolean {
+  return codec.mimeType.toLowerCase() === 'video/vp8';
+}
+
+/**
+ * Orders the browser's video codecs with VP8 first, keeping any RTX entry
+ * directly beside the codec it was listed after.
+ */
+function vp8PreferredVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
+  const groups: RTCRtpCodec[][] = [];
+  for (const codec of codecs) {
+    if (codec.mimeType.toLowerCase() === 'video/rtx' && groups.length > 0) {
+      groups[groups.length - 1]!.push(codec);
+    } else {
+      groups.push([codec]);
+    }
+  }
+  const vp8 = groups.filter((group) => isVp8(group[0]!));
+  if (vp8.length === 0) return [...codecs];
+  return [...vp8, ...groups.filter((group) => !isVp8(group[0]!))].flat();
+}
+
+/**
+ * Prefers VP8 for camera and screen tracks where the browser lets the codec
+ * order be chosen. Without that API, or without VP8 among the browser's
+ * codecs, the browser's default order is kept.
+ */
+function preferVp8(transceiver: RTCRtpTransceiver): void {
+  if (typeof transceiver.setCodecPreferences !== 'function') return;
+  const Sender = browserGlobal<{ getCapabilities?: (kind: string) => RTCRtpCapabilities | null }>('RTCRtpSender');
+  const getCapabilities = Sender?.getCapabilities;
+  if (typeof getCapabilities !== 'function') return;
+  let codecs: RTCRtpCodec[] | undefined;
+  try {
+    codecs = getCapabilities.call(Sender, 'video')?.codecs;
+  } catch {
+    return;
+  }
+  if (!Array.isArray(codecs) || !codecs.some(isVp8)) return;
+  try {
+    transceiver.setCodecPreferences(vp8PreferredVideoCodecs(codecs));
+  } catch {
+    // Keep the browser's default order where the preference is unavailable or refused.
+  }
+}
+
 function waitForIceGathering(pc: RTCPeerConnection): GatheringWait {
   const wait: GatheringWait = { promise: Promise.resolve(), cancel: () => undefined };
   if (pc.iceGatheringState === 'complete' || typeof pc.addEventListener !== 'function') {
@@ -600,6 +646,9 @@ class BrowserMeetingPublisher implements MeetingPublisher {
       transceiver = pc.addTransceiver(entry.track, entry.init);
     } catch {
       return undefined;
+    }
+    if (entry.source === 'camera' || entry.source === 'screen') {
+      preferVp8(transceiver);
     }
     const managed: ManagedTrack = {
       source: entry.source,

@@ -196,6 +196,12 @@ function isVideoSource(source: MeetingSource): boolean {
   return source === 'camera' || source === 'screen';
 }
 
+/** Whether the service refused an answer because a published video codec is absent from it. */
+function isVideoCodecRefusal(error: unknown): boolean {
+  return error instanceof MeetingError && error.status === 400 &&
+    (/codec/i.test(error.message) || /invalid[\s_-]?session[\s_-]?description/i.test(error.message));
+}
+
 function defaultLayers(
   tracks: MeetingTrack[],
   activeSpeakerId: string | null,
@@ -245,6 +251,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private policy: MeetingPolicy;
   private mode: MeetingBudgetMode;
   private readonly announced = new Map<string, MeetingTrack>();
+  /** Video tracks the service refused for this browser's codecs; resubscribed when published again. */
+  private readonly unavailableVideo = new Set<string>();
   private readonly subscribed = new Map<string, SubscribedTrack>();
   private readonly mids = new Map<string, string>();
   private readonly received = new Map<string, ReceivedMeetingTrack>();
@@ -494,17 +502,22 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
         this.announced.set(track.id, track);
       }
     }
+    for (const trackId of [...this.unavailableVideo]) {
+      if (!this.announced.has(trackId)) this.unavailableVideo.delete(trackId);
+    }
     this.triggerReconcile();
   }
 
   onTrackPublished(track: MeetingTrack): void {
     if (this.destroyed || track.participantId === this.context.participantId) return;
+    this.unavailableVideo.delete(track.id);
     this.announced.set(track.id, track);
     this.triggerReconcile();
   }
 
   onTrackUnpublished(track: MeetingTrack): void {
     if (this.destroyed) return;
+    this.unavailableVideo.delete(track.id);
     this.announced.delete(track.id);
     this.triggerReconcile();
   }
@@ -702,14 +715,59 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     const answered = await this.answerServerOffer(response.sdp, signal);
     if (answered.status !== 'ok') {
-      if (this.isUnavailable() || generation !== this.generation) return answered;
-      this.rollbackSubscription(pending);
-      return answered;
+      return this.answerFailed(tracks, pending, answered, signal, generation);
     }
     if (missing.length > 0) {
       return failed('The meeting service did not return a media identifier for a subscribed track.');
     }
     return ok();
+  }
+
+  private async answerFailed(
+    tracks: MeetingTrack[],
+    pending: SubscribedTrack[],
+    answered: MeetingActionResult,
+    signal: AbortSignal,
+    generation: number,
+  ): Promise<MeetingActionResult> {
+    if (this.isUnavailable() || generation !== this.generation) return answered;
+    if (tracks.some((track) => isVideoSource(track.source)) && isVideoCodecRefusal(answered.originalError)) {
+      return this.handleVideoCodecRefusal(tracks, pending, answered.originalError, signal, generation);
+    }
+    this.rollbackSubscription(pending);
+    return answered;
+  }
+
+  /** Drops video the browser cannot decode, reports it, and keeps the batch's audio subscribed. */
+  private async handleVideoCodecRefusal(
+    tracks: MeetingTrack[],
+    pending: SubscribedTrack[],
+    error: unknown,
+    signal: AbortSignal,
+    generation: number,
+  ): Promise<MeetingActionResult> {
+    this.rollbackSubscription(pending);
+    const remaining: MeetingTrack[] = [];
+    for (const track of tracks) {
+      if (!isVideoSource(track.source)) {
+        remaining.push(track);
+        continue;
+      }
+      this.unavailableVideo.add(track.id);
+      this.reportError(new MeetingError(
+        'unavailable',
+        `The ${track.source} video track could not be received because this browser does not support its codec.`,
+        400,
+        { cause: error },
+      ));
+    }
+    if (remaining.length === 0) return ok();
+    // Release the refused subscriptions before subscribing the audio alone.
+    const flushed = await this.flushPendingUnsubscribes(signal);
+    if (flushed.status !== 'ok') return flushed;
+    if (this.isUnavailable()) return failed('The meeting session is closed.');
+    if (generation !== this.generation) return failed('The meeting session changed while subscribing.');
+    return this.subscribeTracks(remaining, signal);
   }
 
   private rollbackSubscription(subscriptions: SubscribedTrack[]): void {
@@ -790,7 +848,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     }
     if (generation !== this.generation) return failed('The meeting session changed while reconciling subscriptions.');
     const additions = [...this.announced.values()].filter((track) =>
-      this.eligible(track) && !this.subscribed.has(track.id));
+      this.eligible(track) && !this.subscribed.has(track.id) && !this.unavailableVideo.has(track.id));
     if (additions.length > 0) {
       const subscribed = await this.subscribeTracks(additions, signal);
       if (subscribed.status !== 'ok') return subscribed;
@@ -825,6 +883,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.subscribed.clear();
     this.mids.clear();
     this.announced.clear();
+    this.unavailableVideo.clear();
     this.layers.clear();
     this.link?.stop();
     this.link = undefined;
@@ -870,6 +929,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.subscribed.clear();
     this.mids.clear();
     this.announced.clear();
+    this.unavailableVideo.clear();
     this.layers.clear();
     this.overrides.clear();
     this.overrideOrder.clear();
