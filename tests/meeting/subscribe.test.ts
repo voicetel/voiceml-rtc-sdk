@@ -724,8 +724,7 @@ describe('received track callbacks and streams', () => {
 });
 
 describe('local speaking, usage, output devices and cleanup', () => {
-  it('reports local speaking transitions from the local microphone track', async () => {
-    vi.useFakeTimers();
+  function stubSpeakingAudio() {
     class Analyser {
       fftSize = 256;
       level = 0;
@@ -746,33 +745,86 @@ describe('local speaking, usage, output devices and cleanup', () => {
     }
     vi.stubGlobal('AudioContext', AudioContextFake);
     vi.stubGlobal('MediaStream', FakeMediaStream);
+    return AudioContextFake;
+  }
+
+  it('reports local speaking transitions from the local microphone track', async () => {
+    vi.useFakeTimers();
+    const AudioContextFake = stubSpeakingAudio();
     const h = makeSubscriber();
     const localTrack = asTrack(new FakeMediaTrack('audio', 'local-mic'));
     h.subscriber.onLocalAudioTrack(localTrack);
     h.subscriber.onLocalAudioTrack(localTrack);
-    AudioContextFake.instances[0]!.analyser.level = 0.8;
-    vi.advanceTimersByTime(200);
+    const analyser = AudioContextFake.instances[0]!.analyser;
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
     expect(h.stateRequests).toEqual([{ speaking: true }]);
-    AudioContextFake.instances[0]!.analyser.level = 0;
-    vi.advanceTimersByTime(200);
+    analyser.level = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.stateRequests).toEqual([{ speaking: true }]);
+    await vi.advanceTimersByTimeAsync(800);
     expect(h.stateRequests).toEqual([{ speaking: true }, { speaking: false }]);
-    AudioContextFake.instances[0]!.analyser.level = 0.8;
-    vi.advanceTimersByTime(200);
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(800);
     expect(h.stateRequests.at(-1)).toEqual({ speaking: true });
 
     const replacement = asTrack(new FakeMediaTrack('audio', 'replacement'));
     h.subscriber.onLocalAudioTrack(replacement);
+    expect(h.stateRequests.at(-1)).toEqual({ speaking: true });
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(h.stateRequests.at(-1)).toEqual({ speaking: false });
     h.subscriber.onLocalAudioTrack(undefined);
     h.subscriber.onLocalAudioTrack(replacement);
     AudioContextFake.instances.at(-1)!.analyser.level = 0.8;
-    vi.advanceTimersByTime(200);
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(800);
     expect(h.stateRequests.at(-1)).toEqual({ speaking: true });
     const beforeDestroy = h.stateRequests.length;
     h.subscriber.destroy();
     expect(h.stateRequests).toHaveLength(beforeDestroy);
-    vi.advanceTimersByTime(500);
+    await vi.advanceTimersByTimeAsync(500);
     expect(h.stateRequests).toHaveLength(beforeDestroy);
+  });
+
+  it('bounds speaking reports and cancels trailing reports on reset and destroy', async () => {
+    vi.useFakeTimers();
+    const AudioContextFake = stubSpeakingAudio();
+    const h = makeSubscriber();
+    h.subscriber.onLocalAudioTrack(asTrack(new FakeMediaTrack('audio', 'local-mic')));
+    const analyser = AudioContextFake.instances[0]!.analyser;
+
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.stateRequests).toEqual([{ speaking: true }]);
+    analyser.level = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
+    analyser.level = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.stateRequests).toEqual([{ speaking: true }]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.stateRequests).toEqual([{ speaking: true }, { speaking: false }]);
+
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.stateRequests).toHaveLength(2);
+    h.subscriber.reset();
+    analyser.level = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.stateRequests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.stateRequests.at(-1)).toEqual({ speaking: false });
+
+    analyser.level = 0.8;
+    await vi.advanceTimersByTimeAsync(200);
+    const beforeDestroy = h.stateRequests.length;
+    expect(beforeDestroy).toBe(3);
+    h.subscriber.destroy();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.stateRequests).toHaveLength(beforeDestroy);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('reports received bytes periodically and stops on terminal or destroy', async () => {
