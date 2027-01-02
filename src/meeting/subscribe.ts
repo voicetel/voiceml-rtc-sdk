@@ -37,6 +37,8 @@ export const SUBSCRIBE_RETRY_BASE_DELAY_MS = 500;
 export const SUBSCRIBE_RETRY_MAX_DELAY_MS = 10_000;
 /** How long a new active speaker must stay before layers are re-evaluated. */
 export const SPEAKER_LAYER_DELAY_MS = 250;
+/** The minimum time between speaking-state reports for one participant. */
+export const SPEAKING_REPORT_INTERVAL_MS = 1_000;
 const REPORT_AFTER_FAILURES = 2;
 /** How often a video track may be refused alone, for a reason the service hides, before it is given up. */
 export const VIDEO_REFUSAL_LIMIT = 5;
@@ -256,6 +258,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
   private errorReported = false;
   private speakingTrack: MediaStreamTrack | undefined;
   private speaking: SpeakingDetector | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private pending: boolean | undefined;
   private usage: UsageReporter | undefined;
   /** Ends the ICE gathering wait of the answer negotiation in flight, as a close does. */
   private cancelGathering: (() => void) | undefined;
@@ -524,11 +528,29 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.stopSpeaking();
     this.speakingTrack = track;
     if (track === undefined || this.destroyed) return;
-    this.speaking = new SpeakingDetector(track, (speaking) => {
-      if (this.destroyed || this.context.isClosed()) return;
-      void this.context.signaling.state({ speaking }, this.abortController.signal).catch(() => undefined);
-    });
+    this.speaking = new SpeakingDetector(track, (speaking) => this.speak(speaking));
     this.speaking.start();
+  }
+
+  /** Sends at most one speaking report per second, retaining the latest value. */
+  private speak(speaking: boolean): void {
+    if (this.destroyed || this.context.isClosed()) return;
+    if (this.timer !== undefined) {
+      this.pending = speaking;
+      return;
+    }
+    this.timer = setTimeout(() => {
+      const pending = this.pending;
+      this.timer = this.pending = undefined;
+      if (pending !== undefined) this.speak(pending);
+    }, SPEAKING_REPORT_INTERVAL_MS);
+    void this.context.signaling.state({ speaking }, this.abortController.signal).catch(() => undefined);
+  }
+
+  /** Clears a pending report and its cooldown during shutdown. */
+  private cancel(): void {
+    clearTimeout(this.timer);
+    this.timer = this.pending = undefined;
   }
 
   private stopSpeaking(): void {
@@ -876,6 +898,8 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.abortController.abort();
     this.abortController = new AbortController();
     this.chain = Promise.resolve();
+    // Keep the timer as the cooldown across reset; only discard its pending value.
+    this.pending = undefined;
     this.usage?.stop();
     this.usage = undefined;
     for (const received of [...this.received.values()]) {
@@ -922,6 +946,7 @@ class BrowserMeetingSubscriber implements MeetingSubscriber {
     this.abortController.abort();
     this.chain = Promise.resolve();
     this.stopSpeaking();
+    this.cancel();
     this.usage?.stop();
     this.usage = undefined;
     for (const received of [...this.received.values()]) {
